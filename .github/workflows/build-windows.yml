@@ -1,4 +1,4 @@
-name: Build Windows preview
+name: Build Windows editor
 
 on:
   push:
@@ -41,8 +41,29 @@ jobs:
       - name: Install frontend dependencies
         run: npm ci --no-audit --no-fund
 
+      - name: Stage pinned media tools
+        shell: pwsh
+        run: ./scripts/Prepare-MediaTools.ps1
+
+      - name: Verify bundled FFmpeg on Windows
+        shell: pwsh
+        run: |
+          $cutlaneFfmpeg = Join-Path $PWD 'media-tools/ffmpeg.exe'
+          $cutlaneFfprobe = Join-Path $PWD 'media-tools/ffprobe.exe'
+          $cutlaneSample = Join-Path $env:RUNNER_TEMP 'cutlane-ffmpeg-smoke.mp4'
+          Copy-Item -LiteralPath 'C:/Windows/Fonts/arial.ttf' -Destination (Join-Path $env:RUNNER_TEMP 'cutlane-smoke.ttf')
+          Push-Location $env:RUNNER_TEMP
+          & $cutlaneFfmpeg -v error -y -f lavfi -i 'testsrc2=s=320x240:r=24:d=1' -f lavfi -i 'sine=f=440:d=1' -vf 'drawtext=fontfile=cutlane-smoke.ttf:text=Cutlane:x=16:y=16:fontsize=22' -c:v libopenh264 -b:v 1200k -c:a aac -t 1 $cutlaneSample
+          if ($LASTEXITCODE -ne 0) {
+            & $cutlaneFfmpeg -v error -y -f lavfi -i 'testsrc2=s=320x240:r=24:d=1' -f lavfi -i 'sine=f=440:d=1' -vf 'drawtext=fontfile=cutlane-smoke.ttf:text=Cutlane:x=16:y=16:fontsize=22' -c:v mpeg4 -c:a aac -t 1 $cutlaneSample
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          }
+          & $cutlaneFfprobe -v error -show_entries stream=codec_name,width,height -of compact $cutlaneSample
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Pop-Location
+
       - name: Build Cutlane
-        run: npm run tauri -- build --ci --no-sign --target x86_64-pc-windows-msvc --bundles nsis -- --locked
+        run: npm run tauri -- build --ci --no-sign --target x86_64-pc-windows-msvc --bundles nsis --config src-tauri/tauri.ci.json -- --locked
 
       - name: Validate build outputs
         shell: pwsh
@@ -65,11 +86,18 @@ jobs:
             Write-Host "$($cutlaneFile.Name) ($($cutlaneFile.Length) bytes)"
           }
 
+      - name: Stage standalone package
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Path 'windows-portable' -Force | Out-Null
+          Copy-Item -LiteralPath 'src-tauri/target/x86_64-pc-windows-msvc/release/cutlane.exe' -Destination 'windows-portable/'
+          Copy-Item -LiteralPath 'media-tools','tracking' -Destination 'windows-portable/' -Recurse
+
       - name: Upload standalone executable
         uses: actions/upload-artifact@v7
         with:
           name: Cutlane-Windows-x64-EXE
-          path: src-tauri/target/x86_64-pc-windows-msvc/release/cutlane.exe
+          path: windows-portable/
           if-no-files-found: error
           retention-days: 14
 

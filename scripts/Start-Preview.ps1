@@ -5,7 +5,7 @@ param(
 
 $ErrorActionPreference = 'Stop'
 if ($env:OS -ne 'Windows_NT') {
-    throw 'This preview harness requires Windows.'
+    throw 'Cutlane requires Windows.'
 }
 
 foreach ($previewCommand in @('node.exe', 'npm.cmd', 'cargo.exe', 'rustc.exe')) {
@@ -15,7 +15,7 @@ foreach ($previewCommand in @('node.exe', 'npm.cmd', 'cargo.exe', 'rustc.exe')) 
 }
 $previewRust = & rustc.exe --version --verbose
 if ($LASTEXITCODE -ne 0 -or $previewRust -notcontains 'host: x86_64-pc-windows-msvc') {
-    throw 'Use the x86_64-pc-windows-msvc Rust toolchain for this harness.'
+    throw 'Use the x86_64-pc-windows-msvc Rust toolchain for Cutlane.'
 }
 $previewNode = & node.exe -p 'process.versions.node'
 if ($LASTEXITCODE -ne 0 -or [version]$previewNode -lt [version]'22.12.0') {

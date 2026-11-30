@@ -1,0 +1,273 @@
+export type Kind = "video" | "audio" | "image";
+export type TrackKind = "text" | "effect" | "video" | "audio";
+export type Tab =
+  | "Media"
+  | "Text"
+  | "Audio"
+  | "Transitions"
+  | "Effects"
+  | "Filters";
+
+export type Asset = {
+  id: string;
+  name: string;
+  path: string;
+  kind: Kind;
+  duration: number;
+  width: number;
+  height: number;
+  audio: boolean;
+  poster?: string;
+  proxy?: string;
+  peaks?: number[];
+};
+
+export type Track = {
+  id: string;
+  kind: TrackKind;
+  name: string;
+  locked: boolean;
+  muted: boolean;
+  hidden: boolean;
+};
+export type Key = { at: number; x: number; y: number; scale: number };
+export type Clip = {
+  id: string;
+  trackId: string;
+  assetId?: string;
+  label: string;
+  start: number;
+  source: number;
+  length: number;
+  rate: number;
+  x: number;
+  y: number;
+  scale: number;
+  rotation: number;
+  opacity: number;
+  volume: number;
+  fit: "contain" | "cover";
+  look: string;
+  effects: string[];
+  fadeIn: number;
+  fadeOut: number;
+  keys: Key[];
+  text?: string;
+  color: string;
+  fontSize: number;
+};
+
+export type Project = {
+  version: 1;
+  name: string;
+  width: number;
+  height: number;
+  fps: number;
+  assets: Asset[];
+  tracks: Track[];
+  clips: Clip[];
+};
+export type Job = {
+  id: string;
+  name: string;
+  state: "running" | "done" | "failed" | "canceled";
+  progress: number;
+  detail?: string;
+};
+
+export const uid = () => crypto.randomUUID();
+export const endOf = (clip: Clip) => clip.start + clip.length;
+export const durationOf = (project: Project) =>
+  Math.max(0, ...project.clips.map(endOf));
+export const clamp = (value: number, low: number, high: number) =>
+  Math.max(low, Math.min(high, value));
+export const roundTime = (seconds: number, fps: number) =>
+  Math.round(seconds * fps) / fps;
+
+export function createTrack(kind: TrackKind, count = 1): Track {
+  const heading = {
+    text: "Titles",
+    effect: "Effects",
+    video: "Video",
+    audio: "Audio",
+  }[kind];
+  return {
+    id: uid(),
+    kind,
+    name: count > 1 ? `${heading} ${count}` : heading,
+    locked: false,
+    muted: false,
+    hidden: false,
+  };
+}
+
+export function emptyProject(): Project {
+  return {
+    version: 1,
+    name: "Untitled project",
+    width: 1920,
+    height: 1080,
+    fps: 30,
+    assets: [],
+    clips: [],
+    tracks: [
+      createTrack("text"),
+      createTrack("effect"),
+      createTrack("video"),
+      createTrack("audio"),
+    ],
+  };
+}
+
+export function newClip(track: Track, start: number, asset?: Asset): Clip {
+  return {
+    id: uid(),
+    trackId: track.id,
+    assetId: asset?.id,
+    label: asset?.name ?? (track.kind === "text" ? "Title" : "Soft glow"),
+    start,
+    source: 0,
+    length: asset?.duration || 4,
+    rate: 1,
+    x: 0,
+    y: 0,
+    scale: 100,
+    rotation: 0,
+    opacity: 100,
+    volume: 100,
+    fit: "contain",
+    look: "none",
+    effects: [],
+    fadeIn: 0,
+    fadeOut: 0,
+    keys: [],
+    color: "#FFFFFF",
+    fontSize: 7,
+    ...(track.kind === "text" ? { text: "Your title", y: 29 } : {}),
+    ...(track.kind === "effect" ? { effects: ["glow"] } : {}),
+  };
+}
+
+export const looks = [
+  { id: "none", name: "Original", css: "" },
+  {
+    id: "blue",
+    name: "Blue Hour",
+    css: "saturate(1.22) contrast(1.12) hue-rotate(12deg)",
+  },
+  {
+    id: "frost",
+    name: "Frost",
+    css: "saturate(.66) brightness(1.13) contrast(.91)",
+  },
+  {
+    id: "amber",
+    name: "Amber Film",
+    css: "sepia(.32) saturate(1.2) contrast(1.13)",
+  },
+  {
+    id: "soft",
+    name: "Soft Contrast",
+    css: "contrast(.85) brightness(1.08) saturate(.9)",
+  },
+  {
+    id: "nordic",
+    name: "Nordic",
+    css: "saturate(.72) contrast(1.22) brightness(.96)",
+  },
+  {
+    id: "cinema",
+    name: "Cinema",
+    css: "saturate(1.32) contrast(1.29) brightness(.91)",
+  },
+  {
+    id: "warm",
+    name: "Warm Glow",
+    css: "sepia(.22) brightness(1.14) saturate(1.28)",
+  },
+  {
+    id: "vintage",
+    name: "Vintage",
+    css: "sepia(.48) contrast(.89) saturate(.79)",
+  },
+  { id: "matte", name: "Matte", css: "contrast(.79) saturate(.86)" },
+  { id: "mono", name: "Silver", css: "grayscale(1) contrast(1.23)" },
+  { id: "high", name: "High Key", css: "brightness(1.24) saturate(.82)" },
+];
+
+export const effects = [
+  { id: "glow", name: "Soft Glow", css: "brightness(1.08) saturate(1.16)" },
+  { id: "blur", name: "Lens Blur", css: "blur(4px)" },
+  { id: "detail", name: "Detail", css: "contrast(1.18)" },
+  { id: "noir", name: "Noir", css: "grayscale(1) contrast(1.32)" },
+  { id: "warmth", name: "Heat", css: "sepia(.22) saturate(1.38)" },
+  { id: "cold", name: "Cold Shift", css: "hue-rotate(17deg) saturate(1.28)" },
+  { id: "wash", name: "Color Wash", css: "contrast(.79) brightness(1.14)" },
+  { id: "dark", name: "Low Light", css: "brightness(.73) contrast(1.15)" },
+];
+
+export function poseAt(clip: Clip, t: number): Key {
+  const base = { at: 0, x: clip.x, y: clip.y, scale: clip.scale };
+  if (!clip.keys.length) return base;
+  const keys = clip.keys;
+  const next = keys.findIndex((key) => key.at > t);
+  if (next < 0) return keys[keys.length - 1];
+  const a = next === 0 ? base : keys[next - 1];
+  const b = keys[next];
+  const f = b.at > a.at ? clamp((t - a.at) / (b.at - a.at), 0, 1) : 1;
+  return {
+    at: t,
+    x: a.x + (b.x - a.x) * f,
+    y: a.y + (b.y - a.y) * f,
+    scale: a.scale + (b.scale - a.scale) * f,
+  };
+}
+
+export function opacityAt(clip: Clip, offset: number) {
+  return (
+    (clip.opacity / 100) *
+    Math.min(
+      1,
+      clip.fadeIn > 0 ? offset / clip.fadeIn : 1,
+      clip.fadeOut > 0 ? (clip.length - offset) / clip.fadeOut : 1,
+    )
+  );
+}
+
+export function sliceClip(clip: Clip, from: number, length: number): Clip {
+  const pose = poseAt(clip, from);
+  return {
+    ...clip,
+    start: clip.start + from,
+    source: clip.source + from * clip.rate,
+    length,
+    x: pose.x,
+    y: pose.y,
+    scale: pose.scale,
+    keys: clip.keys.length
+      ? [
+          { ...pose, at: 0 },
+          ...clip.keys
+            .filter((key) => key.at > from && key.at < from + length)
+            .map((key) => ({ ...key, at: key.at - from })),
+          { ...poseAt(clip, from + length), at: length },
+        ]
+      : [],
+    fadeIn: Math.min(length, Math.max(0, clip.fadeIn - from)),
+    fadeOut: Math.min(
+      length,
+      Math.max(0, from + length - (clip.length - clip.fadeOut)),
+    ),
+  };
+}
+
+export function timecode(value: number, fps: number) {
+  const frames = Math.max(0, Math.floor(value * fps + 0.00001));
+  const fields = [
+    Math.floor(frames / fps / 3600),
+    Math.floor(frames / fps / 60) % 60,
+    Math.floor(frames / fps) % 60,
+    frames % fps,
+  ];
+  return fields.map((n) => String(n).padStart(2, "0")).join(":");
+}

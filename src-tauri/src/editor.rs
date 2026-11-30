@@ -1,0 +1,378 @@
+use crate::media::{error_tail, export_project, quiet_cmd, str_error, Asset, Ffmpeg, Project};
+use rfd::FileDialog;
+use serde::Serialize;
+use std::collections::HashMap;
+use std::fs;
+use std::io::Write;
+use std::path::{Path, PathBuf};
+use std::sync::{
+    atomic::{AtomicBool, Ordering},
+    Arc, Mutex,
+};
+use tauri::{AppHandle, Emitter, Manager, State};
+
+type Result<T> = std::result::Result<T, String>;
+
+#[derive(Default)]
+pub struct EditorJobs(Mutex<HashMap<String, Arc<AtomicBool>>>);
+
+fn cache(app: &AppHandle) -> Result<PathBuf> {
+    let path = app.path().app_cache_dir().map_err(str_error)?.join("media");
+    fs::create_dir_all(&path).map_err(str_error)?;
+    Ok(path)
+}
+fn allow(app: &AppHandle, path: &Path) -> Result<()> {
+    app.asset_protocol_scope()
+        .allow_file(path)
+        .map_err(str_error)
+}
+fn allow_asset(app: &AppHandle, asset: &Asset) {
+    for path in std::iter::once(&asset.path)
+        .chain(asset.poster.iter())
+        .chain(asset.proxy.iter())
+    {
+        if path.is_file() {
+            let _ = allow(app, path);
+        }
+    }
+}
+fn ffmpeg(app: &AppHandle) -> Ffmpeg {
+    Ffmpeg::locate(app.path().resource_dir().ok().as_deref())
+}
+async fn worker<T: Send + 'static>(f: impl FnOnce() -> Result<T> + Send + 'static) -> Result<T> {
+    tauri::async_runtime::spawn_blocking(f)
+        .await
+        .map_err(str_error)?
+}
+
+fn probe_paths(app: &AppHandle, paths: Vec<PathBuf>) -> Result<Vec<Asset>> {
+    let tools = ffmpeg(app);
+    let dir = cache(app)?;
+    let mut assets = vec![];
+    let mut errors = vec![];
+    for path in paths.into_iter().take(128) {
+        if !path.is_file() {
+            continue;
+        }
+        match tools.probe(&path, uuid::Uuid::new_v4().to_string(), &dir) {
+            Ok(asset) => {
+                allow_asset(app, &asset);
+                assets.push(asset);
+            }
+            Err(error) => errors.push(format!("{}: {error}", path.display())),
+        }
+    }
+    if !errors.is_empty() {
+        let _ = app.emit("cutlane-import-errors", errors.clone());
+    }
+    if assets.is_empty() && !errors.is_empty() {
+        return Err(errors.join("\n"));
+    }
+    Ok(assets)
+}
+
+#[tauri::command]
+pub async fn import_media(app: AppHandle) -> Result<Vec<Asset>> {
+    worker(move || {
+        probe_paths(
+            &app,
+            FileDialog::new()
+                .add_filter(
+                    "Media",
+                    &[
+                        "mp4", "mov", "mkv", "webm", "avi", "m4v", "wav", "mp3", "m4a", "flac",
+                        "ogg", "aac", "jpg", "jpeg", "png", "webp", "bmp",
+                    ],
+                )
+                .pick_files()
+                .unwrap_or_default(),
+        )
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn import_paths(app: AppHandle, paths: Vec<PathBuf>) -> Result<Vec<Asset>> {
+    worker(move || probe_paths(&app, paths)).await
+}
+
+#[tauri::command]
+pub async fn relink_asset(app: AppHandle, asset: Asset, minimum: f64) -> Result<Option<Asset>> {
+    worker(move || {
+        let Some(path) = FileDialog::new().pick_file() else {
+            return Ok(None);
+        };
+        let replacement = ffmpeg(&app).probe(&path, asset.id, &cache(&app)?)?;
+        if replacement.kind != asset.kind
+            || (replacement.kind != "image" && replacement.duration + 0.04 < minimum)
+        {
+            return Err(
+                "The replacement must match the media type and cover the full edited source range."
+                    .into(),
+            );
+        }
+        allow_asset(&app, &replacement);
+        Ok(Some(replacement))
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn create_proxy(app: AppHandle, mut asset: Asset) -> Result<Asset> {
+    worker(move || {
+        if asset.proxy.as_ref().is_some_and(|p| p.is_file()) {
+            return Ok(asset);
+        }
+        asset.proxy = Some(ffmpeg(&app).proxy(&asset, &cache(&app)?)?);
+        allow_asset(&app, &asset);
+        Ok(asset)
+    })
+    .await
+}
+
+#[derive(Serialize)]
+pub struct Loaded {
+    project: Project,
+    path: PathBuf,
+}
+
+fn read_project(app: &AppHandle, file: &Path) -> Result<Project> {
+    if fs::metadata(file).map_err(str_error)?.len() > 40 * 1024 * 1024 {
+        return Err("Project file is too large.".into());
+    }
+    let project: Project =
+        serde_json::from_slice(&fs::read(file).map_err(str_error)?).map_err(str_error)?;
+    project.validate()?;
+    for asset in &project.assets {
+        allow_asset(app, asset);
+    }
+    Ok(project)
+}
+fn write_project(file: &Path, project: &Project) -> Result<()> {
+    project.validate()?;
+    let parent = file.parent().ok_or("Invalid project path.")?;
+    let mut temp = tempfile::NamedTempFile::new_in(parent).map_err(str_error)?;
+    serde_json::to_writer_pretty(&mut temp, project).map_err(str_error)?;
+    temp.flush().map_err(str_error)?;
+    temp.as_file().sync_all().map_err(str_error)?;
+    temp.persist(file).map_err(str_error)?;
+    Ok(())
+}
+fn backup_path(app: &AppHandle) -> Result<PathBuf> {
+    let dir = app.path().app_data_dir().map_err(str_error)?;
+    fs::create_dir_all(&dir).map_err(str_error)?;
+    Ok(dir.join("latest.cutlane"))
+}
+
+#[tauri::command]
+pub async fn backup_project(app: AppHandle, project: Project) -> Result<()> {
+    worker(move || write_project(&backup_path(&app)?, &project)).await
+}
+
+#[tauri::command]
+pub async fn recover_project(app: AppHandle) -> Result<Option<Project>> {
+    worker(move || {
+        let path = backup_path(&app)?;
+        if !path.is_file() {
+            return Ok(None);
+        }
+        read_project(&app, &path).map(Some)
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn open_project(app: AppHandle) -> Result<Option<Loaded>> {
+    worker(move || {
+        let Some(file) = FileDialog::new()
+            .add_filter("Cutlane project", &["cutlane"])
+            .pick_file()
+        else {
+            return Ok(None);
+        };
+        let path = file;
+        let project = read_project(&app, &path)?;
+        Ok(Some(Loaded { path, project }))
+    })
+    .await
+}
+
+fn safe_name(name: &str) -> String {
+    let name = name
+        .chars()
+        .filter(|c| c.is_alphanumeric() || *c == ' ' || *c == '-')
+        .take(70)
+        .collect::<String>();
+    if name.trim().is_empty() {
+        "Cutlane".into()
+    } else {
+        name.trim().to_owned()
+    }
+}
+
+#[tauri::command]
+pub async fn save_project(project: Project, path: Option<PathBuf>) -> Result<Option<PathBuf>> {
+    worker(move || {
+        let path = if let Some(path) = path {
+            path
+        } else {
+            let Some(file) = FileDialog::new()
+                .add_filter("Cutlane project", &["cutlane"])
+                .set_file_name(format!("{}.cutlane", safe_name(&project.name)))
+                .save_file()
+            else {
+                return Ok(None);
+            };
+            file.with_extension("cutlane")
+        };
+        write_project(&path, &project)?;
+        Ok(Some(path))
+    })
+    .await
+}
+
+#[derive(Clone, Serialize)]
+struct JobEvent {
+    id: String,
+    name: String,
+    state: &'static str,
+    progress: f64,
+    detail: Option<String>,
+}
+
+#[tauri::command]
+pub async fn start_export(
+    app: AppHandle,
+    project: Project,
+    quality: String,
+) -> Result<Option<String>> {
+    project.validate()?;
+    if project.duration() == 0.0 {
+        return Err("Place a clip on the timeline before exporting.".into());
+    }
+    let filename = format!("{}.mp4", safe_name(&project.name));
+    let output = worker(move || {
+        Ok(FileDialog::new()
+            .add_filter("MP4 video", &["mp4"])
+            .set_file_name(filename)
+            .save_file())
+    })
+    .await?;
+    let Some(output) = output else {
+        return Ok(None);
+    };
+    let output = output.with_extension("mp4");
+    let id = uuid::Uuid::new_v4().to_string();
+    let stop = Arc::new(AtomicBool::new(false));
+    {
+        let jobs = app.state::<EditorJobs>();
+        let mut active = jobs.0.lock().map_err(str_error)?;
+        if !active.is_empty() {
+            return Err("An export is already running.".into());
+        }
+        active.insert(id.clone(), stop.clone());
+    }
+    let job_id = id.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let name = output
+            .file_name()
+            .unwrap_or_default()
+            .to_string_lossy()
+            .into_owned();
+        let publish = |state, progress, detail| {
+            let _ = app.emit(
+                "cutlane-job",
+                JobEvent {
+                    id: job_id.clone(),
+                    name: name.clone(),
+                    state,
+                    progress,
+                    detail,
+                },
+            );
+        };
+        publish("running", 0.0, None);
+        match export_project(&ffmpeg(&app), &project, &output, &quality, &stop, |p| {
+            publish("running", p, None)
+        }) {
+            Ok(codec) => publish("done", 1.0, Some(format!("{} · {codec}", output.display()))),
+            Err(error) if error == "Canceled" => publish("canceled", 0.0, None),
+            Err(error) => publish("failed", 0.0, Some(error)),
+        }
+        if let Ok(mut active) = app.state::<EditorJobs>().0.lock() {
+            active.remove(&job_id);
+        }
+    });
+    Ok(Some(id))
+}
+
+#[tauri::command]
+pub fn cancel_job(jobs: State<'_, EditorJobs>, id: String) -> Result<()> {
+    if let Some(flag) = jobs.0.lock().map_err(str_error)?.get(&id) {
+        flag.store(true, Ordering::Relaxed);
+    }
+    Ok(())
+}
+
+#[derive(Serialize, serde::Deserialize)]
+pub struct Point {
+    at: f64,
+    x: f64,
+    y: f64,
+    confidence: f64,
+}
+
+#[tauri::command]
+pub async fn track_person(
+    app: AppHandle,
+    asset: Asset,
+    start: f64,
+    length: f64,
+    seed: Option<[f64; 2]>,
+) -> Result<Vec<Point>> {
+    worker(move || {
+        if asset.kind != "video" || !(0.1..=120.0).contains(&length) || start < 0.0 {
+            return Err("Choose a video clip between 0.1 and 120 seconds for tracking.".into());
+        }
+        let script = app
+            .path()
+            .resource_dir()
+            .map_err(str_error)?
+            .join("tracking/track_person.py");
+        let script = if script.is_file() {
+            script
+        } else {
+            PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../tracking/track_person.py")
+        };
+        let python = std::env::var_os("CUTLANE_PYTHON")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| {
+                PathBuf::from(if cfg!(windows) {
+                    "python.exe"
+                } else {
+                    "python3"
+                })
+            });
+        let mut command = quiet_cmd(&python);
+        command
+            .arg(script)
+            .arg(&asset.path)
+            .arg(format!("{start:.6}"))
+            .arg(format!("{length:.6}"));
+        if let Some([x, y]) = seed {
+            command.arg(x.to_string()).arg(y.to_string());
+        }
+        let output = command.output().map_err(|_| {
+            "Install Python and tracking/requirements.txt to enable person tracking.".to_string()
+        })?;
+        if !output.status.success() {
+            return Err(error_tail(&output.stderr));
+        }
+        let points = serde_json::from_slice::<Vec<Point>>(&output.stdout).map_err(str_error)?;
+        if points.is_empty() {
+            return Err("No person was tracked in this range.".into());
+        }
+        Ok(points)
+    })
+    .await
+}

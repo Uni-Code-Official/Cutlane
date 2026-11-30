@@ -1,6 +1,11 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 #[cfg(target_os = "windows")]
+mod editor;
+#[cfg(target_os = "windows")]
+mod media;
+
+#[cfg(target_os = "windows")]
 mod windows {
     use std::ffi::c_void;
     use std::sync::Mutex;
@@ -91,7 +96,13 @@ mod windows {
                     }
                 }
                 let positioned = unsafe {
-                    editor_view_layout(*handle as *mut c_void, rect.x, rect.y, rect.width, rect.height)
+                    editor_view_layout(
+                        *handle as *mut c_void,
+                        rect.x,
+                        rect.y,
+                        rect.width,
+                        rect.height,
+                    )
                 };
                 if positioned == 0 {
                     return Err("Could not resize or show the native preview window.".into());
@@ -104,7 +115,10 @@ mod windows {
 
     #[tauri::command]
     async fn view_status(window: WebviewWindow) -> Result<Option<ViewStatus>, String> {
-        on_window_thread(window, |window| with_handle(window, |handle| snapshot(*handle))).await
+        on_window_thread(window, |window| {
+            with_handle(window, |handle| snapshot(*handle))
+        })
+        .await
     }
 
     #[tauri::command]
@@ -123,9 +137,25 @@ mod windows {
     pub fn run() {
         tauri::Builder::default()
             .manage(HostView::default())
-            .invoke_handler(tauri::generate_handler![layout_view, view_status, toggle_view])
+            .manage(crate::editor::EditorJobs::default())
+            .invoke_handler(tauri::generate_handler![
+                layout_view,
+                view_status,
+                toggle_view,
+                crate::editor::import_media,
+                crate::editor::import_paths,
+                crate::editor::relink_asset,
+                crate::editor::save_project,
+                crate::editor::open_project,
+                crate::editor::backup_project,
+                crate::editor::recover_project,
+                crate::editor::start_export,
+                crate::editor::cancel_job,
+                crate::editor::create_proxy,
+                crate::editor::track_person
+            ])
             .run(tauri::generate_context!())
-            .expect("Tauri could not start the native preview check");
+            .expect("Tauri could not start Cutlane");
     }
 }
 
