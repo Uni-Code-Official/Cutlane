@@ -1,0 +1,82 @@
+name: Build Windows preview
+
+on:
+  push:
+    branches:
+      - main
+    paths-ignore:
+      - '**/*.md'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build-windows:
+    name: Build Windows x64 executable and installer
+    runs-on: windows-2025
+    timeout-minutes: 35
+
+    steps:
+      - name: Check out Cutlane
+        uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v6
+        with:
+          node-version: '24'
+          cache: npm
+
+      - name: Set up Rust MSVC
+        shell: pwsh
+        run: |
+          rustup toolchain install 1.100.1-x86_64-pc-windows-msvc --profile minimal
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          rustup override set 1.100.1-x86_64-pc-windows-msvc
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          rustc --version
+
+      - name: Install frontend dependencies
+        run: npm ci --no-audit --no-fund
+
+      - name: Build Cutlane
+        run: npm run tauri -- build --ci --no-sign --target x86_64-pc-windows-msvc --bundles nsis -- --locked
+
+      - name: Validate build outputs
+        shell: pwsh
+        run: |
+          $cutlaneReleaseDir = 'src-tauri/target/x86_64-pc-windows-msvc/release'
+          $cutlaneExe = Get-Item -LiteralPath "$cutlaneReleaseDir/cutlane.exe"
+          $cutlaneInstaller = @(Get-ChildItem -LiteralPath "$cutlaneReleaseDir/bundle/nsis" -Filter '*-setup.exe' -File)
+          if ($cutlaneInstaller.Count -ne 1) {
+            throw "Expected one NSIS setup executable, found $($cutlaneInstaller.Count)."
+          }
+          foreach ($cutlaneFile in @($cutlaneExe, $cutlaneInstaller[0])) {
+            $cutlaneStream = $cutlaneFile.OpenRead()
+            try {
+              if ($cutlaneStream.ReadByte() -ne 0x4D -or $cutlaneStream.ReadByte() -ne 0x5A) {
+                throw "Invalid Windows executable header in $($cutlaneFile.Name)."
+              }
+            } finally {
+              $cutlaneStream.Dispose()
+            }
+            Write-Host "$($cutlaneFile.Name) ($($cutlaneFile.Length) bytes)"
+          }
+
+      - name: Upload standalone executable
+        uses: actions/upload-artifact@v7
+        with:
+          name: Cutlane-Windows-x64-EXE
+          path: src-tauri/target/x86_64-pc-windows-msvc/release/cutlane.exe
+          if-no-files-found: error
+          retention-days: 14
+
+      - name: Upload NSIS setup
+        uses: actions/upload-artifact@v7
+        with:
+          name: Cutlane-Windows-x64-Setup
+          path: src-tauri/target/x86_64-pc-windows-msvc/release/bundle/nsis/*-setup.exe
+          if-no-files-found: error
+          retention-days: 14

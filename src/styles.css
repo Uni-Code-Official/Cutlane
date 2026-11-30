@@ -1,0 +1,33 @@
+:root {
+  color-scheme: dark;
+  font: 14px/1.45 "Segoe UI Variable", "Segoe UI", system-ui, sans-serif;
+  color: #e7e9ed;
+  background: #111317;
+  --panel: #181b20;
+  --line: #2e333c;
+  --gold: #d8bc80;
+  --secondary: #a7afbb;
+}
+* { box-sizing: border-box; }
+body { margin: 0; min-width: 600px; }
+.app { min-height: 100vh; display: flex; flex-direction: column; }
+header { min-height: 49px; display: flex; align-items: center; gap: 16px; padding: 0 18px; border-bottom: 1px solid var(--line); }
+header span, .section-title span, p, dt { color: var(--secondary); }
+main { flex: 1; min-height: 0; display: grid; grid-template-columns: minmax(0, 1fr) 246px; gap: 1px; background: var(--line); }
+section { background: var(--panel); display: flex; flex-direction: column; min-width: 0; }
+.section-title, .transport { min-height: 44px; display: flex; align-items: center; gap: 8px; padding: 0 14px; }
+.section-title { justify-content: space-between; border-bottom: 1px solid var(--line); }
+h1, h2 { margin: 0; font-size: 14px; }
+.stage { flex: 1; display: grid; place-items: center; background: #0d0f12; padding: 16px; }
+.surface { display: grid; place-items: center; text-align: center; color: var(--secondary); width: min(100%, 1040px, calc((100vh - 173px) * 16 / 9)); aspect-ratio: 16 / 9; border: 1px solid var(--line); }
+.transport { border-top: 1px solid var(--line); }
+aside { padding: 16px 14px; background: var(--panel); }
+dl { margin: 12px 0 16px; }
+dl div { display: flex; justify-content: space-between; gap: 8px; padding: 8px 0; border-bottom: 1px solid var(--line); }
+dd { margin: 0; white-space: nowrap; font-variant-numeric: tabular-nums; }
+p { font-size: 12px; }
+.error { color: #ffaaa0; overflow-wrap: anywhere; }
+button { min-height: 30px; padding: 3px 10px; border: 1px solid #424854; border-radius: 5px; background: #252932; color: inherit; font: inherit; }
+button:focus-visible { outline: 2px solid var(--gold); outline-offset: 2px; }
+button:disabled { opacity: .48; }
+.primary { color: #221e15; background: var(--gold); border-color: var(--gold); font-weight: 600; }
