@@ -50,7 +50,7 @@ fn probe_paths(app: &AppHandle, paths: Vec<PathBuf>) -> Result<Vec<Asset>> {
     let dir = cache(app)?;
     let mut assets = vec![];
     let mut errors = vec![];
-    for path in paths.into_iter().take(128) {
+    for path in paths {
         if !path.is_file() {
             continue;
         }
@@ -137,9 +137,6 @@ pub struct Loaded {
 }
 
 fn read_project(app: &AppHandle, file: &Path) -> Result<Project> {
-    if fs::metadata(file).map_err(str_error)?.len() > 40 * 1024 * 1024 {
-        return Err("Project file is too large.".into());
-    }
     let project: Project =
         serde_json::from_slice(&fs::read(file).map_err(str_error)?).map_err(str_error)?;
     project.validate()?;

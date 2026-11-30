@@ -8,11 +8,14 @@ import {
   Clapperboard,
   Copy,
   Crosshair,
+  Diamond,
   Download,
+  RotateCcw,
   Film,
   FolderOpen,
   History,
   Layers,
+  PanelTopOpen,
   LoaderCircle,
   Magnet,
   Maximize,
@@ -37,6 +40,7 @@ import {
 import {
   useCallback,
   useEffect,
+  useMemo,
   useRef,
   useState,
   type ChangeEvent,
@@ -48,6 +52,9 @@ import {
   clamp,
   createTrack,
   durationOf,
+  cutPairs,
+  keyChannels,
+  transitionAt,
   effects,
   emptyProject,
   endOf,
@@ -61,10 +68,14 @@ import {
   type Asset,
   type Clip,
   type Job,
+  type KeyChannel,
+  type CutTransition,
   type Project,
   type Tab,
   type Track,
 } from "./model";
+import { useLibraryDrag, type Payload, type DropTarget } from "./drag";
+import { CanvasMenu } from "./canvas-menu";
 import { Timeline, Wave } from "./timeline";
 import { Viewer } from "./viewer";
 import "./styles.css";
@@ -92,8 +103,15 @@ const errorMessage = (error: unknown) =>
       : String(error);
 
 type HistoryState = { past: Project[]; current: Project; future: Project[] };
-type Panel = "Video" | "Color" | "Motion" | "Audio";
-type Dialog = "settings" | "export" | "jobs" | null;
+type Panel = "Video" | "Color" | "Motion" | "Audio" | "Speed";
+type Dialog =
+  | "settings"
+  | "export"
+  | "jobs"
+  | "canvas"
+  | "shortcuts"
+  | "track"
+  | null;
 
 function IconButton({
   children,
@@ -142,7 +160,7 @@ function Inspector({
   setTab: (tab: Panel) => void;
   patch: (delta: Partial<Clip>) => void;
   time: number;
-  toggleKey: () => void;
+  toggleKey: (channel?: KeyChannel) => void;
   kickTracking: () => void;
   tracking: boolean;
   trackError: string;
@@ -202,12 +220,22 @@ function Inspector({
     step = 1,
     fallback?: number,
   ) => {
-    const value = fallback ?? Number(clip[key]);
+    const channel = keyChannels.find((channel) => channel === key);
+    const exact =
+      channel &&
+      clip.keys.some(
+        (frame) =>
+          Math.abs(frame.at - relative) < 0.0001 &&
+          typeof frame[channel] === "number",
+      );
+    const value =
+      fallback ?? (channel ? pose[channel] : Number(clip[key] ?? 0));
     return (
-      <label className="field" key={key}>
+      <div className={`field ${channel ? "has-key" : ""}`} key={key}>
         <span>{label}</span>
         <input
           type="number"
+          aria-label={label}
           min={min}
           max={max}
           step={step}
@@ -227,15 +255,34 @@ function Inspector({
             if (event.key === "Enter") event.currentTarget.blur();
           }}
         />
-      </label>
+        {channel && (
+          <IconButton
+            label={`${exact ? "Remove" : "Add"} ${label} keyframe`}
+            active={!!exact}
+            disabled={relative < 0 || relative >= clip.length}
+            onClick={() => toggleKey(channel)}
+          >
+            <Diamond />
+          </IconButton>
+        )}
+      </div>
     );
   };
   const isText = track?.kind === "text";
+  const sections: Panel[] =
+    track?.kind === "audio"
+      ? ["Audio"]
+      : isText
+        ? ["Video", "Motion"]
+        : track?.kind === "effect"
+          ? ["Color"]
+          : ["Video", "Audio", "Speed", "Motion", "Color"];
+  if (!sections.includes(tab)) tab = sections[0];
   return (
     <>
-      <header className="panel-header">Inspector</header>
+      <header className="panel-header">Clip properties</header>
       <nav className="inspector-tabs">
-        {(["Video", "Color", "Motion", "Audio"] as const).map((item) => (
+        {sections.map((item) => (
           <button
             key={item}
             className={item === tab ? "selected-tab" : ""}
@@ -252,6 +299,27 @@ function Inspector({
       <fieldset disabled={locked} className="inspector-fields" key={clip.id}>
         {tab === "Video" && (
           <>
+            <div className="section-label property-heading">
+              Position &amp; size
+              <IconButton
+                label="Reset transform"
+                onClick={() =>
+                  patch({
+                    x: 0,
+                    y: 0,
+                    scale: 100,
+                    rotation: 0,
+                    opacity: 100,
+                    crop: 0,
+                    flipX: false,
+                    flipY: false,
+                    keys: [],
+                  })
+                }
+              >
+                <RotateCcw />
+              </IconButton>
+            </div>
             {isText ? (
               <>
                 <label className="field title-field">
@@ -298,8 +366,34 @@ function Inspector({
             {numeric("Y position (%)", "y", -150, 150)}
             {numeric("Scale (%)", "scale", 5, 400)}
             {!isText && numeric("Rotation (°)", "rotation", -360, 360)}
+            {!isText && (
+              <>
+                <div className="property-tools">
+                  <button
+                    className={clip.flipX ? "on" : ""}
+                    onClick={() => patch({ flipX: !clip.flipX })}
+                  >
+                    Flip horizontal
+                  </button>
+                  <button
+                    className={clip.flipY ? "on" : ""}
+                    onClick={() => patch({ flipY: !clip.flipY })}
+                  >
+                    Flip vertical
+                  </button>
+                </div>
+                {numeric("Crop edges (%)", "crop", 0, 45, 0.5)}
+              </>
+            )}
             {numeric("Opacity (%)", "opacity", 0, 100)}
-            {!isText && numeric("Speed", "rate", 0.25, 4, 0.05)}
+            <div className="section-label">Position presets</div>
+            <div className="property-tools">
+              <button onClick={() => patch({ x: -25 })}>Left quarter</button>
+              <button onClick={() => patch({ x: 0, y: 0 })}>Center</button>
+              <button onClick={() => patch({ x: 25 })}>Right quarter</button>
+              <button onClick={() => patch({ y: -25 })}>Upper quarter</button>
+              <button onClick={() => patch({ y: 25 })}>Lower quarter</button>
+            </div>
           </>
         )}
         {tab === "Color" && (
@@ -317,6 +411,24 @@ function Inspector({
                 ))}
               </select>
             </label>
+            <div className="section-label">Color adjustment</div>
+            {numeric("Exposure", "exposure", -100, 100)}
+            {numeric("Contrast", "contrast", -100, 100)}
+            {numeric("Saturation", "saturation", -100, 100)}
+            {numeric("Temperature", "temperature", -100, 100)}
+            <button
+              className="wide"
+              onClick={() =>
+                patch({
+                  exposure: 0,
+                  contrast: 0,
+                  saturation: 0,
+                  temperature: 0,
+                })
+              }
+            >
+              Reset adjustments
+            </button>
             <div className="section-label">Applied effects</div>
             {clip.effects.length === 0 && (
               <p className="quiet">Apply an effect from the library.</p>
@@ -368,7 +480,7 @@ function Inspector({
             <button
               className="wide"
               disabled={relative < 0 || relative >= clip.length}
-              onClick={toggleKey}
+              onClick={() => toggleKey()}
             >
               <SquarePlus size={15} />
               {clip.keys.some((k) => Math.abs(k.at - relative) < 0.0001)
@@ -403,8 +515,59 @@ function Inspector({
             {!!trackError && <p className="error">{trackError}</p>}
           </>
         )}
+        {tab === "Speed" && (
+          <>
+            <div className="section-label">Playback speed</div>
+            {numeric("Speed (×)", "rate", 0.25, 4, 0.05)}
+            <div className="property-tools">
+              {[0.5, 1, 1.5, 2].map((rate) => (
+                <button
+                  key={rate}
+                  className={rate === clip.rate ? "on" : ""}
+                  onClick={() => patch({ rate })}
+                >
+                  {rate}×
+                </button>
+              ))}
+            </div>
+            <p className="quiet">Clip duration follows playback speed.</p>
+          </>
+        )}
         {tab === "Audio" && (
           <>
+            <div className="section-label">Volume and fades</div>
+            <div className="field">
+              <span>Gain (dB)</span>
+              <input
+                type="number"
+                aria-label="Gain (dB)"
+                min={-60}
+                max={0}
+                step={0.5}
+                key={clip.volume}
+                defaultValue={
+                  clip.volume === 0
+                    ? -60
+                    : Number((20 * Math.log10(clip.volume / 100)).toFixed(2))
+                }
+                onBlur={(event) => {
+                  const db = +event.currentTarget.value;
+                  if (Number.isFinite(db) && event.currentTarget.value) {
+                    const volume =
+                      db <= -60
+                        ? 0
+                        : Math.min(
+                            100,
+                            Math.round(1000 * Math.pow(10, db / 20)) / 10,
+                          );
+                    if (Math.abs(volume - clip.volume) > 0.1) patch({ volume });
+                  }
+                }}
+                onKeyDown={(event) => {
+                  if (event.key === "Enter") event.currentTarget.blur();
+                }}
+              />
+            </div>
             {numeric("Volume (%)", "volume", 0, 100)}
             {numeric("Fade in (s)", "fadeIn", 0, clip.length, 0.1)}
             {numeric("Fade out (s)", "fadeOut", 0, clip.length, 0.1)}
@@ -423,10 +586,15 @@ function App() {
   }));
   const project = history.current;
   const [selected, setSelected] = useState<string | null>(null);
+  const [editTrackId, setEditTrackId] = useState<string | null>(null);
+  const [transitionSelected, setTransitionSelected] = useState<string | null>(
+    null,
+  );
   const [mediaSelected, setMediaSelected] = useState<string | null>(null);
   const [panel, setPanel] = useState<Panel>("Video");
   const [tab, setTab] = useState<Tab>("Media");
   const [query, setQuery] = useState("");
+  const [sort, setSort] = useState("added");
   const [collection, setCollection] = useState("all");
   const [sampleLook, setSampleLook] = useState<string>();
   const [projectPath, setProjectPath] = useState<string | null>(null);
@@ -453,13 +621,23 @@ function App() {
   const [fileMenu, setFileMenu] = useState(false);
   const [trackMenu, setTrackMenu] = useState(false);
   const fileInput = useRef<HTMLInputElement>(null);
-  const duration = durationOf(project);
+  const duration = useMemo(() => durationOf(project), [project]);
+  const editingTrack = project.tracks.find((track) => track.id === editTrackId);
   const clip = project.clips.find((c) => c.id === selected);
   const selectedAsset = project.assets.find(
     (a) => a.id === mediaSelected || (!mediaSelected && a.id === clip?.assetId),
   );
   const isLocked =
     !!clip && !!project.tracks.find((t) => t.id === clip.trackId)?.locked;
+  const transitionClip = project.clips.find(
+    (item) =>
+      item.id === transitionSelected &&
+      transitionAt(
+        item,
+        project.clips.find((source) => source.id === item.transition?.from),
+      ),
+  );
+  const drag = useLibraryDrag(dropLibrary);
   const activeJob = jobs.some((job) => job.state === "running");
 
   const commit = useCallback((update: (current: Project) => Project) => {
@@ -502,6 +680,7 @@ function App() {
     setPosition(next);
   }
   function setClipSelection(id: string | null) {
+    setTransitionSelected(null);
     setSelected(id);
     setSeeding(false);
     setTrackError("");
@@ -594,6 +773,7 @@ function App() {
     position.current = 0;
     setTime(0);
     setSelected(null);
+    setTransitionSelected(null);
     setMediaSelected(null);
     setRecover(null);
     setFileMenu(false);
@@ -698,29 +878,119 @@ function App() {
     addAssets(results.filter((asset) => asset !== undefined));
   }
 
-  function addAsset(id: string, track?: Track, start?: number) {
-    const asset = project.assets.find((a) => a.id === id);
+  function newLayer(p: Project, kind: Track["kind"], before: string) {
+    const layer = createTrack(
+      kind,
+      p.tracks.filter((track) => track.kind === kind).length + 1,
+    );
+    const index =
+      before === "bottom"
+        ? p.tracks.length
+        : p.tracks.findIndex((track) => track.id === before);
+    const tracks = [...p.tracks];
+    tracks.splice(index < 0 ? tracks.length : index, 0, layer);
+    return { layer, tracks };
+  }
+
+  function addAsset(
+    id: string,
+    track?: Track,
+    start?: number,
+    before?: string,
+  ) {
+    const asset = project.assets.find((item) => item.id === id);
     if (!asset) return;
     const kind = asset.kind === "audio" ? "audio" : "video";
-    const lane =
-      track ?? project.tracks.find((t) => t.kind === kind && !t.locked);
-    if (!lane || lane.kind !== kind || lane.locked) {
-      setNotice(`Choose an unlocked ${kind} track.`);
+    let lane =
+      track ??
+      project.tracks.find((item) => item.kind === kind && !item.locked);
+    let tracks = project.tracks;
+    const tail = lane
+      ? project.clips.reduce(
+          (time, clip) =>
+            clip.trackId === lane?.id ? Math.max(time, endOf(clip)) : time,
+          0,
+        )
+      : 0;
+    const at = roundTime(Math.max(0, start ?? tail), project.fps);
+    const overlap =
+      kind === "video" &&
+      project.clips.some(
+        (clip) =>
+          clip.trackId === lane?.id &&
+          clip.start < at + asset.duration - 0.001 &&
+          endOf(clip) > at + 0.001,
+      );
+    if (before !== undefined || !lane || lane.kind !== kind || overlap) {
+      const result = newLayer(project, kind, before ?? lane?.id ?? "bottom");
+      lane = result.layer;
+      tracks = result.tracks;
+    } else if (lane.locked) {
+      setNotice("This track is locked.");
       return;
     }
-    const at =
-      start ??
-      Math.max(
-        0,
-        ...project.clips.filter((c) => c.trackId === lane.id).map(endOf),
-      );
-    const item = newClip(lane, roundTime(at, project.fps), asset);
-    commit((p) => ({ ...p, clips: [...p.clips, item] }));
+    const item = newClip(lane, at, asset);
+    commit((p) => ({ ...p, tracks, clips: [...p.clips, item] }));
     setClipSelection(item.id);
-    if (!project.clips.length) {
-      position.current = item.start;
-      setTime(item.start);
+    setPlaying(false);
+    position.current = at;
+    setTime(at);
+    setPanel(kind === "audio" ? "Audio" : "Video");
+  }
+
+  function updateCanvas(width: number, height: number) {
+    if (
+      ![width, height].every(
+        (value) =>
+          Number.isInteger(value) &&
+          value % 2 === 0 &&
+          value >= 240 &&
+          value <= 3840,
+      )
+    ) {
+      setNotice("Choose even canvas dimensions between 240 and 3840 pixels.");
+      return false;
     }
+    commit((p) =>
+      width === p.width && height === p.height ? p : { ...p, width, height },
+    );
+    return true;
+  }
+
+  function dropLibrary(item: Payload, target: DropTarget) {
+    if (item.kind === "transition") {
+      if (target.clip) applyTransition(target.clip, item.id);
+      return;
+    }
+    if (item.kind === "effect") {
+      if (target.clip) addEffect(item.id, item.look, target.clip);
+      return;
+    }
+    const timeline = document.querySelector(".timeline-scroll");
+    if (!timeline) return;
+    const time =
+      (target.x -
+        timeline.getBoundingClientRect().left +
+        timeline.scrollLeft -
+        132) /
+      pps;
+    addAsset(
+      item.id,
+      project.tracks.find((track) => track.id === target.track),
+      time,
+      target.before,
+    );
+  }
+
+  function reorderTrack(id: string, direction: number) {
+    commit((p) => {
+      const from = p.tracks.findIndex((track) => track.id === id),
+        to = from + direction;
+      if (from < 0 || to < 0 || to >= p.tracks.length) return p;
+      const tracks = [...p.tracks];
+      [tracks[from], tracks[to]] = [tracks[to], tracks[from]];
+      return { ...p, tracks };
+    });
   }
   function addText(style: "title" | "caption" | "card") {
     const track = project.tracks.find((t) => t.kind === "text" && !t.locked);
@@ -748,26 +1018,38 @@ function App() {
   function patchSelected(delta: Partial<Clip>) {
     if (!clip || isLocked) return;
     const at = roundTime(time - clip.start, project.fps);
+    const channels = keyChannels.filter(
+      (channel) =>
+        channel in delta &&
+        (panel === "Motion" ||
+          clip.keys.some((key) => typeof key[channel] === "number")),
+    );
     if (
-      panel === "Motion" &&
       at >= 0 &&
       at < clip.length &&
-      ("x" in delta || "y" in delta || "scale" in delta)
+      channels.length &&
+      delta.keys === undefined
     ) {
-      const key = { ...poseAt(clip, at), ...delta, at };
-      delta = {
-        keys: [
-          ...clip.keys.filter((k) => Math.abs(k.at - at) > 0.0001),
-          key,
-        ].sort((a, b) => a.at - b.at),
-      };
+      const exact = clip.keys.find((key) => Math.abs(key.at - at) < 0.0001);
+      const key = { ...exact, at };
+      for (const channel of channels) {
+        key[channel] = delta[channel];
+        delete delta[channel];
+      }
+      delta.keys = [
+        ...clip.keys.filter((k) => Math.abs(k.at - at) >= 0.0001),
+        key,
+      ].sort((a, b) => a.at - b.at);
     }
-    if (delta.rate && clip.assetId) {
+    if (delta.rate && clip.assetId && delta.rate !== clip.rate) {
       const a = project.assets.find((a) => a.id === clip.assetId);
       if (a && a.kind !== "image")
         delta.length = Math.max(
           1 / project.fps,
-          Math.min(clip.length, (a.duration - clip.source) / delta.rate),
+          Math.min(
+            (clip.length * clip.rate) / delta.rate,
+            (a.duration - clip.source) / delta.rate,
+          ),
         );
     }
     commit((p) => ({
@@ -776,21 +1058,47 @@ function App() {
     }));
   }
 
-  function changeClip(before: Clip, next: Clip) {
+  function changeClip(
+    before: Clip,
+    next: Clip,
+    layerBefore?: string,
+    moving = false,
+  ) {
     const delta = endOf(next) - endOf(before);
-    commit((p) => ({
-      ...p,
-      clips: p.clips.map((c) =>
-        c.id === before.id
-          ? next
-          : ripple &&
-              c.trackId === before.trackId &&
-              c.start >= endOf(before) &&
-              before.length !== next.length
-            ? { ...c, start: Math.max(0, c.start + delta) }
-            : c,
-      ),
-    }));
+    commit((p) => {
+      let tracks = p.tracks;
+      const lane = p.tracks.find((track) => track.id === next.trackId);
+      const occupied =
+        moving &&
+        lane?.kind === "video" &&
+        (next.start !== before.start || next.trackId !== before.trackId) &&
+        p.clips.some(
+          (c) =>
+            c.id !== next.id &&
+            c.trackId === next.trackId &&
+            c.start < endOf(next) - 0.001 &&
+            endOf(c) > next.start + 0.001,
+        );
+      if (lane && (layerBefore !== undefined || occupied)) {
+        const created = newLayer(p, lane.kind, layerBefore ?? lane.id);
+        tracks = created.tracks;
+        next = { ...next, trackId: created.layer.id, transition: undefined };
+      }
+      return {
+        ...p,
+        tracks,
+        clips: p.clips.map((c) =>
+          c.id === before.id
+            ? next
+            : ripple &&
+                c.trackId === before.trackId &&
+                c.start >= endOf(before) &&
+                before.length !== next.length
+              ? { ...c, start: Math.max(0, c.start + delta) }
+              : c,
+        ),
+      };
+    });
   }
   function split() {
     if (!clip || isLocked) return;
@@ -829,85 +1137,160 @@ function App() {
     commit((p) => ({ ...p, clips: [...p.clips, next] }));
     setClipSelection(next.id);
   }
-  function addEffect(id: string, look = false) {
+  function addEffect(id: string, look = false, target = selected) {
     setSampleLook(undefined);
-    const lane = project.tracks.find((t) => t.id === clip?.trackId);
-    if (
-      clip &&
-      !isLocked &&
-      (lane?.kind === "video" || lane?.kind === "effect")
-    ) {
-      patchSelected(look ? { look: id } : { effects: [...clip.effects, id] });
-      setPanel("Color");
+    const item = project.clips.find((clip) => clip.id === target);
+    const lane = project.tracks.find((track) => track.id === item?.trackId);
+    if (!item || lane?.kind !== "video" || lane.locked) {
+      setNotice("Select a video or image clip, or drop the effect onto it.");
       return;
     }
-    const effectsTrack = project.tracks.find(
-      (t) => t.kind === "effect" && !t.locked,
-    );
-    if (!effectsTrack) {
-      setNotice("Unlock an effects track or select an unlocked video clip.");
-      return;
-    }
-    const base = newClip(effectsTrack, time);
-    const catalog = look ? looks : effects;
-    const next = {
-      ...base,
-      label: catalog.find((item) => item.id === id)?.name ?? base.label,
-      look: look ? id : "none",
-      effects: look ? [] : [id],
-    };
-    commit((p) => ({ ...p, clips: [...p.clips, next] }));
-    setClipSelection(next.id);
+    commit((p) => ({
+      ...p,
+      clips: p.clips.map((c) =>
+        c.id !== item.id
+          ? c
+          : look
+            ? { ...c, look: id }
+            : { ...c, effects: [...c.effects, id] },
+      ),
+    }));
+    setClipSelection(item.id);
     setPanel("Color");
   }
-  function transition(mode: "in" | "out" | "both" | "none" | "dissolve") {
-    if (!clip || isLocked) {
-      setNotice("Select an unlocked clip to apply a transition.");
-      return;
-    }
-    const len = Math.min(0.65, clip.length / 2);
-    if (mode === "dissolve") {
-      const previous = project.clips
-        .filter(
-          (item) =>
-            item.id !== clip.id &&
-            item.trackId === clip.trackId &&
-            item.start < clip.start,
-        )
-        .sort((a, b) => b.start - a.start)[0];
-      if (!previous) {
-        setNotice(
-          "Place a clip before this one on the same track to dissolve.",
-        );
-        return;
-      }
-      const overlap = roundTime(
-        Math.min(len, previous.length / 2),
-        project.fps,
+
+  function applyTransition(
+    id: string,
+    kind: CutTransition["kind"] | "remove",
+    duration?: number,
+  ) {
+    const incoming = project.clips.find((item) => item.id === id);
+    const outgoingId = cutPairs(project).get(id);
+    const outgoing = project.clips.find((item) => item.id === outgoingId);
+    if (!incoming || !outgoing) {
+      setNotice(
+        "Drop the transition on the cut between two adjacent visual clips.",
       );
-      patchSelected({ start: endOf(previous) - overlap, fadeIn: overlap });
-      setPanel("Color");
       return;
     }
+    const old = transitionAt(incoming, outgoing)?.duration ?? 0;
+    const max =
+      Math.floor(
+        Math.min(incoming.length / 2, outgoing.length / 2, 5) * project.fps,
+      ) / project.fps;
+    if (kind !== "remove" && max < 1 / project.fps) {
+      setNotice("These clips are too short for a transition.");
+      return;
+    }
+    const length =
+      kind === "remove"
+        ? 0
+        : clamp(
+            roundTime(duration ?? (old || 0.6), project.fps),
+            1 / project.fps,
+            max,
+          );
+    const shift = endOf(outgoing) - length - incoming.start;
+    if (
+      kind !== "remove" &&
+      incoming.transition?.kind === kind &&
+      Math.abs(shift) < 0.0001 &&
+      Math.abs(old - length) < 0.0001
+    )
+      return;
+    commit((p) => ({
+      ...p,
+      clips: p.clips.map((c) => {
+        if (c.id === incoming.id)
+          return {
+            ...c,
+            start: c.start + shift,
+            transition:
+              kind === "remove"
+                ? undefined
+                : { from: outgoing.id, kind, duration: length },
+          };
+        if (c.trackId === incoming.trackId && c.start > incoming.start)
+          return { ...c, start: c.start + shift };
+        return c;
+      }),
+    }));
+    setSelected(incoming.id);
+    setTransitionSelected(kind === "remove" ? null : id);
+    setPlaying(false);
+    const nextTime = endOf(outgoing) - length / 2;
+    position.current = nextTime;
+    setTime(nextTime);
+  }
+
+  function transition(
+    mode: "in" | "out" | "both" | "none" | "dissolve" | "wipe",
+  ) {
+    if (!clip || isLocked) {
+      setNotice("Select a clip or drag a transition onto a shared cut.");
+      return;
+    }
+    if (mode === "dissolve" || mode === "wipe") {
+      applyTransition(clip.id, mode);
+      return;
+    }
+    const length = Math.min(0.65, clip.length / 2);
     patchSelected({
-      fadeIn: mode === "none" ? 0 : mode === "out" ? clip.fadeIn : len,
-      fadeOut: mode === "none" ? 0 : mode === "in" ? clip.fadeOut : len,
+      fadeIn: mode === "none" ? 0 : mode === "out" ? clip.fadeIn : length,
+      fadeOut: mode === "none" ? 0 : mode === "in" ? clip.fadeOut : length,
     });
     setPanel("Color");
   }
-  function toggleKey() {
-    if (!clip) return;
+  function toggleKey(channel?: KeyChannel) {
+    if (!clip || isLocked) return;
     const at = roundTime(time - clip.start, project.fps);
-    if (at < 0 || at >= clip.length) return;
-    const remaining = clip.keys.filter((k) => Math.abs(k.at - at) > 0.0001);
+    if (at < 0 || at >= clip.length) {
+      setNotice("Move the playhead inside the selected clip.");
+      return;
+    }
+    const exact = clip.keys.find((key) => Math.abs(key.at - at) < 0.0001);
+    const remaining = clip.keys.filter(
+      (key) => Math.abs(key.at - at) >= 0.0001,
+    );
+    let replacement = exact ? { ...exact } : { at };
+    if (channel) {
+      if (typeof replacement[channel] === "number") delete replacement[channel];
+      else replacement[channel] = poseAt(clip, at)[channel];
+    } else replacement = exact ? { at } : poseAt(clip, at);
     patchSelected({
-      keys:
-        remaining.length !== clip.keys.length
-          ? remaining
-          : [...remaining, { ...poseAt(clip, at), at }].sort(
-              (a, b) => a.at - b.at,
-            ),
+      keys: (Object.keys(replacement).length > 1
+        ? [...remaining, replacement]
+        : remaining
+      ).sort((a, b) => a.at - b.at),
     });
+  }
+
+  function trimAtPlayhead(head: boolean) {
+    if (!clip || isLocked) return;
+    const at = roundTime(time - clip.start, project.fps);
+    if (at < 1 / project.fps || clip.length - at < 1 / project.fps) return;
+    changeClip(
+      clip,
+      head ? sliceClip(clip, at, clip.length - at) : sliceClip(clip, 0, at),
+    );
+  }
+
+  function fitTimeline() {
+    const text = document.querySelector(".timeline-scroll");
+    if (text)
+      setPps(
+        clamp((text.clientWidth - 142) / Math.max(10, duration + 1), 0.15, 260),
+      );
+  }
+
+  function jumpKey(direction: number) {
+    if (!clip) return;
+    const relative = time - clip.start;
+    const next =
+      direction < 0
+        ? [...clip.keys].reverse().find((key) => key.at < relative - 0.001)
+        : clip.keys.find((key) => key.at > relative + 0.001);
+    if (next) seek(clip.start + next.at);
   }
 
   function proxy() {
@@ -1033,6 +1416,29 @@ function App() {
         return;
       }
       if (dialog) return;
+      if (event.altKey && key === "k") {
+        event.preventDefault();
+        toggleKey();
+        return;
+      }
+      if (event.altKey && (key === "arrowleft" || key === "arrowright")) {
+        event.preventDefault();
+        jumpKey(key === "arrowleft" ? -1 : 1);
+        return;
+      }
+      if (
+        !event.ctrlKey &&
+        !event.altKey &&
+        ["s", "q", "w", "home", "end", "f"].includes(key)
+      ) {
+        event.preventDefault();
+        if (key === "s") setSnap((value) => !value);
+        if (key === "q" || key === "w") trimAtPlayhead(key === "q");
+        if (key === "home" || key === "end")
+          seek(key === "home" ? 0 : duration);
+        if (key === "f") fitTimeline();
+        return;
+      }
       const mod = event.ctrlKey || event.metaKey;
       if (mod && ["s", "z", "y", "b", "d", "o"].includes(key)) {
         event.preventDefault();
@@ -1074,6 +1480,10 @@ function App() {
       (tab === "Audio" ? asset.kind === "audio" : asset.kind !== "audio") &&
       asset.name.toLowerCase().includes(query.toLowerCase()),
   );
+  if (sort === "name")
+    filteredAssets.sort((a, b) => a.name.localeCompare(b.name));
+  if (sort === "duration")
+    filteredAssets.sort((a, b) => b.duration - a.duration);
 
   return (
     <main
@@ -1245,13 +1655,24 @@ function App() {
               />
             </label>
             {tab === "Media" || tab === "Audio" ? (
-              <button
-                className="subtle"
-                onClick={importMedia}
-                disabled={!!busy}
-              >
-                <Plus size={15} /> Import
-              </button>
+              <>
+                <select
+                  aria-label="Sort media"
+                  value={sort}
+                  onChange={(event) => setSort(event.currentTarget.value)}
+                >
+                  <option value="added">Added</option>
+                  <option value="name">Name</option>
+                  <option value="duration">Duration</option>
+                </select>
+                <button
+                  className="subtle"
+                  onClick={importMedia}
+                  disabled={!!busy}
+                >
+                  <Plus size={15} /> Import
+                </button>
+              </>
             ) : tab === "Filters" ? (
               <select
                 value={collection}
@@ -1301,11 +1722,16 @@ function App() {
                     >
                       <button
                         className="asset-preview"
-                        draggable
-                        onDragStart={(event) =>
-                          event.dataTransfer.setData("text/cutlane-asset", a.id)
+                        onPointerDown={(event) =>
+                          drag.begin(event, {
+                            kind: "media",
+                            id: a.id,
+                            label: a.name,
+                          })
                         }
-                        onClick={() => setMediaSelected(a.id)}
+                        onClick={() => {
+                          if (!drag.preventDragClick()) setMediaSelected(a.id);
+                        }}
                         onDoubleClick={() => addAsset(a.id)}
                         title={a.name}
                       >
@@ -1369,7 +1795,18 @@ function App() {
                     key={item.id}
                     className="look-card"
                     title={`Apply ${item.name}`}
-                    onClick={() => addEffect(item.id, tab === "Filters")}
+                    onPointerDown={(event) =>
+                      drag.begin(event, {
+                        kind: "effect",
+                        id: item.id,
+                        label: item.name,
+                        look: tab === "Filters",
+                      })
+                    }
+                    onClick={() => {
+                      if (!drag.preventDragClick())
+                        addEffect(item.id, tab === "Filters");
+                    }}
                     onMouseEnter={() =>
                       tab === "Filters" && setSampleLook(item.id)
                     }
@@ -1429,7 +1866,8 @@ function App() {
                     { id: "in", title: "Fade In" },
                     { id: "out", title: "Fade Out" },
                     { id: "both", title: "Fade In & Out" },
-                    { id: "dissolve", title: "Dissolve from previous clip" },
+                    { id: "dissolve", title: "Cross Dissolve" },
+                    { id: "wipe", title: "Wipe Right" },
                     { id: "none", title: "Remove fades" },
                   ] as const
                 )
@@ -1437,11 +1875,28 @@ function App() {
                     t.title.toLowerCase().includes(query.toLowerCase()),
                   )
                   .map((t) => (
-                    <button key={t.id} onClick={() => transition(t.id)}>
+                    <button
+                      key={t.id}
+                      onPointerDown={(event) => {
+                        if (t.id === "dissolve" || t.id === "wipe")
+                          drag.begin(event, {
+                            kind: "transition",
+                            id: t.id,
+                            label: t.title,
+                          });
+                      }}
+                      onClick={() => {
+                        if (!drag.preventDragClick()) transition(t.id);
+                      }}
+                    >
                       <Workflow size={19} />
                       <span>
                         <strong>{t.title}</strong>
-                        <small>Apply to selected clip</small>
+                        <small>
+                          {t.id === "dissolve" || t.id === "wipe"
+                            ? "Drag onto a cut"
+                            : "Apply to selected clip"}
+                        </small>
                       </span>
                       <Plus size={16} />
                     </button>
@@ -1457,14 +1912,6 @@ function App() {
             <div>
               <button className="subtle" onClick={() => setFit((v) => !v)}>
                 {fit ? "Fit" : "Fill"} <ChevronDown size={13} />
-              </button>
-              <button className="subtle" onClick={() => setDialog("settings")}>
-                {project.width >= project.height
-                  ? project.width === project.height
-                    ? "1:1"
-                    : "16:9"
-                  : "9:16"}{" "}
-                <ChevronDown size={13} />
               </button>
               <select
                 aria-label="Preview quality"
@@ -1485,6 +1932,7 @@ function App() {
               quality={quality}
               fit={fit}
               sampleLook={sampleLook}
+              selected={selected}
               seeding={seeding}
               onSeed={(x, y) => void trackAt(x, y)}
             />
@@ -1516,9 +1964,34 @@ function App() {
               onChange={(event) => seek(+event.currentTarget.value)}
             />
             <div className="transport">
-              <IconButton label="Fit viewer" onClick={() => setFit((v) => !v)}>
-                <Maximize />
-              </IconButton>
+              <div className="viewer-tools">
+                <CanvasMenu
+                  project={project}
+                  original={
+                    selectedAsset?.kind !== "audio" && selectedAsset
+                      ? selectedAsset
+                      : project.assets.find((asset) => asset.kind !== "audio")
+                  }
+                  change={updateCanvas}
+                  custom={() => setDialog("canvas")}
+                />
+                <IconButton
+                  label="Fullscreen viewer"
+                  onClick={() => {
+                    if (document.fullscreenElement)
+                      void document
+                        .exitFullscreen()
+                        .catch((error) => setNotice(errorMessage(error)));
+                    else
+                      void document
+                        .querySelector(".viewer-body")
+                        ?.requestFullscreen()
+                        .catch((error) => setNotice(errorMessage(error)));
+                  }}
+                >
+                  <Maximize />
+                </IconButton>
+              </div>
               <div className="transport-actions">
                 <IconButton
                   label="Previous frame"
@@ -1549,25 +2022,79 @@ function App() {
         </section>
 
         <aside className="inspector pane">
-          <Inspector
-            project={project}
-            clip={clip}
-            tab={panel}
-            setTab={setPanel}
-            patch={patchSelected}
-            time={time}
-            toggleKey={toggleKey}
-            kickTracking={() => {
-              setPlaying(false);
-              if (clip && (time < clip.start || time >= endOf(clip)))
-                seek(clip.start);
-              setSeeding(true);
-            }}
-            tracking={tracking}
-            trackError={trackError}
-            openSettings={() => setDialog("settings")}
-            seek={seek}
-          />
+          {transitionClip?.transition ? (
+            <>
+              <header className="panel-header">Transition properties</header>
+              <div className="inspector-fields">
+                <label className="field">
+                  <span>Transition</span>
+                  <select
+                    value={transitionClip.transition.kind}
+                    onChange={(e) =>
+                      applyTransition(
+                        transitionClip.id,
+                        e.currentTarget.value as CutTransition["kind"],
+                      )
+                    }
+                  >
+                    <option value="dissolve">Cross Dissolve</option>
+                    <option value="wipe">Wipe Right</option>
+                  </select>
+                </label>
+                <label className="field">
+                  <span>Duration (s)</span>
+                  <input
+                    type="number"
+                    min={1 / project.fps}
+                    max={5}
+                    step={0.1}
+                    defaultValue={Number(
+                      transitionClip.transition.duration.toFixed(3),
+                    )}
+                    key={transitionClip.transition.duration}
+                    onBlur={(e) => {
+                      const next = Number(e.currentTarget.value);
+                      if (e.currentTarget.value && Number.isFinite(next))
+                        applyTransition(
+                          transitionClip.id,
+                          transitionClip.transition!.kind,
+                          next,
+                        );
+                    }}
+                    onKeyDown={(e) => {
+                      if (e.key === "Enter") e.currentTarget.blur();
+                    }}
+                  />
+                </label>
+                <button
+                  className="wide"
+                  onClick={() => applyTransition(transitionClip.id, "remove")}
+                >
+                  Remove transition
+                </button>
+              </div>
+            </>
+          ) : (
+            <Inspector
+              project={project}
+              clip={clip}
+              tab={panel}
+              setTab={setPanel}
+              patch={patchSelected}
+              time={time}
+              toggleKey={toggleKey}
+              kickTracking={() => {
+                setPlaying(false);
+                if (clip && (time < clip.start || time >= endOf(clip)))
+                  seek(clip.start);
+                setSeeding(true);
+              }}
+              tracking={tracking}
+              trackError={trackError}
+              openSettings={() => setDialog("settings")}
+              seek={seek}
+            />
+          )}
         </aside>
       </div>
       <div
@@ -1683,10 +2210,34 @@ function App() {
           >
             <X />
           </IconButton>
+          <IconButton
+            label="Previous keyframe (Alt+Left)"
+            onClick={() => jumpKey(-1)}
+            disabled={!clip?.keys.length}
+          >
+            <ChevronLeft />
+          </IconButton>
+          <IconButton
+            label="Toggle transform keyframe (Alt+K)"
+            onClick={() => toggleKey()}
+            disabled={!clip || isLocked}
+          >
+            <Diamond />
+          </IconButton>
+          <IconButton
+            label="Next keyframe (Alt+Right)"
+            onClick={() => jumpKey(1)}
+            disabled={!clip?.keys.length}
+          >
+            <ChevronRight />
+          </IconButton>
           <div className="spacer" />
+          <IconButton label="Fit timeline (F)" onClick={fitTimeline}>
+            <PanelTopOpen />
+          </IconButton>
           <IconButton
             label="Zoom out"
-            onClick={() => setPps((v) => Math.max(5, v / 1.3))}
+            onClick={() => setPps((v) => Math.max(0.15, v / 1.3))}
           >
             <Minus />
           </IconButton>
@@ -1694,8 +2245,8 @@ function App() {
             className="timeline-zoom"
             type="range"
             aria-label="Timeline zoom"
-            min={5}
-            max={180}
+            min={0.15}
+            max={260}
             value={pps}
             onChange={(event) => setPps(+event.target.value)}
           />
@@ -1707,11 +2258,7 @@ function App() {
           </IconButton>
           <IconButton
             label="Keyboard shortcuts"
-            onClick={() =>
-              setNotice(
-                "Space play / pause · Ctrl+B split · Ctrl+Z undo · Ctrl+S save · Delete remove",
-              )
-            }
+            onClick={() => setDialog("shortcuts")}
           >
             <CircleHelp />
           </IconButton>
@@ -1725,7 +2272,24 @@ function App() {
           seek={seek}
           select={setClipSelection}
           change={changeClip}
-          insert={addAsset}
+          reorderTrack={reorderTrack}
+          editTrack={(id) => {
+            setEditTrackId(id);
+            setDialog("track");
+          }}
+          libraryDragging={!!drag.preview}
+          selectedTransition={transitionSelected}
+          selectTransition={(id) => {
+            const joined = project.clips.find((item) => item.id === id);
+            setClipSelection(id);
+            if (joined?.transition) setTransitionSelected(id);
+            else setTab("Transitions");
+          }}
+          selectKey={(clip, at) => {
+            setClipSelection(clip.id);
+            setPanel("Motion");
+            seek(clip.start + at);
+          }}
           toggleTrack={(id, key) =>
             commit((p) => ({
               ...p,
@@ -1759,6 +2323,16 @@ function App() {
         </span>
       </footer>
 
+      {drag.preview && (
+        <div
+          className="library-drag"
+          style={{
+            transform: `translate(${drag.preview.x + 14}px,${drag.preview.y + 13}px)`,
+          }}
+        >
+          {drag.preview.item.label}
+        </div>
+      )}
       {dialog && (
         <div
           className="modal-background"
@@ -1775,7 +2349,13 @@ function App() {
                 ? "Project settings"
                 : dialog === "export"
                   ? "Export MP4"
-                  : "Background jobs"
+                  : dialog === "canvas"
+                    ? "Custom canvas"
+                    : dialog === "shortcuts"
+                      ? "Keyboard shortcuts"
+                      : dialog === "track"
+                        ? "Track settings"
+                        : "Background jobs"
             }
           >
             <header>
@@ -1784,14 +2364,137 @@ function App() {
                   ? "Project settings"
                   : dialog === "export"
                     ? "Export MP4"
-                    : "Background jobs"}
+                    : dialog === "canvas"
+                      ? "Custom canvas"
+                      : dialog === "shortcuts"
+                        ? "Keyboard shortcuts"
+                        : dialog === "track"
+                          ? "Track settings"
+                          : "Background jobs"}
               </h2>
               <IconButton label="Close dialog" onClick={() => setDialog(null)}>
                 <X />
               </IconButton>
             </header>
             <div className="modal-body">
-              {dialog === "settings" ? (
+              {dialog === "track" && editingTrack ? (
+                <form
+                  onSubmit={(event) => {
+                    event.preventDefault();
+                    const name = String(
+                      new FormData(event.currentTarget).get("trackName"),
+                    ).trim();
+                    if (!name) return;
+                    commit((p) => ({
+                      ...p,
+                      tracks: p.tracks.map((track) =>
+                        track.id === editingTrack.id
+                          ? { ...track, name }
+                          : track,
+                      ),
+                    }));
+                    setDialog(null);
+                  }}
+                >
+                  <label className="field">
+                    <span>Track name</span>
+                    <input
+                      name="trackName"
+                      required
+                      maxLength={48}
+                      defaultValue={editingTrack.name}
+                    />
+                  </label>
+                  <button type="submit" className="primary wide">
+                    Save track name
+                  </button>
+                  <button
+                    type="button"
+                    className="wide"
+                    disabled={project.clips.some(
+                      (clip) => clip.trackId === editingTrack.id,
+                    )}
+                    onClick={() => {
+                      commit((p) => ({
+                        ...p,
+                        tracks: p.tracks.filter(
+                          (track) => track.id !== editingTrack.id,
+                        ),
+                      }));
+                      setDialog(null);
+                    }}
+                  >
+                    Remove empty track
+                  </button>
+                </form>
+              ) : dialog === "canvas" ? (
+                <form
+                  onSubmit={(event) => {
+                    event.preventDefault();
+                    const data = new FormData(event.currentTarget);
+                    if (
+                      updateCanvas(
+                        Number(data.get("width")),
+                        Number(data.get("height")),
+                      )
+                    )
+                      setDialog(null);
+                  }}
+                >
+                  <label className="field">
+                    <span>Width (px)</span>
+                    <input
+                      name="width"
+                      type="number"
+                      required
+                      min={240}
+                      max={3840}
+                      step={2}
+                      defaultValue={project.width}
+                    />
+                  </label>
+                  <label className="field">
+                    <span>Height (px)</span>
+                    <input
+                      name="height"
+                      type="number"
+                      required
+                      min={240}
+                      max={3840}
+                      step={2}
+                      defaultValue={project.height}
+                    />
+                  </label>
+                  <button className="primary wide" type="submit">
+                    Apply canvas
+                  </button>
+                </form>
+              ) : dialog === "shortcuts" ? (
+                <dl className="shortcut-list">
+                  {[
+                    ["Play / pause", "Space"],
+                    ["Step a frame", "Left / Right"],
+                    ["Toggle transform keyframe", "Alt + K"],
+                    ["Previous / next keyframe", "Alt + Left / Right"],
+                    ["Split selected clip", "Ctrl + B"],
+                    ["Duplicate", "Ctrl + D"],
+                    ["Delete selected clip", "Delete"],
+                    ["Trim start / end to playhead", "Q / W"],
+                    ["Timeline start / end", "Home / End"],
+                    ["Fit timeline", "F"],
+                    ["Toggle snapping", "S"],
+                    ["Undo / redo", "Ctrl + Z / Ctrl + Shift + Z"],
+                    ["Open / save project", "Ctrl + O / Ctrl + S"],
+                  ].map(([name, key]) => (
+                    <div key={name}>
+                      <dt>{name}</dt>
+                      <dd>
+                        <kbd>{key}</kbd>
+                      </dd>
+                    </div>
+                  ))}
+                </dl>
+              ) : dialog === "settings" ? (
                 <>
                   <label className="field">
                     <span>Project name</span>
@@ -1814,6 +2517,13 @@ function App() {
                         commit((p) => ({ ...p, width, height }));
                       }}
                     >
+                      {!formats.some(
+                        (f) => f.w === project.width && f.h === project.height,
+                      ) && (
+                        <option value={`${project.width}x${project.height}`}>
+                          Custom · {project.width} × {project.height}
+                        </option>
+                      )}
                       {formats.map((f) => (
                         <option value={`${f.w}x${f.h}`} key={f.name}>
                           {f.name}

@@ -1172,3 +1172,231 @@ p {
   height: 24px;
   width: 24px;
 }
+
+/* Timeline drop targets and viewer canvas controls */
+.library-drag {
+  position: fixed;
+  top: 0;
+  left: 0;
+  z-index: 90;
+  pointer-events: none;
+  background: #332b20;
+  border: 1px solid var(--gold);
+  padding: 6px 11px;
+  border-radius: 5px;
+  color: #f0d8a5;
+  max-width: 250px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.asset-preview,
+.look-card,
+.preset-list button {
+  touch-action: none;
+}
+.asset-preview img,
+.look-card img {
+  -webkit-user-drag: none;
+}
+.layer-target {
+  position: absolute;
+  top: -4px;
+  left: 132px;
+  right: 0;
+  height: 8px;
+  z-index: 5;
+  pointer-events: none;
+}
+.show-layer-targets .layer-target {
+  pointer-events: auto;
+  border-top: 1px dashed #9b80597a;
+}
+.layer-target.drop-target,
+.layer-target:hover,
+.new-layer-bottom.drop-target {
+  background: #806234a8;
+}
+.new-layer-bottom {
+  min-height: 36px;
+  margin-left: 132px;
+  padding: 8px 10px;
+  color: var(--muted);
+}
+.new-layer-bottom span {
+  opacity: 0;
+}
+.show-layer-targets .new-layer-bottom span {
+  opacity: 1;
+}
+.track-lane.drop-target {
+  box-shadow: inset 0 0 0 1px var(--gold);
+}
+.timeline-clip.drop-target {
+  outline: 2px solid var(--gold);
+  outline-offset: -2px;
+}
+.cut-target {
+  position: absolute;
+  top: 50%;
+  width: 20px;
+  height: 21px;
+  min-height: 0;
+  padding: 0;
+  transform: translate(-50%, -50%);
+  z-index: 3;
+  background: #22262d;
+  color: #a8a9ae;
+  border-color: #5e626b;
+  opacity: 0.45;
+}
+.cut-target:hover,
+.cut-target.has-transition,
+.cut-target.drop-target,
+.show-layer-targets .cut-target {
+  opacity: 1;
+}
+.cut-target.has-transition,
+.cut-target.chosen,
+.cut-target.drop-target {
+  color: var(--gold);
+  border-color: var(--gold);
+  background: #493b28;
+}
+.timeline-key {
+  border: 0;
+  min-height: 7px;
+  width: 7px;
+  padding: 0;
+  border-radius: 1px;
+  z-index: 2;
+}
+.timeline-key:hover:not(:disabled) {
+  background: #f5dfb1;
+}
+.track-head {
+  gap: 4px;
+}
+.track-head button {
+  flex: 0 0 11px;
+  width: 11px;
+}
+.canvas-anchor {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+}
+.canvas-ratio {
+  font-size: 10px;
+  min-height: 25px;
+  height: 25px;
+}
+.canvas-menu {
+  min-width: 234px;
+  padding: 8px;
+  bottom: calc(100% + 5px);
+  left: 0;
+  z-index: 14;
+  color: var(--soft);
+}
+.canvas-menu strong {
+  margin: 4px 4px 2px;
+  color: var(--text, #eaebee);
+  font-size: 11px;
+}
+.canvas-menu button {
+  justify-content: space-between;
+}
+.canvas-menu button span,
+.canvas-menu small {
+  color: var(--muted);
+  font-size: 10px;
+}
+.canvas-menu small {
+  padding: 3px 4px;
+}
+.canvas-ratios,
+.canvas-resolutions {
+  display: grid;
+  grid-template-columns: repeat(2, 1fr);
+  gap: 2px;
+}
+.canvas-ratios button,
+.canvas-resolutions button {
+  justify-content: flex-start;
+  border-color: var(--edge);
+}
+.canvas-ratios button[aria-pressed="true"],
+.canvas-resolutions button[aria-pressed="true"] {
+  color: var(--gold);
+  border-color: #705a39;
+  background: #2b261e;
+}
+.preview:has(.canvas-menu) {
+  overflow: visible;
+  position: relative;
+  z-index: 6;
+}
+.viewer-tools {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+}
+.field.has-key {
+  grid-template-columns: minmax(88px, 1fr) minmax(55px, 1fr) 26px;
+}
+.field .icon-button {
+  height: 24px;
+  width: 24px;
+}
+.field .icon-button.on svg {
+  fill: var(--gold);
+}
+.property-heading {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+.property-tools {
+  display: flex;
+  gap: 4px;
+  flex-wrap: wrap;
+  margin: 5px 0;
+}
+.property-tools button {
+  border-color: var(--edge);
+  font-size: 10px;
+  padding: 2px 5px;
+}
+.shortcut-list {
+  display: grid;
+  gap: 6px;
+  padding: 0 5px;
+}
+.shortcut-list div {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+}
+.shortcut-list dd {
+  margin: 0;
+}
+.shortcut-list kbd {
+  background: #343740;
+  border: 1px solid #4e5361;
+  border-radius: 4px;
+  padding: 2px 6px;
+}
+.inspector-tabs {
+  display: flex;
+}
+.inspector-tabs button {
+  flex: 1;
+  min-width: 0;
+  padding-inline: 3px;
+}
+.viewer-body:fullscreen {
+  width: 100%;
+  height: 100%;
+  background: #08090a;
+}

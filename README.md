@@ -8,6 +8,12 @@ Open the latest successful [Build Windows editor run](https://github.com/motione
 
 ## Editing
 
+Cutlane supports pointer-based asset drops on Windows. Drag between rows or onto the new-track area to make a layer. The highest visual track renders in front. Drop a Cross Dissolve or Wipe Right on the cut between two adjacent video or image clips, and drop an effect directly on a clip. The Ratio button beneath the viewer opens aspect presets, a resolution row and custom dimensions.
+
+Select a clip for its properties. Press **Alt+K** or click a diamond to toggle keyframes. Use **Alt+Left / Alt+Right** to jump between them, **Q / W** to trim to the playhead, and **F** to fit the timeline. Double-click a track name to edit it.
+
+The [180-item feature audit](docs/editor-feature-audit.md) tracks the current workflows and remaining work.
+
 - **Import** a local video, image or audio file. Add it to the timeline with the plus button or drag it from the media bin to a matching track.
 - Drag to move a clip, use its edges to trim, or press **Ctrl+B** to split at the playhead. **Snap**, **Ripple**, track lock, mute, visibility, and undo/redo are available.
 - Add an editable title or caption, adjust framing, speed, color, opacity and volume, and add motion keys. Apply looks, stack effects and apply fades from the library.

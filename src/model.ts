@@ -30,7 +30,28 @@ export type Track = {
   muted: boolean;
   hidden: boolean;
 };
-export type Key = { at: number; x: number; y: number; scale: number };
+export type KeyChannel = "x" | "y" | "scale" | "rotation" | "opacity";
+export type Key = {
+  at: number;
+  x?: number;
+  y?: number;
+  scale?: number;
+  rotation?: number;
+  opacity?: number;
+};
+export type CutTransition = {
+  from: string;
+  kind: "dissolve" | "wipe";
+  duration: number;
+};
+export const keyChannels: KeyChannel[] = [
+  "x",
+  "y",
+  "scale",
+  "rotation",
+  "opacity",
+];
+export type Pose = { at: number } & Record<KeyChannel, number>;
 export type Clip = {
   id: string;
   trackId: string;
@@ -52,6 +73,14 @@ export type Clip = {
   fadeIn: number;
   fadeOut: number;
   keys: Key[];
+  transition?: CutTransition;
+  exposure?: number;
+  contrast?: number;
+  saturation?: number;
+  temperature?: number;
+  flipX?: boolean;
+  flipY?: boolean;
+  crop?: number;
   text?: string;
   color: string;
   fontSize: number;
@@ -78,7 +107,7 @@ export type Job = {
 export const uid = () => crypto.randomUUID();
 export const endOf = (clip: Clip) => clip.start + clip.length;
 export const durationOf = (project: Project) =>
-  Math.max(0, ...project.clips.map(endOf));
+  project.clips.reduce((latest, clip) => Math.max(latest, endOf(clip)), 0);
 export const clamp = (value: number, low: number, high: number) =>
   Math.max(low, Math.min(high, value));
 export const roundTime = (seconds: number, fps: number) =>
@@ -206,29 +235,84 @@ export const effects = [
   { id: "dark", name: "Low Light", css: "brightness(.73) contrast(1.15)" },
 ];
 
-export function poseAt(clip: Clip, t: number): Key {
-  const base = { at: 0, x: clip.x, y: clip.y, scale: clip.scale };
-  if (!clip.keys.length) return base;
-  const keys = clip.keys;
-  const next = keys.findIndex((key) => key.at > t);
-  if (next < 0) return keys[keys.length - 1];
-  const a = next === 0 ? base : keys[next - 1];
-  const b = keys[next];
-  const f = b.at > a.at ? clamp((t - a.at) / (b.at - a.at), 0, 1) : 1;
-  return {
+export function poseAt(clip: Clip, t: number): Pose {
+  const pose: Pose = {
     at: t,
-    x: a.x + (b.x - a.x) * f,
-    y: a.y + (b.y - a.y) * f,
-    scale: a.scale + (b.scale - a.scale) * f,
+    x: clip.x,
+    y: clip.y,
+    scale: clip.scale,
+    rotation: clip.rotation,
+    opacity: clip.opacity,
   };
+  for (const channel of keyChannels) {
+    let before = 0;
+    let value = clip[channel];
+    for (const key of clip.keys) {
+      const next = key[channel];
+      if (typeof next !== "number") continue;
+      if (key.at > t) {
+        const amount =
+          key.at > before ? clamp((t - before) / (key.at - before), 0, 1) : 0;
+        value += (next - value) * amount;
+        break;
+      }
+      before = key.at;
+      value = next;
+    }
+    pose[channel] = value;
+  }
+  return pose;
 }
 
-export function opacityAt(clip: Clip, offset: number) {
+export function transitionAt(
+  clip: Clip,
+  source?: Clip,
+): CutTransition | undefined {
+  const transition = clip.transition;
+  if (
+    !transition ||
+    !source ||
+    source.trackId !== clip.trackId ||
+    clip.start <= source.start ||
+    Math.abs(endOf(source) - clip.start - transition.duration) > 0.002
+  )
+    return;
+  return transition;
+}
+
+export function cutPairs(project: Project): Map<string, string> {
+  const map = new Map<string, string>();
+  const lanes = new Map<string, Clip[]>();
+  for (const clip of project.clips) {
+    if (!clip.assetId) continue;
+    const clips = lanes.get(clip.trackId);
+    if (clips) clips.push(clip);
+    else lanes.set(clip.trackId, [clip]);
+  }
+  for (const track of project.tracks) {
+    if (track.kind !== "video" || track.locked) continue;
+    const clips = lanes.get(track.id) ?? [];
+    clips.sort((a, b) => a.start - b.start);
+    for (let index = 1; index < clips.length; index++) {
+      const from = clips[index - 1],
+        to = clips[index];
+      if (to.start <= from.start) continue;
+      if (
+        Math.abs(endOf(from) - to.start) <= 1.01 / project.fps ||
+        transitionAt(to, from)
+      )
+        map.set(to.id, from.id);
+    }
+  }
+  return map;
+}
+
+export function opacityAt(clip: Clip, offset: number, skipFadeIn = false) {
   return (
-    (clip.opacity / 100) *
+    (poseAt(clip, offset).opacity / 100) *
     Math.min(
       1,
-      clip.fadeIn > 0 ? offset / clip.fadeIn : 1,
+      !skipFadeIn && clip.fadeIn > 0 ? offset / clip.fadeIn : 1,
       clip.fadeOut > 0 ? (clip.length - offset) / clip.fadeOut : 1,
     )
   );
@@ -236,6 +320,16 @@ export function opacityAt(clip: Clip, offset: number) {
 
 export function sliceClip(clip: Clip, from: number, length: number): Clip {
   const pose = poseAt(clip, from);
+  const animated = keyChannels.filter((channel) =>
+    clip.keys.some((key) => typeof key[channel] === "number"),
+  );
+  const boundary = (time: number, at: number): Key => {
+    const values = poseAt(clip, time);
+    return Object.assign(
+      { at },
+      Object.fromEntries(animated.map((channel) => [channel, values[channel]])),
+    );
+  };
   return {
     ...clip,
     start: clip.start + from,
@@ -244,13 +338,19 @@ export function sliceClip(clip: Clip, from: number, length: number): Clip {
     x: pose.x,
     y: pose.y,
     scale: pose.scale,
+    rotation: pose.rotation,
+    opacity: pose.opacity,
+    transition:
+      from === 0 && clip.transition && clip.transition.duration < length
+        ? clip.transition
+        : undefined,
     keys: clip.keys.length
       ? [
-          { ...pose, at: 0 },
+          boundary(from, 0),
           ...clip.keys
             .filter((key) => key.at > from && key.at < from + length)
             .map((key) => ({ ...key, at: key.at - from })),
-          { ...poseAt(clip, from + length), at: length },
+          boundary(from + length, length),
         ]
       : [],
     fadeIn: Math.min(length, Math.max(0, clip.fadeIn - from)),

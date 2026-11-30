@@ -9,8 +9,12 @@ import {
   Sparkles,
   Film,
   Music2,
+  ChevronUp,
+  ChevronDown,
+  Workflow,
 } from "lucide-react";
 import {
+  useMemo,
   useRef,
   useState,
   type PointerEvent as ReactPointerEvent,
@@ -18,6 +22,8 @@ import {
 import { mediaUrl } from "./desktop";
 import {
   clamp,
+  cutPairs,
+  transitionAt,
   durationOf,
   endOf,
   roundTime,
@@ -46,6 +52,8 @@ type Gesture = {
   y: number;
   mode: "move" | "head" | "tail";
   next: Clip;
+  before?: string;
+  scroll: number;
   pointer: number;
   moved: boolean;
 };
@@ -57,9 +65,14 @@ type Props = {
   snap: boolean;
   seek: (time: number) => void;
   select: (id: string | null) => void;
-  change: (old: Clip, next: Clip) => void;
+  change: (old: Clip, next: Clip, before?: string, moving?: boolean) => void;
   toggleTrack: (id: string, key: "muted" | "locked" | "hidden") => void;
-  insert: (id: string, track: Track, start: number) => void;
+  reorderTrack: (id: string, direction: number) => void;
+  editTrack: (id: string) => void;
+  selectTransition: (id: string) => void;
+  libraryDragging: boolean;
+  selectedTransition: string | null;
+  selectKey: (clip: Clip, time: number) => void;
 };
 const icons = { text: Type, effect: Sparkles, video: Film, audio: Music2 };
 
@@ -73,25 +86,65 @@ export function Timeline({
   select,
   change,
   toggleTrack,
-  insert,
+  reorderTrack,
+  editTrack,
+  selectTransition,
+  libraryDragging,
+  selectedTransition,
+  selectKey,
 }: Props) {
   const scroller = useRef<HTMLDivElement>(null);
   const gesture = useRef<Gesture | null>(null);
+  const [scroll, setScroll] = useState({ left: 0, width: 1500 });
   const [ghost, setGhost] = useState<Clip | null>(null);
   const [snapAt, setSnapAt] = useState<number | null>(null);
-  const assets = new Map(project.assets.map((asset) => [asset.id, asset]));
-  const duration = Math.max(30, durationOf(project) + 8);
-  const width = Math.min(850_000, Math.ceil(duration * pps));
-  const tick =
-    pps >= 95 ? 1 : pps >= 45 ? 2 : pps >= 20 ? 5 : pps >= 8 ? 10 : 30;
-  const ticks = Array.from(
-    { length: Math.min(700, Math.ceil(duration / tick)) },
-    (_, i) => i * tick,
+  const assets = useMemo(
+    () => new Map(project.assets.map((asset) => [asset.id, asset])),
+    [project.assets],
   );
-  const tracks = new Map(project.tracks.map((track) => [track.id, track]));
-  const snapping = project.clips
-    .flatMap((clip) => [clip.start, endOf(clip)])
-    .concat(current, 0);
+  const duration = Math.max(
+    30,
+    useMemo(() => durationOf(project), [project]) + 8,
+  );
+  const width = Math.max(0, Math.ceil(duration * pps));
+  const tick =
+    [1, 2, 5, 10, 30, 60, 120, 300, 600, 1800].find(
+      (step) => step * pps >= 54,
+    ) ?? 3600;
+  const firstTick = Math.max(0, Math.floor(scroll.left / (tick * pps)) - 1);
+  const count = Math.min(
+    Math.ceil(scroll.width / (tick * pps)) + 4,
+    Math.ceil(duration / tick) - firstTick,
+  );
+  const ticks = Array.from(
+    { length: Math.max(0, count) },
+    (_, i) => (firstTick + i) * tick,
+  );
+  const tracks = useMemo(
+    () => new Map(project.tracks.map((track) => [track.id, track])),
+    [project.tracks],
+  );
+  const clipsByTrack = new Map<string, Clip[]>();
+  const clipsById = useMemo(
+    () => new Map(project.clips.map((clip) => [clip.id, clip])),
+    [project.clips],
+  );
+  const joins = useMemo(() => cutPairs(project), [project]);
+  for (const clip of project.clips) {
+    if (
+      gesture.current?.clip.id !== clip.id &&
+      (endOf(clip) * pps < scroll.left - 350 ||
+        clip.start * pps > scroll.left + scroll.width + 350)
+    )
+      continue;
+    const lane = clipsByTrack.get(clip.trackId);
+    if (lane) lane.push(clip);
+    else clipsByTrack.set(clip.trackId, [clip]);
+  }
+  const snapEdges = useMemo(
+    () => project.clips.flatMap((clip) => [clip.start, endOf(clip)]),
+    [project.clips],
+  );
 
   function seekOn(event: ReactPointerEvent<HTMLElement>) {
     const root = scroller.current;
@@ -124,6 +177,7 @@ export function Timeline({
       clip,
       x: event.clientX,
       y: event.clientY,
+      scroll: scroller.current?.scrollLeft ?? 0,
       mode,
       next: clip,
       pointer: event.pointerId,
@@ -134,7 +188,9 @@ export function Timeline({
   function move(event: ReactPointerEvent<HTMLDivElement>) {
     const g = gesture.current;
     if (!g || event.pointerId !== g.pointer) return;
-    const raw = (event.clientX - g.x) / pps;
+    const raw =
+      (event.clientX - g.x + (scroller.current?.scrollLeft ?? 0) - g.scroll) /
+      pps;
     if (
       !g.moved &&
       Math.abs(event.clientX - g.x) + Math.abs(event.clientY - g.y) < 3
@@ -146,7 +202,9 @@ export function Timeline({
     let nextTime = before + raw;
     let guide: number | null = null;
     if (snap && !event.altKey) {
-      const candidates = snapping.filter((x) => Math.abs(x - before) > 0.0001);
+      const candidates = snapEdges
+        .concat(current, 0)
+        .filter((x) => Math.abs(x - before) > 0.0001);
       const edge =
         g.mode === "move" ? [nextTime, nextTime + original.length] : [nextTime];
       let closest = 8 / pps;
@@ -167,9 +225,11 @@ export function Timeline({
     const asset = original.assetId ? assets.get(original.assetId) : undefined;
     let preview: Clip;
     if (g.mode === "move") {
-      const under = document
-        .elementFromPoint(event.clientX, event.clientY)
-        ?.closest<HTMLElement>("[data-lane]");
+      const hit = document.elementFromPoint(event.clientX, event.clientY);
+      g.before = hit?.closest<HTMLElement>(
+        "[data-insert-track]",
+      )?.dataset.insertTrack;
+      const under = hit?.closest<HTMLElement>("[data-lane]");
       const target = under?.dataset.lane
         ? tracks.get(under.dataset.lane)
         : undefined;
@@ -215,7 +275,7 @@ export function Timeline({
     const g = gesture.current;
     if (!g || g.pointer !== event.pointerId) return;
     gesture.current = null;
-    if (commit && g.moved) change(g.clip, g.next);
+    if (commit && g.moved) change(g.clip, g.next, g.before, g.mode === "move");
     setGhost(null);
     setSnapAt(null);
   }
@@ -236,6 +296,11 @@ export function Timeline({
         tabIndex={floating ? -1 : 0}
         aria-label={clip.label}
         aria-pressed={selected === clip.id}
+        data-visual-clip={
+          track.kind === "video" && !track.locked && !floating
+            ? clip.id
+            : undefined
+        }
         onKeyDown={(event) => {
           if (event.key === "Enter") select(clip.id);
         }}
@@ -270,10 +335,17 @@ export function Timeline({
         {clip.keys
           .filter((key) => key.at < clip.length)
           .map((key, i) => (
-            <i
+            <button
               key={i}
               className="timeline-key"
               style={{ left: key.at * pps }}
+              title={`Seek to keyframe ${timecode(key.at, project.fps)}`}
+              aria-label="Seek to keyframe"
+              onPointerDown={(event) => event.stopPropagation()}
+              onClick={(event) => {
+                event.stopPropagation();
+                selectKey(clip, key.at);
+              }}
             />
           ))}
       </div>
@@ -281,7 +353,16 @@ export function Timeline({
   }
 
   return (
-    <div className="timeline-scroll" ref={scroller}>
+    <div
+      className={`timeline-scroll ${libraryDragging || ghost ? "show-layer-targets" : ""}`}
+      ref={scroller}
+      onScroll={(event) =>
+        setScroll({
+          left: event.currentTarget.scrollLeft,
+          width: event.currentTarget.clientWidth,
+        })
+      }
+    >
       <div
         className="timeline-grid"
         style={
@@ -306,7 +387,9 @@ export function Timeline({
           >
             {ticks.map((t) => (
               <span key={t} style={{ left: t * pps }}>
-                {timecode(t, project.fps).slice(3, 8)}
+                {t >= 3600
+                  ? timecode(t, project.fps).slice(0, 8)
+                  : timecode(t, project.fps).slice(3, 8)}
               </span>
             ))}
           </div>
@@ -315,9 +398,33 @@ export function Timeline({
           const ICON = icons[track.kind];
           return (
             <div key={track.id} className="timeline-row">
+              <div
+                className="layer-target"
+                data-insert-track={track.id}
+                title="Drop here to create a track above"
+              />
               <div className="track-head">
                 <ICON size={14} />
-                <span>{track.name}</span>
+                <span
+                  title={`Double-click to edit ${track.name}`}
+                  onDoubleClick={() => editTrack(track.id)}
+                >
+                  {track.name}
+                </span>
+                <button
+                  title="Move track up"
+                  aria-label={`Move ${track.name} up`}
+                  onClick={() => reorderTrack(track.id, -1)}
+                >
+                  <ChevronUp />
+                </button>
+                <button
+                  title="Move track down"
+                  aria-label={`Move ${track.name} down`}
+                  onClick={() => reorderTrack(track.id, 1)}
+                >
+                  <ChevronDown />
+                </button>
                 <button
                   title={track.muted ? "Unmute" : "Mute"}
                   aria-label={track.muted ? "Unmute track" : "Mute track"}
@@ -349,36 +456,45 @@ export function Timeline({
                     seekOn(event);
                   }
                 }}
-                onDragOver={(event) => {
-                  if (!track.locked) event.preventDefault();
-                }}
-                onDrop={(event) => {
-                  event.preventDefault();
-                  const id = event.dataTransfer.getData("text/cutlane-asset");
-                  if (!id) return;
-                  insert(
-                    id,
-                    track,
-                    Math.max(
-                      0,
-                      roundTime(
-                        (event.clientX -
-                          event.currentTarget.getBoundingClientRect().left) /
-                          pps,
-                        project.fps,
-                      ),
-                    ),
-                  );
-                }}
               >
-                {project.clips
-                  .filter((clip) => clip.trackId === track.id)
-                  .map((clip) => visualClip(clip, track))}
+                {(clipsByTrack.get(track.id) ?? []).map((clip) =>
+                  visualClip(clip, track),
+                )}
+                {(clipsByTrack.get(track.id) ?? []).map((clip) => {
+                  const from = joins.get(clip.id);
+                  if (!from) return null;
+                  const transition = transitionAt(clip, clipsById.get(from));
+                  return (
+                    <button
+                      type="button"
+                      className={`cut-target ${transition ? "has-transition" : ""} ${selectedTransition === clip.id ? "chosen" : ""}`}
+                      data-join={clip.id}
+                      key={`join-${clip.id}`}
+                      title={
+                        transition
+                          ? "Edit transition"
+                          : "Drop a transition here"
+                      }
+                      aria-label={`Transition into ${clip.label}`}
+                      onPointerDown={(event) => event.stopPropagation()}
+                      onClick={() => selectTransition(clip.id)}
+                      style={{
+                        left:
+                          (clip.start + (transition?.duration ?? 0) / 2) * pps,
+                      }}
+                    >
+                      <Workflow size={12} />
+                    </button>
+                  );
+                })}
                 {ghost?.trackId === track.id && visualClip(ghost, track, true)}
               </div>
             </div>
           );
         })}
+        <div className="new-layer-bottom" data-insert-track="bottom">
+          <span>Drop media to add a track</span>
+        </div>
         <div className="playhead" style={{ left: 132 + current * pps }}>
           <span>{timecode(current, project.fps)}</span>
         </div>

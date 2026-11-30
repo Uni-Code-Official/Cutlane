@@ -36,9 +36,18 @@ pub struct Track {
 #[derive(Deserialize, Serialize)]
 pub struct Key {
     pub at: f64,
-    pub x: f64,
-    pub y: f64,
-    pub scale: f64,
+    pub x: Option<f64>,
+    pub y: Option<f64>,
+    pub scale: Option<f64>,
+    pub rotation: Option<f64>,
+    pub opacity: Option<f64>,
+}
+
+#[derive(Clone, Deserialize, Serialize)]
+pub struct CutTransition {
+    pub from: String,
+    pub kind: String,
+    pub duration: f64,
 }
 
 #[derive(Deserialize, Serialize)]
@@ -64,6 +73,14 @@ pub struct Clip {
     pub fade_in: f64,
     pub fade_out: f64,
     pub keys: Vec<Key>,
+    pub transition: Option<CutTransition>,
+    pub exposure: Option<f64>,
+    pub contrast: Option<f64>,
+    pub saturation: Option<f64>,
+    pub temperature: Option<f64>,
+    pub flip_x: Option<bool>,
+    pub flip_y: Option<bool>,
+    pub crop: Option<f64>,
     pub text: Option<String>,
     pub color: String,
     pub font_size: f64,
@@ -99,19 +116,11 @@ impl Project {
         {
             return Err("Unsupported Cutlane project settings.".into());
         }
-        if self.clips.len() > 500
-            || self.tracks.len() > 40
-            || self.assets.len() > 1000
-            || self.duration() > 4.0 * 3600.0
-        {
-            return Err("This project exceeds the current engine limits.".into());
-        }
         for clip in &self.clips {
             if clip.start < 0.0
                 || clip.source < 0.0
                 || clip.length < 1.0 / 120.0
                 || !(0.25..=4.0).contains(&clip.rate)
-                || clip.keys.len() > 1500
             {
                 return Err(format!("Invalid time range or speed for {}.", clip.label));
             }
@@ -423,11 +432,13 @@ fn visual_filters(look: &str, effects: &[String]) -> Vec<&'static str> {
     filters
 }
 
-fn motion(clip: &Clip, at: &str, base: f64, value: fn(&Key) -> f64) -> String {
+fn motion(clip: &Clip, at: &str, base: f64, value: fn(&Key) -> Option<f64>) -> String {
     let mut points = vec![(0.0, base)];
     for key in &clip.keys {
         if key.at >= 0.0 && key.at <= clip.length {
-            points.push((key.at, value(key)));
+            if let Some(next) = value(key) {
+                points.push((key.at, next));
+            }
         }
     }
     points.sort_by(|a, b| a.0.total_cmp(&b.0));
@@ -468,15 +479,45 @@ impl Graph {
             "color=c=black:s={w}x{h}:r={fps}:d={duration:.6}[base]"
         )];
         let mut inputs = vec![];
+        let clips_by_id: HashMap<_, _> = project
+            .clips
+            .iter()
+            .map(|clip| (clip.id.as_str(), clip))
+            .collect();
+        let transition_for = |clip: &'_ Clip| {
+            let start = clip.start;
+            clip.transition
+                .as_ref()
+                .filter(|cut| {
+                    cut.duration > 0.0
+                        && clips_by_id.get(cut.from.as_str()).is_some_and(|from| {
+                            from.track_id == clip.track_id
+                                && from.start < start
+                                && (from.start + from.length - start - cut.duration).abs() < 0.002
+                        })
+                })
+                .cloned()
+        };
+        let mut audio_tails: HashMap<String, f64> = HashMap::new();
+        for clip in &project.clips {
+            if let Some(cut) = transition_for(clip) {
+                audio_tails
+                    .entry(cut.from)
+                    .and_modify(|value| *value = value.max(cut.duration))
+                    .or_insert(cut.duration);
+            }
+        }
         let mut audio = vec![];
         let mut previous = "base".to_owned();
         let mut seq = 0;
+        let mut clips_by_track: HashMap<&str, Vec<&Clip>> = HashMap::new();
+        for clip in &project.clips {
+            clips_by_track.entry(&clip.track_id).or_default().push(clip);
+        }
         for track in project.tracks.iter().rev() {
-            let mut clips = project
-                .clips
-                .iter()
-                .filter(|c| c.track_id == track.id)
-                .collect::<Vec<_>>();
+            let Some(mut clips) = clips_by_track.remove(track.id.as_str()) else {
+                continue;
+            };
             clips.sort_by(|a, b| a.start.total_cmp(&b.start));
             for clip in clips {
                 let i = seq;
@@ -488,7 +529,8 @@ impl Graph {
                     clip.source,
                     clip.rate,
                 );
-                let enable = format!("between(t,{start:.6},{end:.6})");
+                let enable = format!("gte(t,{start:.6})*lt(t,{end:.6})");
+                let transition = transition_for(clip);
                 if track.kind == "text" && !track.hidden {
                     let text = clip.text.as_deref().unwrap_or(&clip.label);
                     let textfile = format!("title{i}.txt");
@@ -569,7 +611,7 @@ impl Graph {
                         edits.push(format!("crop={w}:{h}"));
                     }
                     let scale = motion(clip, "t", clip.scale.clamp(5.0, 400.0), |k| {
-                        k.scale.clamp(5.0, 400.0)
+                        k.scale.map(|v| v.clamp(5.0, 400.0))
                     });
                     edits.push(format!("scale=w='max(2,trunc(iw*({scale})/200)*2)':h='max(2,trunc(ih*({scale})/200)*2)':eval=frame"));
                     edits.extend(
@@ -577,23 +619,66 @@ impl Graph {
                             .into_iter()
                             .map(str::to_owned),
                     );
-                    edits.push("format=rgba".into());
-                    if clip.rotation != 0.0 {
-                        let angle = clip.rotation.clamp(-360.0, 360.0).to_radians();
+                    let exposure = clip.exposure.unwrap_or(0.0).clamp(-100.0, 100.0) * 0.0025;
+                    let contrast = 1.0 + clip.contrast.unwrap_or(0.0).clamp(-100.0, 100.0) * 0.008;
+                    let saturation =
+                        1.0 + clip.saturation.unwrap_or(0.0).clamp(-100.0, 100.0) * 0.01;
+                    let temperature = clip.temperature.unwrap_or(0.0).clamp(-100.0, 100.0) * 0.0015;
+                    if exposure != 0.0 || contrast != 1.0 || saturation != 1.0 {
                         edits.push(format!(
-                            "rotate={angle:.7}:ow=rotw({angle:.7}):oh=roth({angle:.7}):c=none"
+                            "eq=brightness={exposure}:contrast={contrast}:saturation={saturation}"
                         ));
                     }
-                    if clip.opacity < 100.0 {
+                    if temperature != 0.0 {
+                        edits.push(format!("colorbalance=rs={temperature}:bs={}", -temperature));
+                    }
+                    if clip.flip_x == Some(true) {
+                        edits.push("hflip".into());
+                    }
+                    if clip.flip_y == Some(true) {
+                        edits.push("vflip".into());
+                    }
+                    edits.push("format=rgba".into());
+                    if clip.rotation != 0.0 || clip.keys.iter().any(|key| key.rotation.is_some()) {
+                        let angle = motion(clip, "t", clip.rotation, |key| key.rotation);
+                        // Bound the canvas for animated angles without retaining transparent GPU-sized buffers.
+                        edits.push(format!(
+                            "rotate=angle='({angle})*PI/180':ow='hypot(iw,ih)':oh=ow:c=none"
+                        ));
+                    }
+                    let crop = clip.crop.unwrap_or(0.0).clamp(0.0, 45.0) / 100.0;
+                    let animated_opacity = clip.keys.iter().any(|key| key.opacity.is_some());
+                    let wipe = transition.as_ref().filter(|cut| cut.kind == "wipe");
+                    if crop > 0.0 || animated_opacity || wipe.is_some() {
+                        let opacity = motion(clip, "T", clip.opacity.clamp(0.0, 100.0), |key| {
+                            key.opacity.map(|value| value.clamp(0.0, 100.0))
+                        });
+                        let mut mask = format!("alpha(X,Y)*({opacity})/100");
+                        if crop > 0.0 {
+                            let edge = 1.0 - crop;
+                            mask.push_str(&format!(
+                                "*between(X/W,{crop},{edge})*between(Y/H,{crop},{edge})"
+                            ));
+                        }
+                        if let Some(cut) = wipe {
+                            mask.push_str(&format!("*lte(X/W,min(1,T/{:.6}))", cut.duration));
+                        }
+                        edits.push(format!("geq=r='r(X,Y)':g='g(X,Y)':b='b(X,Y)':a='{mask}'"));
+                    } else if clip.opacity < 100.0 {
                         edits.push(format!(
                             "colorchannelmixer=aa={:.4}",
                             clip.opacity.clamp(0.0, 100.0) / 100.0
                         ));
                     }
-                    if clip.fade_in > 0.0 {
+                    let fade_in = transition
+                        .as_ref()
+                        .filter(|cut| cut.kind == "dissolve")
+                        .map(|cut| cut.duration)
+                        .unwrap_or(clip.fade_in);
+                    if fade_in > 0.0 {
                         edits.push(format!(
                             "fade=t=in:st=0:d={:.6}:alpha=1",
-                            clip.fade_in.min(length)
+                            fade_in.min(length)
                         ));
                     }
                     if clip.fade_out > 0.0 {
@@ -632,14 +717,21 @@ impl Graph {
                     if tempo != 1.0 {
                         edits.push(format!("atempo={tempo:.6}"));
                     }
-                    if clip.fade_in > 0.0 {
-                        edits.push(format!("afade=t=in:d={:.6}", clip.fade_in.min(length)));
+                    let fade_in = clip
+                        .fade_in
+                        .max(transition.as_ref().map_or(0.0, |cut| cut.duration))
+                        .min(length);
+                    let fade_out = clip
+                        .fade_out
+                        .max(audio_tails.get(&clip.id).copied().unwrap_or(0.0))
+                        .min(length);
+                    if fade_in > 0.0 {
+                        edits.push(format!("afade=t=in:d={fade_in:.6}"));
                     }
-                    if clip.fade_out > 0.0 {
+                    if fade_out > 0.0 {
                         edits.push(format!(
-                            "afade=t=out:st={:.6}:d={:.6}",
-                            (length - clip.fade_out).max(0.0),
-                            clip.fade_out.min(length)
+                            "afade=t=out:st={:.6}:d={fade_out:.6}",
+                            length - fade_out
                         ));
                     }
                     edits.push(format!(
