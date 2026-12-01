@@ -303,6 +303,12 @@ LangString choowHowToInstall 0 ""
 Function .onInit
   StrCpy $CutlaneShortcutState ${BST_CHECKED}
   StrCpy $CutlaneOptionsOpen 0
+  ReadEnvStr $CutlaneProgress "CUTLANE_SETUP_PROGRESS"
+  ReadEnvStr $0 "CUTLANE_SETUP_DESKTOP"
+  ${If} $0 == "0"
+    StrCpy $CutlaneShortcutState ${BST_UNCHECKED}
+  ${EndIf}
+  !insertmacro CutlaneReport 9
   ${GetOptions} $CMDLINE "/P" $PassiveMode
   ${IfNot} ${Errors}
     StrCpy $PassiveMode 1
@@ -393,6 +399,7 @@ Var InstalledFileCount
 Var InstalledDirCount
 
 Section Install
+  !insertmacro CutlaneReport 18
   SetOutPath $INSTDIR
 
   !ifmacrodef NSIS_HOOK_PREINSTALL
@@ -403,6 +410,12 @@ Section Install
 
   ; Copy main executable
   File "${MAINBINARYSRCPATH}"
+  !insertmacro CutlaneReport 24
+  StrCpy $CutlaneResources 0
+  StrCpy $CutlaneFilesWritten 0
+  {{#each resources}}
+    IntOp $CutlaneResources $CutlaneResources + 1
+  {{/each}}
 
   ; Copy resources
   {{#each resources_dirs}}
@@ -410,6 +423,11 @@ Section Install
   {{/each}}
   {{#each resources}}
     File /a "/oname={{this.[1]}}" "{{no-escape @key}}"
+    IntOp $CutlaneFilesWritten $CutlaneFilesWritten + 1
+    IntOp $0 $CutlaneFilesWritten * 59
+    IntOp $0 $0 / $CutlaneResources
+    IntOp $0 $0 + 24
+    !insertmacro CutlaneReport $0
   {{/each}}
 
   ; Copy external binaries
@@ -440,6 +458,7 @@ Section Install
     WriteRegStr SHCTX "Software\Classes\\{{protocol}}\shell\open\command" "" "$\"$INSTDIR\${MAINBINARYNAME}.exe$\" $\"%1$\""
   {{/each}}
 
+  !insertmacro CutlaneReport 88
   ; Create uninstaller
   WriteUninstaller "$INSTDIR\uninstall.exe"
 
@@ -496,6 +515,7 @@ Section Install
     !insertmacro NSIS_HOOK_POSTINSTALL
   !endif
 
+  !insertmacro CutlaneReport 98
   ; Auto close this page for passive mode
   ${If} $PassiveMode = 1
     SetAutoClose true

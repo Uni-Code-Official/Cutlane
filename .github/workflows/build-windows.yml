@@ -116,6 +116,22 @@ jobs:
             Write-Host "$($cutlaneFile.Name) ($($cutlaneFile.Length) bytes)"
           }
 
+      - name: Build and verify the custom installer window
+        shell: pwsh
+        run: |
+          $payload = Get-ChildItem -Path 'src-tauri/target/x86_64-pc-windows-msvc/release/bundle/nsis/*-setup.exe' -File
+          New-Item -ItemType Directory -Path 'windows-setup' | Out-Null
+          ./scripts/Build-Installer.ps1 -Payload $payload.FullName -Output 'windows-setup/Cutlane-0.8.1-x64-setup.exe'
+          ./scripts/Test-Installer.ps1 -Installer 'windows-setup/Cutlane-0.8.1-x64-setup.exe' -Screenshot 'Cutlane-Setup.png'
+
+      - name: Upload installer preview
+        uses: actions/upload-artifact@v7
+        with:
+          name: Cutlane-Setup-Preview
+          path: Cutlane-Setup.png
+          if-no-files-found: error
+          retention-days: 14
+
       - name: Stage standalone package
         shell: pwsh
         run: |
@@ -135,6 +151,6 @@ jobs:
         uses: actions/upload-artifact@v7
         with:
           name: Cutlane-Windows-x64-Setup
-          path: src-tauri/target/x86_64-pc-windows-msvc/release/bundle/nsis/*-setup.exe
+          path: windows-setup/*-setup.exe
           if-no-files-found: error
           retention-days: 14

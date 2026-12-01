@@ -942,6 +942,26 @@ function App() {
     () => listCompounds(rootProject),
     [rootProject],
   );
+  const openTimelines = workspaceTabs.filter((item) =>
+    (!item.sequence || rootProject.sequences?.some((sequence) => sequence.id === item.sequence)) &&
+    (!item.path.length || compoundAt(rootProject, item)),
+  );
+  const openTimelineKeys = new Set(openTimelines.map(timelineKey));
+  const closedSequences = (rootProject.sequences ?? []).filter(
+    ({ id }) => !openTimelineKeys.has(timelineKey({ sequence: id, path: [] })),
+  );
+
+  function closeTimeline(target: TimelineAddress) {
+    const key = timelineKey(target);
+    if (!target.sequence && !target.path.length) return;
+    if (key === timelineKey(activeAddress)) {
+      const index = openTimelines.findIndex((item) => timelineKey(item) === key);
+      switchTimeline(target.path.length
+        ? { ...target, path: target.path.slice(0, -1) }
+        : openTimelines[index - 1] ?? mainTimeline);
+    }
+    setWorkspaceTabs((items) => items.filter((item) => timelineKey(item) !== key));
+  }
   function switchTimeline(target: TimelineAddress) {
     setClipSelection(null);
     setPlaying(false);
@@ -1233,7 +1253,7 @@ function App() {
             ? "Audio"
             : lane?.kind === "effect"
               ? "Color"
-              : "Video",
+              : panel === "Cutout" && lane?.kind === "video" ? "Cutout" : "Video",
         );
       }
     }
@@ -1543,7 +1563,7 @@ function App() {
     setDialog(null);
     if (path && didSave) remember(path, p);
     setAddress(mainTimeline);
-    setWorkspaceTabs([mainTimeline]);
+    setWorkspaceTabs([mainTimeline, ...(p.sequences ?? []).map(({ id }) => ({ sequence: id, path: [] }))]);
     clipboard.current = undefined;
     setProjectPath(path);
     setSaved(didSave ? p : undefined);
@@ -3550,16 +3570,7 @@ function App() {
           />
           <section className="timeline pane" aria-label="Timeline">
             <div className="sequence-tabs" aria-label="Timeline tabs">
-              {[
-                mainTimeline,
-                ...(rootProject.sequences ?? []).map(({ id }) => ({
-                  sequence: id,
-                  path: [],
-                })),
-                ...workspaceTabs.filter(
-                  (item) => item.path.length && compoundAt(rootProject, item),
-                ),
-              ].map((item) => {
+              {openTimelines.map((item) => {
                 const key = timelineKey(item);
                 return (
                   <div
@@ -3575,19 +3586,10 @@ function App() {
                       {item.path.length > 0 && <Layers size={13} />}
                       {timelineName(item)}
                     </button>
-                    {item.path.length > 0 && (
+                    {(item.sequence || item.path.length > 0) && (
                       <IconButton
-                        label={`Close ${timelineName(item)} timeline`}
-                        onClick={() => {
-                          if (key === timelineKey(activeAddress))
-                            switchTimeline({
-                              ...item,
-                              path: item.path.slice(0, -1),
-                            });
-                          setWorkspaceTabs((tabs) =>
-                            tabs.filter((tab) => timelineKey(tab) !== key),
-                          );
-                        }}
+                        label={`Close ${timelineName(item)}`}
+                        onClick={() => closeTimeline(item)}
                       >
                         <X />
                       </IconButton>
@@ -3598,6 +3600,16 @@ function App() {
               <IconButton label="Add timeline" onClick={addTimeline}>
                 <Plus />
               </IconButton>
+              {closedSequences.length > 0 && (
+                <div className="sequence-reopen">
+                  <Select aria-label="Reopen timeline" value="" onChange={(id) => {
+                    if (id) switchTimeline({ sequence: id, path: [] });
+                  }}>
+                    <option value="" disabled>Reopen timeline</option>
+                    {closedSequences.map(({ id, name }) => <option key={id} value={id}>{name}</option>)}
+                  </Select>
+                </div>
+              )}
             </div>
             <div className="timeline-tools">
               <div className="track-add" ref={trackMenuRef}>

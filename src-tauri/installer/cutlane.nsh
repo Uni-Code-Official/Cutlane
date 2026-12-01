@@ -8,6 +8,23 @@ Var CutlaneOptions
 Var CutlaneShortcut
 Var CutlaneShortcutState
 Var CutlaneOptionsOpen
+Var CutlaneProgress
+Var CutlaneResources
+Var CutlaneFilesWritten
+
+!macro CutlaneReport percentage
+  ${If} $CutlaneProgress != ""
+    Push $R9
+    ClearErrors
+    FileOpen $R9 "$CutlaneProgress" a
+    ${IfNot} ${Errors}
+      FileSeek $R9 0 END
+      FileWrite $R9 "${percentage}$\r$\n"
+      FileClose $R9
+    ${EndIf}
+    Pop $R9
+  ${EndIf}
+!macroend
 
 Function CutlaneSetupPage
   Call SkipIfPassive

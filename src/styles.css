@@ -2275,7 +2275,7 @@ p {
   font-weight: 740;
   letter-spacing: -0.025em;
 }
-.home-create:hover {
+button.home-create:is(:hover, :focus-visible):not(:disabled) {
   background: linear-gradient(108deg, #b9ffdd, #67f2dc 47%, #30b4e6);
 }
 .home-create-label {
@@ -3099,3 +3099,16 @@ p {
 .chroma-adjust { display: grid; gap: 3px; }
 .chroma-adjust input { width: 100%; accent-color: #8ad4c1; }
 .job-progress-badge { color: #9fead7; font-variant-numeric: tabular-nums; }
+
+.home-launch:focus { outline: none; }
+.home-project-actions {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+}
+.home-recent-heading { flex-wrap: wrap; }
+.sequence-tabs > div .icon-button:hover { color: #fff1d0; }
+.sequence-tabs > .sequence-reopen {
+  min-width: 104px;
+  max-width: 143px;
+}

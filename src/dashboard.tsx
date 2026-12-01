@@ -16,7 +16,7 @@ import {
   SlidersHorizontal,
   Sparkles,
 } from "lucide-react";
-import { useRef, useState, type ReactNode } from "react";
+import { useLayoutEffect, useRef, useState, type ReactNode } from "react";
 
 export type Recent = {
   name: string;
@@ -172,26 +172,21 @@ export function Dashboard({
   const [query, setQuery] = useState("");
   const [layout, setLayout] = useState<"grid" | "list">("grid");
   const scroll = useRef<HTMLDivElement>(null);
-  const tools = useRef<HTMLElement>(null);
-  const projects = useRef<HTMLElement>(null);
+  const destination = useRef<HTMLElement>(null);
+  const navigationUsed = useRef(false);
   const filter = query.trim().toLocaleLowerCase();
   const matches = (name: string) => name.toLocaleLowerCase().includes(filter);
   const draft = recover && matches(recover.name) ? recover : undefined;
   const filtered = recent.filter((item) => matches(item.name));
 
+  useLayoutEffect(() => {
+    scroll.current?.scrollTo({ top: 0 });
+    if (navigationUsed.current) destination.current?.focus({ preventScroll: true });
+  }, [section]);
+
   function navigate(next: Destination) {
+    navigationUsed.current = true;
     setSection(next);
-    if (next === "home") scroll.current?.scrollTo({ top: 0 });
-    const target =
-      next === "tools"
-        ? tools.current
-        : next === "projects"
-          ? projects.current
-          : null;
-    if (target) {
-      target.scrollIntoView({ block: "nearest" });
-      target.focus({ preventScroll: true });
-    }
   }
 
   const links: { id: Destination; label: string; icon: ReactNode }[] = [
@@ -266,7 +261,8 @@ export function Dashboard({
         </header>
         <div className="home-scroll" ref={scroll}>
           <div className="home-content">
-            <section className="home-launch" aria-label="Project actions">
+            {section === "home" && <section className="home-launch" aria-label="Project actions"
+              ref={destination} tabIndex={-1}>
               <button
                 type="button" className="home-create" onClick={create} disabled={!!busy}
               >
@@ -293,19 +289,19 @@ export function Dashboard({
                   </button>
                 ))}
               </div>
-            </section>
+            </section>}
             {(busy || notice) && (
               <p className="home-notice" role="status">
                 {busy || notice}
               </p>
             )}
-            <section
+            {section !== "projects" && <section
               className="home-tools"
               tabIndex={-1}
-              ref={tools}
+              ref={section === "tools" ? destination : undefined}
               aria-labelledby="home-tools-title"
             >
-              <h2 id="home-tools-title">Creative tools</h2>
+              <h2 id="home-tools-title">{section === "tools" ? "Tools" : "Creative tools"}</h2>
               <div className="home-tool-gallery">
                 {homeTools.map(({ id, label, detail, icon: Icon, art }) => (
                   <button type="button" className={`home-work-card home-work-${art}`}
@@ -322,15 +318,21 @@ export function Dashboard({
                   </button>
                 ))}
               </div>
-            </section>
-            <section
+            </section>}
+            {section !== "tools" && <section
               className="home-recent"
-              ref={projects}
+              ref={section === "projects" ? destination : undefined}
               tabIndex={-1}
               aria-labelledby="home-projects-title"
             >
               <div className="home-recent-heading">
-                <h2 id="home-projects-title">Recent projects</h2>
+                <h2 id="home-projects-title">{section === "projects" ? "Projects" : "Recent projects"}</h2>
+                {section === "projects" && (
+                  <div className="home-project-actions">
+                    <button className="subtle" onClick={open} disabled={!!busy}><FolderOpen size={16} /> Open project</button>
+                    <button className="primary" onClick={create} disabled={!!busy}><Plus size={16} /> New project</button>
+                  </div>
+                )}
                 {(recover || recent.length > 0) && (
                   <div className="home-project-controls">
                     <label className="home-project-search">
@@ -401,7 +403,7 @@ export function Dashboard({
                     : "Projects you open or save appear here."}
                 </p>
               )}
-            </section>
+            </section>}
           </div>
         </div>
       </div>
