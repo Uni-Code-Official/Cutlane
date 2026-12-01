@@ -3195,7 +3195,7 @@ function App() {
                       </>
                     ) : null}
                   </div>
-                  <div className="asset-content">
+                  <div className={`asset-content${tab === "Media" || tab === "Audio" ? "" : " preset-content"}`}>
                     {tab === "Media" || tab === "Audio" ? (
                       <>
                         {!filteredAssets.length && (

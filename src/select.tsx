@@ -21,11 +21,13 @@ export function Select({
   value,
   onChange,
   children,
+  menuMinWidth = 132,
   "aria-label": label,
 }: {
   value: string | number;
   onChange: (value: string) => void;
   children: ReactNode;
+  menuMinWidth?: number;
   "aria-label"?: string;
 }) {
   const options = Children.toArray(children)
@@ -88,7 +90,7 @@ export function Select({
     const below = window.innerHeight - rect.bottom - 8;
     const above = rect.top - 8;
     const up = below < 220 && above > below;
-    const width = Math.min(window.innerWidth - 16, Math.max(rect.width, 132));
+    const width = Math.min(window.innerWidth - 16, Math.max(rect.width, menuMinWidth));
     setOpen({
       left: Math.max(8, Math.min(rect.left, window.innerWidth - width - 8)),
       width,

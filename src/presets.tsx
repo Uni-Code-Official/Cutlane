@@ -1,6 +1,7 @@
 import { Check, CloudOff, Download, LoaderCircle, Plus, RefreshCw } from "lucide-react";
-import { useMemo, useState, type CSSProperties, type PointerEvent } from "react";
+import { memo, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type PointerEvent } from "react";
 import type { Preset, PresetKind, PresetLibrary } from "./preset-downloads";
+import { Select } from "./select";
 
 export const transitionNames: Record<string, string> = {
   dissolve: "Cross Dissolve", wipe: "Wipe Right", "wipe-left": "Wipe Left",
@@ -27,6 +28,22 @@ export function PresetPreview({ preview }: { preview: ReturnType<PresetLibrary["
   />;
 }
 
+const PlannedPresets = memo(function PlannedPresets({ entries }: { entries: Preset[] }) {
+  return (
+    <section className="catalog-planned" aria-label="Planned presets">
+      <h3>Planned presets</h3>
+      <ul>
+        {entries.map((entry) => (
+          <li key={entry.id} title={entry.description}>
+            <span>{entry.name}</span>
+            <small>{entry.category}</small>
+          </li>
+        ))}
+      </ul>
+    </section>
+  );
+});
+
 export function Presets({
   kind, query, library, pointer, choose, selected, targeted, resetFilter, sample,
 }: {
@@ -41,33 +58,42 @@ export function Presets({
   sample: (id?: string) => void;
 }) {
   const [category, setCategory] = useState("");
-  const [showPlanned, setShowPlanned] = useState(false);
-  const [visible, setVisible] = useState(60);
+  const [availableOnly, setAvailableOnly] = useState(false);
+  const results = useRef<HTMLDivElement>(null);
   const entries = useMemo(() => library.catalog?.entries.filter((entry) => entry.kind === kind) ?? [],
     [library.catalog, kind]);
-  const available = useMemo(() => entries.filter((entry) => showPlanned || !!entry.package),
-    [entries, showPlanned]);
-  const categories = useMemo(() => [...new Set(available.map((item) => item.category))], [available]);
+  const categories = useMemo(() => [...new Set(entries.map((entry) => entry.category))], [entries]);
   const categoryFilter = categories.includes(category) ? category : "";
   const search = query.trim().toLowerCase();
-  const cards = available.filter((entry) =>
-    (!categoryFilter || entry.category === categoryFilter) &&
-    `${entry.id} ${entry.name} ${entry.category}`.toLowerCase().includes(search),
-  );
+  const { available, planned } = useMemo(() => {
+    const available: Preset[] = [];
+    const planned: Preset[] = [];
+    for (const entry of entries) {
+      if (categoryFilter && entry.category !== categoryFilter) continue;
+      if (!`${entry.id} ${entry.name} ${entry.category}`.toLowerCase().includes(search)) continue;
+      if (entry.package) available.push(entry);
+      else if (!availableOnly) planned.push(entry);
+    }
+    return { available, planned };
+  }, [entries, categoryFilter, search, availableOnly]);
+  const showOriginal = kind === "filter" && !search && !categoryFilter;
+
+  useLayoutEffect(() => {
+    if (results.current) results.current.scrollTop = 0;
+  }, [categoryFilter, search, availableOnly]);
 
   return (
     <div className="catalog-library">
       <div className="catalog-toolbar">
         {categories.length > 1 && (
-          <select aria-label="Preset category" value={categoryFilter}
-            onChange={(event) => { setCategory(event.target.value); setVisible(60); }}>
+          <Select aria-label="Preset category" value={categoryFilter} onChange={setCategory} menuMinWidth={205}>
             <option value="">All categories</option>
             {categories.map((label) => <option key={label}>{label}</option>)}
-          </select>
+          </Select>
         )}
         {entries.some((entry) => !entry.package) && (
-          <button aria-pressed={showPlanned} onClick={() => { setShowPlanned(!showPlanned); setVisible(60); }}>
-            {showPlanned ? "All presets" : "Available only"}
+          <button aria-pressed={availableOnly} onClick={() => setAvailableOnly(!availableOnly)}>
+            Available only
           </button>
         )}
         <button className="catalog-refresh" title="Refresh library" aria-label="Refresh library"
@@ -75,50 +101,57 @@ export function Presets({
           <RefreshCw size={13} className={library.status === "loading" ? "spin" : ""} />
         </button>
       </div>
-      {library.status === "offline" && (
-        <p className="catalog-message"><CloudOff size={14} />
-          {library.catalog ? "Offline · showing the cached library" : "Could not load the GitHub preset library."}
+      {library.catalog && (
+        <p className="catalog-count" role="status">
+          {available.length} available{!availableOnly && planned.length > 0 && ` · ${planned.length} planned`}
         </p>
       )}
-      {!library.catalog && library.status === "loading" && <p className="catalog-message">Loading preset library…</p>}
-      {library.previewErrors.includes(kind) && <p className="catalog-message">Some previews are unavailable.</p>}
-      {kind === "transition" && cards.length > 0 && (
-        <p className="preset-hint">{targeted ? "Choose a transition for this cut." : "Drag a downloaded transition onto the + at a cut."}</p>
-      )}
-      <div className="catalog-grid">
-        {kind === "filter" && !search && !categoryFilter &&
-          <button className="catalog-card" onClick={resetFilter}><span className="catalog-name">Original</span></button>}
-        {cards.slice(0, visible).map((entry) => {
-          const status = library.state(kind, entry.id);
-          const isSelected = selected === entry.id;
-          const label = status === "download" ? `Download ${entry.name}` : entry.name;
-          return (
-            <button type="button" className={`catalog-card${isSelected ? " selected" : ""}`}
-              key={entry.id} aria-label={label} aria-pressed={kind === "effect" ? isSelected : undefined}
-              aria-disabled={status === "loading" || status === "planned"}
-              title={entry.description ?? label}
-              onPointerDown={(event) => { if (status === "ready") pointer(event, entry); }}
-              onMouseEnter={() => { if (kind === "filter" && status === "ready") sample(entry.id); }}
-              onMouseLeave={() => sample()}
-              onClick={() => { if (status === "ready" || status === "download") choose(entry); }}>
-              <PresetPreview preview={library.preview(entry)} />
-              {isSelected && <span className="catalog-check"><Check size={12} /></span>}
-              <span className="catalog-name">
-                <span>{entry.name}</span>
-                {status === "planned" ? <small>Planned</small> :
-                  status === "loading" ? <LoaderCircle className="spin" size={13} /> :
-                  status === "download" ? <Download size={13} /> : !isSelected && <Plus size={13} />}
-              </span>
-            </button>
-          );
-        })}
+      <div className="catalog-results" ref={results} role="region" aria-label="Preset results">
+        {library.status === "offline" && (
+          <p className="catalog-message"><CloudOff size={14} />
+            {library.catalog ? "Offline · showing the cached library" : "Could not load the GitHub preset library."}
+          </p>
+        )}
+        {!library.catalog && library.status === "loading" && <p className="catalog-message">Loading preset library…</p>}
+        {library.previewErrors.includes(kind) && <p className="catalog-message">Some previews are unavailable.</p>}
+        {kind === "transition" && available.length > 0 && (
+          <p className="preset-hint">{targeted ? "Choose a transition for this cut." : "Drag a downloaded transition onto the + at a cut."}</p>
+        )}
+        {(available.length > 0 || showOriginal) && (
+          <div className="catalog-grid">
+            {showOriginal && (
+              <button className="catalog-card" onClick={resetFilter}><span className="catalog-name">Original</span></button>
+            )}
+            {available.map((entry) => {
+              const status = library.state(kind, entry.id);
+              const isSelected = selected === entry.id;
+              const label = status === "download" ? `Download ${entry.name}` : entry.name;
+              return (
+                <button type="button" className={`catalog-card${isSelected ? " selected" : ""}`}
+                  key={entry.id} aria-label={label} aria-pressed={kind === "effect" ? isSelected : undefined}
+                  aria-disabled={status === "loading" || status === "planned"}
+                  title={entry.description ?? label}
+                  onPointerDown={(event) => { if (status === "ready") pointer(event, entry); }}
+                  onMouseEnter={() => { if (kind === "filter" && status === "ready") sample(entry.id); }}
+                  onMouseLeave={() => sample()}
+                  onClick={() => { if (status === "ready" || status === "download") choose(entry); }}>
+                  <PresetPreview preview={library.preview(entry)} />
+                  {isSelected && <span className="catalog-check"><Check size={12} /></span>}
+                  <span className="catalog-name">
+                    <span>{entry.name}</span>
+                    {status === "loading" ? <LoaderCircle className="spin" size={13} /> :
+                      status === "download" ? <Download size={13} /> : !isSelected && <Plus size={13} />}
+                  </span>
+                </button>
+              );
+            })}
+          </div>
+        )}
+        {planned.length > 0 && <PlannedPresets entries={planned} />}
+        {library.catalog && !available.length && !planned.length && !showOriginal && (
+          <p className="catalog-message">{availableOnly ? "No downloadable presets match." : "No matching presets."}</p>
+        )}
       </div>
-      {library.catalog && !cards.length && search && <p className="catalog-message">No matching presets.</p>}
-      {cards.length > visible && (
-        <button className="catalog-more" onClick={() => setVisible((count) => count + 60)}>
-          Show more · {visible} of {cards.length}
-        </button>
-      )}
     </div>
   );
 }
