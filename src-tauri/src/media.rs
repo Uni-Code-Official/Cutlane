@@ -74,6 +74,10 @@ fn wipe_axis(kind: &str) -> Option<&'static str> {
         "wipe-left" => Some("1-X/W"),
         "wipe-down" => Some("Y/H"),
         "wipe-up" => Some("1-Y/H"),
+        "diagonal" => Some("(X/W+Y/H)/2"),
+        "iris" => Some("hypot(2*X/W-1,2*Y/H-1)/sqrt(2)"),
+        "box" => Some("max(abs(2*X/W-1),abs(2*Y/H-1))"),
+        "barn" => Some("abs(2*X/W-1)"),
         _ => None,
     }
 }
@@ -154,6 +158,8 @@ pub struct Clip {
     pub flip_y: Option<bool>,
     pub crop: Option<f64>,
     pub text: Option<String>,
+    pub text_box: Option<bool>,
+    pub text_outline: Option<bool>,
     pub color: String,
     pub font_size: f64,
 }
@@ -693,6 +699,32 @@ fn visual_filters(look: &str, effects: &[String]) -> Vec<String> {
             "cold" => "hue=h=17:s=1.28".into(),
             "wash" => grade(0.07, 0.79, 1.0),
             "dark" => grade(-0.10, 1.15, 1.0),
+            "bleach" => grade(0.0, 1.36, 0.35),
+            "moonlight" => {
+                filters.push("colorbalance=rs=-.08:bs=.15:rh=-.07:bh=.10".into());
+                grade(-0.17, 0.90, 0.64)
+            }
+            "golden" => {
+                filters.push("colorbalance=rm=.06:bm=-.05:rh=.11:bh=-.12".into());
+                grade(0.02, 0.93, 1.26)
+            }
+            "steel" => {
+                filters.push("colorbalance=rs=-.05:bs=.12:bm=.08".into());
+                grade(0.0, 1.0, 0.54)
+            }
+            "sepia" => {
+                filters.push(grade(0.0, 1.0, 0.0));
+                "colorbalance=rs=.11:gs=.031:bs=-.08:rm=.12:gm=.04:bm=-.10:rh=.12:gh=.03:bh=-.1".into()
+            }
+            "monochrome" => grade(0.0, 1.0, 0.0),
+            "hue-shift" => "hue=h=45".into(),
+            "saturation-crush" => grade(0.0, 1.0, 0.17),
+            "vibrance" => "vibrance=intensity=.46".into(),
+            "faded-matte" => grade(0.0, 0.76, 0.86),
+            "pastel-wash" => grade(0.055, 0.86, 0.60),
+            "gaussian" => "gblur=sigma=3".into(),
+            "box-blur" => "avgblur=sizeX=6:sizeY=6:planes=7".into(),
+            "defocus" => "gblur=sigma=9".into(),
             "half-tone" => grade(0.035, 0.88, 0.0),
             _ => continue,
         };
@@ -865,7 +897,9 @@ impl Graph {
                     clip.y.clamp(-150.0, 150.0),
                     |k| k.y,
                 );
-                graph.push(format!("[{previous}]drawtext=textfile={textfile}:fontfile=font.ttf:expansion=none:fontsize='max(1,{fontbase}*({text_scale})/100)':fontcolor=0x{color}:alpha='{alpha}':x='(w-tw)/2+w*({x})/100':y='(h-th)/2+h*({y})/100':enable='{enable}'[stage{i}]"));
+                let box_style = if clip.text_box == Some(true) { ":box=1:boxcolor=black@0.72:boxborderw=8" } else { "" };
+                let outline = if clip.text_outline == Some(true) { ":borderw=2:bordercolor=black" } else { "" };
+                graph.push(format!("[{previous}]drawtext=textfile={textfile}:fontfile=font.ttf:expansion=none:fontsize='max(1,{fontbase}*({text_scale})/100)':fontcolor=0x{color}{box_style}{outline}:alpha='{alpha}':x='(w-tw)/2+w*({x})/100':y='(h-th)/2+h*({y})/100':enable='{enable}'[stage{i}]"));
                 previous = format!("stage{i}");
                 continue;
             }

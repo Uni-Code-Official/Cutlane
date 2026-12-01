@@ -1,0 +1,21 @@
+{
+  "apiVersion": 1,
+  "id": "caption-workbench",
+  "name": "Caption Workbench",
+  "version": "1.0.0",
+  "permissions": ["timeline.captions", "media.transcribe", "timeline.markers"],
+  "libraries": [
+    {
+      "id": "captions",
+      "actions": {
+        "import": { "type": "captions.import", "label": "Import SRT or WebVTT" },
+        "transcribe": { "type": "captions.transcribe", "label": "Generate captions from selected clip" },
+        "flag": { "type": "timeline.marker", "label": "Flag for caption review", "name": "Caption review", "color": "#87d8c6" }
+      }
+    }
+  ],
+  "panels": [
+    { "id": "caption-dock", "title": "Captions", "slot": "inspector", "library": "captions", "actions": ["transcribe", "import", "flag"] },
+    { "id": "caption-review", "title": "Caption review", "slot": "toolbar", "library": "captions", "actions": ["flag"] }
+  ]
+}

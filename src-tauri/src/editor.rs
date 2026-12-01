@@ -384,6 +384,58 @@ pub fn start_cutout(app: AppHandle, id: String, asset: Asset) -> Result<()> {
     Ok(())
 }
 
+#[derive(Clone, Serialize)]
+struct CaptionResult {
+    id: String,
+    captions: Vec<crate::speech::Caption>,
+}
+
+#[tauri::command]
+pub fn start_captions(
+    app: AppHandle, id: String, asset: Asset, start: f64, seconds: f64,
+) -> Result<()> {
+    uuid::Uuid::parse_str(&id).map_err(str_error)?;
+    if !matches!(asset.kind.as_str(), "audio" | "video")
+        || !asset.audio || !asset.path.is_file()
+        || !start.is_finite() || start < 0.0
+        || !(0.05..=1800.0).contains(&seconds)
+        || !asset.duration.is_finite() || start + seconds > asset.duration + 0.05
+    {
+        return Err("Select an available clip with audio, up to 30 minutes long.".into());
+    }
+    let stop = Arc::new(AtomicBool::new(false));
+    {
+        let jobs = app.state::<EditorJobs>();
+        let mut active = jobs.0.lock().map_err(str_error)?;
+        if !active.is_empty() {
+            return Err("Wait for the current background job or cancel it in Jobs.".into());
+        }
+        active.insert(id.clone(), stop.clone());
+    }
+    tauri::async_runtime::spawn_blocking(move || {
+        let publish = |state, progress, detail| {
+            let _ = app.emit("cutlane-job", JobEvent {
+                id: id.clone(), name: format!("Auto captions · {}", asset.name), state, progress, detail,
+            });
+        };
+        let result = crate::speech::transcribe(&ffmpeg(&app), &asset.path, start, seconds, &stop,
+            |value, stage| publish("running", value, Some(stage.into())));
+        if let Ok(mut active) = app.state::<EditorJobs>().0.lock() {
+            active.remove(&id);
+        }
+        match result {
+            Ok(captions) if !stop.load(Ordering::Relaxed) => {
+                let _ = app.emit("cutlane-captions-ready", CaptionResult { id: id.clone(), captions });
+                publish("done", 1.0, None);
+            }
+            Ok(_) => publish("canceled", 0.0, None),
+            Err(error) if error == "Canceled" => publish("canceled", 0.0, None),
+            Err(error) => publish("failed", 0.0, Some(error)),
+        }
+    });
+    Ok(())
+}
+
 #[tauri::command]
 pub fn cancel_job(jobs: State<'_, EditorJobs>, id: String) -> Result<()> {
     if let Some(flag) = jobs.0.lock().map_err(str_error)?.get(&id) {

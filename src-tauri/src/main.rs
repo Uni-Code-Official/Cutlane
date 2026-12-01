@@ -6,6 +6,10 @@ mod editor;
 mod cutout;
 #[cfg(target_os = "windows")]
 mod media;
+#[cfg(target_os = "windows")]
+mod preset_assets;
+#[cfg(target_os = "windows")]
+mod speech;
 
 #[cfg(target_os = "windows")]
 mod windows {
@@ -155,7 +159,9 @@ mod windows {
                 crate::editor::start_cutout,
                 crate::editor::save_photo,
                 crate::editor::cancel_job,
-                crate::editor::create_proxy
+                crate::editor::create_proxy,
+                crate::preset_assets::preset_asset,
+                crate::editor::start_captions
             ])
             .run(tauri::generate_context!())
             .expect("Tauri could not start Cutlane");

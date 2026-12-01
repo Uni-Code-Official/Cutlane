@@ -1,3 +1,4 @@
+import type { CutKind } from "./preset-downloads";
 import type { ChromaKey } from "./chroma";
 import type { Grade } from "./grade";
 import {
@@ -53,7 +54,7 @@ export type Key = {
 };
 export type CutTransition = {
   from: string;
-  kind: "dissolve" | "wipe" | "wipe-left" | "wipe-down" | "wipe-up";
+  kind: CutKind;
   duration: number;
   centered?: boolean;
 };
@@ -104,6 +105,8 @@ export type Clip = {
   flipY?: boolean;
   crop?: number;
   text?: string;
+  textBox?: boolean;
+  textOutline?: boolean;
   color: string;
   fontSize: number;
 };
@@ -372,6 +375,20 @@ export const effects = [
   { id: "cold", name: "Cold Shift", css: "hue-rotate(17deg) saturate(1.28)" },
   { id: "wash", name: "Color Wash", css: "contrast(.79) brightness(1.14)" },
   { id: "dark", name: "Low Light", css: "brightness(.73) contrast(1.15)" },
+  { id: "bleach", name: "Bleach Bypass", css: "saturate(.35) contrast(1.36)" },
+  { id: "moonlight", name: "Day for Night", css: "brightness(.65) contrast(.9) sepia(.32) hue-rotate(170deg)" },
+  { id: "golden", name: "Golden Hour", css: "sepia(.28) saturate(1.26) contrast(.93)" },
+  { id: "steel", name: "Cold Steel", css: "saturate(.54) sepia(.20) hue-rotate(165deg)" },
+  { id: "sepia", name: "Sepia", css: "sepia(1)" },
+  { id: "monochrome", name: "Monochrome", css: "grayscale(1)" },
+  { id: "hue-shift", name: "Hue Rotate", css: "hue-rotate(45deg)" },
+  { id: "saturation-crush", name: "Saturation Crush", css: "saturate(.17)" },
+  { id: "vibrance", name: "Vibrance Pop", css: "saturate(1.46)" },
+  { id: "faded-matte", name: "Faded Matte", css: "contrast(.76) saturate(.86)" },
+  { id: "pastel-wash", name: "Pastel Wash", css: "contrast(.86) saturate(.6) brightness(1.12)" },
+  { id: "gaussian", name: "Gaussian Blur", css: "blur(3px)" },
+  { id: "box-blur", name: "Box Blur", css: "blur(6px)" },
+  { id: "defocus", name: "Defocus", css: "blur(9px)" },
   { id: "half-tone", name: "Soft Monochrome", css: "grayscale(1) contrast(.88) brightness(1.06)" },
 ];
 

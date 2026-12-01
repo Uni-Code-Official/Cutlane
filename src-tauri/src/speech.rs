@@ -1,0 +1,165 @@
+use crate::media::{error_tail, quiet_cmd, str_error, Ffmpeg};
+use base64::{engine::general_purpose::STANDARD, Engine};
+use serde::Serialize;
+use std::{
+    env, fs,
+    path::{Path, PathBuf},
+    process::{Command, Stdio},
+    sync::atomic::{AtomicBool, Ordering},
+    thread,
+    time::{Duration, Instant},
+};
+
+#[derive(Clone, Serialize)]
+pub struct Caption {
+    pub start: f64,
+    pub end: f64,
+    pub text: String,
+}
+
+// Only this app-owned program is executed. Plugin manifests cannot provide commands,
+// file paths, PowerShell expressions or .NET code.
+const RECOGNIZER: &str = r#"
+$ErrorActionPreference = 'Stop'
+Add-Type -AssemblyName System.Speech
+Add-Type -ReferencedAssemblies ([System.Speech.Recognition.SpeechRecognitionEngine].Assembly.Location) -TypeDefinition @'
+using System;
+using System.Globalization;
+using System.IO;
+using System.Text;
+using System.Threading;
+using System.Speech.Recognition;
+public static class CutlaneSpeech {
+    public static void Run(string wave, string output, string status) {
+        if (SpeechRecognitionEngine.InstalledRecognizers().Count == 0)
+            throw new InvalidOperationException("Install a Windows desktop speech recognition language for Auto Captions.");
+        using (var engine = new SpeechRecognitionEngine())
+        using (var completed = new ManualResetEvent(false))
+        using (var writer = new StreamWriter(output, false, new UTF8Encoding(false))) {
+            Exception failure = null;
+            int count = 0;
+            engine.SetInputToWaveFile(wave);
+            engine.LoadGrammar(new DictationGrammar());
+            engine.SpeechRecognized += (sender, args) => {
+                var result = args.Result;
+                if (result.Audio == null || String.IsNullOrWhiteSpace(result.Text) || count >= 2000) return;
+                var audio = result.Audio;
+                var start = audio.AudioPosition.TotalSeconds;
+                var end = start + audio.Duration.TotalSeconds;
+                string text = result.Text.Replace('\t', ' ').Replace('\n', ' ').Replace('\r', ' ');
+                if (text.Length > 500) text = text.Substring(0, 500);
+                writer.WriteLine(String.Format(CultureInfo.InvariantCulture, "{0:F4}\t{1:F4}\t{2}", start, end, text));
+                count++;
+            };
+            engine.RecognizeCompleted += (sender, args) => {
+                failure = args.Error;
+                completed.Set();
+            };
+            engine.RecognizeAsync(RecognizeMode.Multiple);
+            while (!completed.WaitOne(250)) {
+                File.WriteAllText(status, engine.AudioPosition.TotalSeconds.ToString(CultureInfo.InvariantCulture));
+            }
+            if (failure != null) throw failure;
+        }
+    }
+}
+'@
+[CutlaneSpeech]::Run($env:CUTLANE_SPEECH_WAV, $env:CUTLANE_SPEECH_OUTPUT, $env:CUTLANE_SPEECH_STATE)
+"#;
+
+fn wait(
+    command: &mut Command,
+    log: &Path,
+    stop: &AtomicBool,
+    max_wait: Duration,
+    mut update: impl FnMut(),
+) -> Result<(), String> {
+    let mut child = command
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::from(fs::File::create(log).map_err(str_error)?))
+        .spawn()
+        .map_err(str_error)?;
+    let started = Instant::now();
+    loop {
+        let canceled = stop.load(Ordering::Relaxed);
+        let expired = started.elapsed() >= max_wait;
+        if canceled || expired {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err(if canceled { "Canceled" } else { "Caption processing timed out." }.into());
+        }
+        match child.try_wait() {
+            Ok(Some(exit)) if exit.success() => return Ok(()),
+            Ok(Some(_)) => return Err(error_tail(&fs::read(log).unwrap_or_default())),
+            Ok(None) => {}
+            Err(error) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err(error.to_string());
+            }
+        }
+        update();
+        thread::sleep(Duration::from_millis(250));
+    }
+}
+
+pub fn transcribe(
+    tools: &Ffmpeg,
+    input: &Path,
+    start: f64,
+    seconds: f64,
+    stop: &AtomicBool,
+    progress: impl Fn(f64, &str),
+) -> Result<Vec<Caption>, String> {
+    let work = tempfile::tempdir().map_err(str_error)?;
+    let wave = work.path().join("sample.wav");
+    let output = work.path().join("captions.tsv");
+    let state = work.path().join("position.txt");
+    let log = work.path().join("child.log");
+    let script = STANDARD.encode(RECOGNIZER.encode_utf16().flat_map(u16::to_le_bytes).collect::<Vec<_>>());
+    progress(0.02, "Preparing selected audio");
+    wait(
+        quiet_cmd(&tools.ffmpeg)
+            .args(["-nostdin", "-v", "error", "-ss", &start.to_string(), "-protocol_whitelist", "file,pipe", "-i"])
+            .arg(input)
+            .args(["-t", &seconds.to_string(), "-map", "0:a:0", "-vn", "-ac", "1", "-ar", "16000", "-c:a", "pcm_s16le"])
+            .arg(&wave),
+        &log, stop, Duration::from_secs(180), || {},
+    )?;
+    let root = env::var_os("SystemRoot").ok_or("Windows system folder is unavailable.")?;
+    let shell = PathBuf::from(root).join("System32/WindowsPowerShell/v1.0/powershell.exe");
+    progress(0.1, "Transcribing with Windows speech recognition");
+    let mut last = 0.1_f64;
+    wait(
+        quiet_cmd(&shell)
+            .args(["-NoLogo", "-NoProfile", "-NonInteractive", "-EncodedCommand"])
+            .arg(script)
+            .env("CUTLANE_SPEECH_WAV", &wave)
+            .env("CUTLANE_SPEECH_OUTPUT", &output)
+            .env("CUTLANE_SPEECH_STATE", &state),
+        &log, stop, Duration::from_secs_f64((seconds * 3.0).clamp(120.0, 2400.0)),
+        || {
+            let position = fs::read_to_string(&state).ok().and_then(|value| value.trim().parse::<f64>().ok()).unwrap_or(0.0);
+            let next = 0.1 + 0.89 * (position / seconds).clamp(0.0, 1.0);
+            if next - last >= 0.005 {
+                last = next;
+                progress(last, "Transcribing with Windows speech recognition");
+            }
+        },
+    )?;
+    let text = fs::read_to_string(output).map_err(str_error)?;
+    let captions: Vec<_> = text.lines().take(2000).filter_map(|line| {
+        let mut fields = line.splitn(3, '\t');
+        let start = fields.next()?.parse::<f64>().ok()?.clamp(0.0, seconds);
+        let end = fields.next()?.parse::<f64>().ok()?.clamp(0.0, seconds);
+        let text = fields.next()?.trim();
+        (start.is_finite() && end > start && !text.is_empty()).then(|| Caption {
+            start, end, text: text.to_owned(),
+        })
+    }).collect();
+    if captions.is_empty() {
+        return Err("Windows speech recognition found no captions in the selected audio.".into());
+    }
+    Ok(captions)
+}

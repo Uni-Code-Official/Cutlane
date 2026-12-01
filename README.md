@@ -60,3 +60,8 @@ Use GitHub Actions to create both the portable package and the NSIS installer. T
 The editing viewer currently uses WebView2 video surfaces, with CSS preview approximations for the FFmpeg effects. The Rust host manages Windows file dialogs, project files and native media jobs. FFmpeg processes provide probing, waveform generation, proxies, compositing and export. The C++ D3D11 presenter from the viewport spike remains in `native/` for native playback integration. Automatic cutout runs in a separate CPU worker process.
 
 An interactive Windows test is the qualification step for GPU performance, audio sync, WebView2 compatibility and the low-end PC targets. FFmpeg credits and corresponding source links are in each packaged `media-tools` directory. The filter-gallery photo is by [Felix Rottmann on Unsplash](https://unsplash.com/photos/a-small-village-nestled-in-a-mountain-valley-at-dusk-BaFoAsawNcI).
+
+## Presets and plugins
+
+- [Preset catalog and release workflow](docs/preset-releases.md)
+- [Plugin authoring and permissions](docs/plugins.md)

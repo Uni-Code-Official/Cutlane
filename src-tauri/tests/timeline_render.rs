@@ -499,3 +499,40 @@ fn chroma_key_keeps_foreground_and_reveals_lower_track() {
     assert!(pixels[left + 2] > 200 && pixels[left + 1] < 30);
     assert!(pixels[right] > 200 && pixels[right + 1] < 30);
 }
+
+#[test]
+fn preset_shape_and_caption_styles_render_with_lgpl_ffmpeg() {
+    let work = tempfile::tempdir().unwrap();
+    let tools = Ffmpeg::locate(None);
+    let make_still = |name: &str, color: &str| {
+        let path = work.path().join(name);
+        assert!(media::quiet_cmd(&tools.ffmpeg)
+            .args(["-v", "error", "-f", "lavfi", "-i", &format!("color={color}:s=320x240"),
+                "-frames:v", "1", "-threads", "1"])
+            .arg(&path).status().unwrap().success());
+        tools.probe(&path, name.to_owned(), work.path()).unwrap()
+    };
+    let assets = [make_still("red.png", "red"), make_still("blue.png", "blue")];
+    let a = clip("a", "visual", "red.png", 0., 1.);
+    let mut b = clip("b", "visual", "blue.png", 1., 1.);
+    b["effects"] = json!(["box-blur", "vibrance"]);
+    b["transition"] = json!({"from": "a", "kind": "iris", "duration": 0.4, "centered": true});
+    let mut subtitle = clip("subtitle", "caption", "unused", 0., 2.);
+    subtitle["assetId"] = Value::Null;
+    subtitle["y"] = json!(36);
+    subtitle["text"] = json!("Caption");
+    subtitle["textBox"] = json!(true);
+    subtitle["textOutline"] = json!(true);
+    let project: Project = serde_json::from_value(json!({
+        "version":1,"name":"Preset render","width":320,"height":240,"fps":30,
+        "assets":assets,"tracks":[track("caption","text"),track("visual","video")],
+        "clips":[a,b,subtitle]
+    })).unwrap();
+    let output = work.path().join("preset.mp4");
+    export_project(&tools, &project, &output, "fast", None, &AtomicBool::new(false), |_| {}).unwrap();
+    let middle = frame(&tools, "1.0", &output);
+    let center = 3 * (120 * 320 + 160);
+    let corner = 3 * (10 * 320 + 10);
+    assert!(middle[center + 2] > 170 && middle[corner] > 170,
+        "The iris should reveal the incoming blue clip from the center");
+}

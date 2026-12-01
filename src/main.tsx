@@ -57,6 +57,7 @@ import {
   Pause,
   Play,
   Plus,
+  Puzzle,
   Redo2,
   Save,
   Scissors,
@@ -112,14 +113,7 @@ import {
   type Track,
 } from "./model";
 import { useLibraryDrag, type Payload, type DropTarget } from "./drag";
-import {
-  Presets,
-  textPresets,
-  transitionPresets,
-  isCutPreset,
-  type TextPreset,
-  type TransitionPreset,
-} from "./presets";
+import { Presets, PresetPreview, transitionNames } from "./presets";
 import { CanvasMenu } from "./canvas-menu";
 import { Timeline, Wave } from "./timeline";
 import { MaskPanel } from "./mask-panel";
@@ -134,7 +128,9 @@ import {
 import { Viewer } from "./viewer";
 import { PhotoEditor } from "./photo-editor";
 import { CutoutPanel } from "./cutout-panel";
-import { usePresetDownloads, type PresetKind } from "./preset-downloads";
+import { PluginManager, PluginPanel, loadPlugins, savePlugins, type OpenPluginPanel } from "./plugins";
+import type { Caption, PluginAction } from "./plugin-schema";
+import { usePresetDownloads, type PresetKind, type PresetLibrary } from "./preset-downloads";
 import "./styles.css";
 
 const tabs = [
@@ -152,7 +148,6 @@ const formats = [
   { name: "Square 1:1", w: 1080, h: 1080 },
   { name: "Landscape 720p", w: 1280, h: 720 },
 ];
-const testImage = "/demo/dolomites.jpg";
 const errorMessage = (error: unknown) =>
   typeof error === "string"
     ? error
@@ -170,6 +165,7 @@ type Dialog =
   | "preferences"
   | "export"
   | "jobs"
+  | "plugins"
   | "canvas"
   | "shortcuts"
   | "track"
@@ -181,6 +177,7 @@ const dialogNames: Record<Exclude<Dialog, null>, string> = {
   preferences: "Settings",
   export: "Export MP4",
   jobs: "Background jobs",
+  plugins: "Plugins",
   canvas: "Custom canvas",
   shortcuts: "Keyboard shortcuts",
   track: "Track settings",
@@ -190,49 +187,64 @@ const dialogNames: Record<Exclude<Dialog, null>, string> = {
   "delete-track": "Delete track",
 };
 
-function dragPreview(item: Payload, project: Project) {
-  const asset =
-    item.kind === "media"
-      ? project.assets.find((media) => media.id === item.id)
-      : undefined;
-  const title =
-    item.kind === "text"
-      ? textPresets.find((preset) => preset.id === item.id)
-      : undefined;
-  const effect =
-    item.kind === "effect"
-      ? [...effects, ...looks].find((preset) => preset.id === item.id)
-      : undefined;
+function dragPreview(item: Payload, project: Project, library: PresetLibrary) {
+  const asset = item.kind === "media"
+    ? project.assets.find((media) => media.id === item.id)
+    : undefined;
+  const kind = item.kind === "effect" && item.look ? "filter"
+    : item.kind === "transition" && !item.cut ? "animation" : item.kind;
+  const entry = kind === "media" ? undefined : library.find(kind, item.id);
   return (
     <>
       <div className="drag-art">
-        {asset?.poster || effect || item.kind === "transition" ? (
-          <img
-            src={io.mediaUrl(asset?.poster) ?? testImage}
-            style={{ filter: effect?.css }}
-            alt=""
-          />
-        ) : asset?.kind === "video" ? (
-          <video src={io.mediaUrl(asset.path)} muted preload="metadata" />
-        ) : asset?.kind === "audio" ? (
-          <div className="drag-wave">
-            <Wave peaks={asset.peaks} />
-            <Music2 size={19} />
-          </div>
-        ) : title ? (
-          <b style={{ color: title.color }}>{title.sample}</b>
-        ) : (
-          <Film size={19} />
-        )}
-        {item.kind === "transition" && (
-          <span className="drag-transition">
-            <Workflow size={18} />
-          </span>
-        )}
+        {entry ? <PresetPreview preview={library.preview(entry)} />
+          : asset?.poster ? <img src={io.mediaUrl(asset.poster)} alt="" />
+          : asset?.kind === "video" ? <video src={io.mediaUrl(asset.path)} muted preload="metadata" />
+          : asset?.kind === "audio" ? (
+            <div className="drag-wave"><Wave peaks={asset.peaks} /><Music2 size={19} /></div>
+          ) : <Film size={19} />}
       </div>
       <small>{item.label}</small>
     </>
   );
+}
+
+type PluginJob = {
+  id: string;
+  plugin: OpenPluginPanel["plugin"];
+  address: TimelineAddress;
+  epoch: number;
+  anchor: number;
+  clip?: Clip;
+  worker?: Worker;
+};
+
+function addCaptionClips(project: Project, captions: Caption[], anchor: number, source?: Clip): Project {
+  const lanes: { track: Track; end: number }[] = [];
+  const clips: Clip[] = [];
+  const first = source?.start ?? anchor;
+  const rate = source?.rate ?? 1;
+  for (const caption of captions.slice().sort((a, b) => a.start - b.start)) {
+    const start = roundTime(first + caption.start / rate, project.fps);
+    const end = Math.min(
+      roundTime(first + caption.end / rate, project.fps),
+      source ? endOf(source) : Infinity,
+    );
+    if (end - start < 1 / project.fps - 0.00001) continue;
+    let lane = lanes.find(({ end }) => end <= start + 0.00001);
+    if (!lane) {
+      lane = { track: { ...createTrack("text"), name: lanes.length ? `Captions ${lanes.length + 1}` : "Captions" }, end: 0 };
+      lanes.push(lane);
+    }
+    lane.end = end;
+    clips.push({
+      ...newClip(lane.track, start), label: caption.text.split("\n")[0].slice(0, 50),
+      text: caption.text, length: end - start, fontSize: 4.5, y: 37 - Math.min(4, lanes.indexOf(lane))*8,
+      textOutline: true,
+    });
+  }
+  if (!clips.length) return project;
+  return { ...project, tracks: [...lanes.map(({ track }) => track), ...project.tracks], clips: [...project.clips, ...clips] };
 }
 
 function homeCover(p: Project) {
@@ -282,7 +294,6 @@ function Inspector({
   textValue,
   onTextDraft,
   onTextCommit,
-  autofocusText,
   openSettings,
   seek,
 }: {
@@ -299,7 +310,6 @@ function Inspector({
   textValue?: string;
   onTextDraft: (value: string) => void;
   onTextCommit: (value: string) => void;
-  autofocusText: boolean;
   openSettings: () => void;
   seek: (time: number) => void;
 }) {
@@ -492,7 +502,6 @@ function Inspector({
                 <label className="field title-field">
                   <span>Title text</span>
                   <textarea
-                    autoFocus={autofocusText}
                     value={textValue ?? clip.text ?? ""}
                     placeholder="Enter text"
                     maxLength={1000}
@@ -819,7 +828,6 @@ function App() {
     id: string;
   }>();
   const [textDraft, setTextDraft] = useState<{ id: string; value: string }>();
-  const [focusTitle, setFocusTitle] = useState<string>();
   const [maskPath, setMaskPath] = useState<MaskPoint[]>();
   const [maskVertices, setMaskVertices] = useState<MaskPoint[]>();
   const [chosenEffect, setChosenEffect] = useState<string>();
@@ -832,7 +840,6 @@ function App() {
   const [tab, setTab] = useState<Tab>("Media");
   const [query, setQuery] = useState("");
   const [sort, setSort] = useState("added");
-  const [collection, setCollection] = useState("all");
   const [sampleLook, setSampleLook] = useState<string>();
   const [projectPath, setProjectPath] = useState<string | null>(null);
   const [saved, setSaved] = useState<Project>();
@@ -847,6 +854,9 @@ function App() {
   const [fit, setFit] = useState(true);
   const [dialog, setDialog] = useState<Dialog>(null);
   const [jobs, setJobs] = useState<Job[]>([]);
+  const [plugins, setPlugins] = useState(loadPlugins);
+  const [pluginPanel, setPluginPanel] = useState<OpenPluginPanel>();
+  const pluginJobs = useRef(new Map<string, PluginJob>());
   const [colorPickClip, setColorPickClip] = useState<string | null>(null);
   const [cutoutForClip, setCutoutForClip] = useState<Record<string, string>>({});
   const cutoutRequests = useRef(new Map<string, { clip: string; asset: string; address: TimelineAddress; epoch: number }>());
@@ -906,6 +916,15 @@ function App() {
   const activeWorkspace = useRef({ home, returnHome: () => {} });
   activeWorkspace.current = { home, returnHome };
   const activeJob = jobs.some((job) => job.state === "running");
+  const pluginAsset = project.assets.find((asset) => asset.id === clip?.assetId);
+  const canTranscribe = !!(io.desktop && pluginAsset?.audio && clip && !isLocked &&
+    clip.length * clip.rate >= 0.05 && clip.length * clip.rate <= 1800);
+  const renderPlugin = (slot: "library" | "inspector" | "toolbar") =>
+    pluginPanel?.panel.slot === slot ? <PluginPanel key={`${pluginPanel.plugin.id}/${pluginPanel.panel.id}`}
+      opened={pluginPanel} close={() => setPluginPanel(undefined)}
+      canTranscribe={canTranscribe} busy={activeJob}
+      run={(action, input) => runPlugin(pluginPanel, action, input)}
+    /> : null;
 
   const commitRoot = useCallback((update: (current: Project) => Project) => {
     setHistory((old) => {
@@ -1237,7 +1256,6 @@ function App() {
     setMaskDraft(null);
     setMaskPath(undefined);
     setMaskVertices(undefined);
-    setFocusTitle(undefined);
     if (textDraft && textDraft.id !== id)
       commitText(textDraft.id, textDraft.value);
     setSelection((old) =>
@@ -1366,12 +1384,16 @@ function App() {
     if (!io.desktop) return;
     let stopped = false;
     const cleanup = io.watchJobs((job) => {
-      if (job.state === "canceled" || job.state === "failed") cutoutRequests.current.delete(job.id);
+      if (job.state === "canceled" || job.state === "failed") {
+        cutoutRequests.current.delete(job.id);
+        pluginJobs.current.delete(job.id);
+      }
       setJobs((items) => {
         const next = items.filter((item) => item.id !== job.id);
         return [job, ...next].slice(0, 15);
       });
     });
+    const captions = io.watchCaptions(({ id, captions }) => applyPluginCaptions(id, captions));
     const cutouts = io.watchCutouts((asset) => {
       const request = cutoutRequests.current.get(asset.id);
       cutoutRequests.current.delete(asset.id);
@@ -1401,7 +1423,7 @@ function App() {
       event.preventDefault();
       activeWorkspace.current.returnHome();
     });
-    for (const task of [cleanup, cutouts, drops, importErrors, close])
+    for (const task of [cleanup, captions, cutouts, drops, importErrors, close])
       void task.catch((error) => setNotice(errorMessage(error)));
     io.recoverProject()
       .then((draft) => {
@@ -1422,7 +1444,7 @@ function App() {
       });
     return () => {
       stopped = true;
-      for (const task of [cleanup, cutouts, drops, importErrors, close])
+      for (const task of [cleanup, captions, cutouts, drops, importErrors, close])
         void task.then((unlisten) => unlisten()).catch(() => {});
     };
   }, []);
@@ -1798,9 +1820,7 @@ function App() {
   function dropLibrary(item: Payload, target: DropTarget) {
     if (item.kind === "transition") {
       if (!target.clip) return;
-      if (isCutPreset(item.id))
-        applyTransition(target.clip, item.id, presets.recipe("transition", item.id)?.duration);
-      else transition(item.id, target.clip);
+      transition(item.id, item.cut ? "transition" : "animation", target.clip);
       return;
     }
     if (item.kind === "effect" && item.look) {
@@ -1818,12 +1838,12 @@ function App() {
     if (item.kind === "text") addText(item.id, at, lane, target.before);
     else if (item.kind === "effect") {
       const recipe = presets.recipe("effect", item.id);
-      if (!recipe) return;
+      if (!recipe?.operation) return;
       setChosenEffect(item.id);
       placeOverlay(
         "effect",
         at,
-        { label: item.label, effects: [item.id], length: recipe.duration },
+        { label: item.label, effects: [recipe.operation], length: recipe.duration },
         lane,
         target.before,
       );
@@ -1884,48 +1904,33 @@ function App() {
     return item;
   }
 
-  function addText(
-    style: TextPreset,
-    at = time,
-    target?: Track,
-    before?: string,
-  ) {
-    const preset = textPresets.find((item) => item.id === style);
-    const recipe = presets.recipe("text", style);
-    if (!preset || !recipe) return;
-    const item = placeOverlay(
-      "text",
-      at,
-      {
-        label: preset.label,
-        color: recipe.color,
-        fontSize: recipe.size,
-        y: recipe.y,
-        length: recipe.duration,
-        ...(recipe.motion === "scale"
-          ? {
-              scale: 55,
-              opacity: 0,
-              keys: [{ at: 0.5, scale: 100, opacity: 100 }],
-              interpolation: "smooth" as const,
-            }
-          : {}),
-        ...(recipe.motion === "slide"
-          ? {
-              x: -60,
-              opacity: 0,
-              keys: [{ at: 0.55, x: 0, opacity: 100 }],
-              interpolation: "smooth" as const,
-            }
-          : {}),
-      },
-      target,
-      before,
-    );
-    setFocusTitle(item.id);
-    if (recipe.motion) {
-      position.current = at + 0.4;
-      setTime(at + 0.4);
+  function addText(id: string, at = time, target?: Track, before?: string) {
+    const entry = presets.find("text", id);
+    const recipe = presets.recipe("text", id);
+    if (!entry || !recipe) return;
+    const x = recipe.x ?? 0;
+    const y = recipe.y ?? 0;
+    const motion = recipe.motion;
+    const entrance: Partial<Clip> = motion === "scale"
+      ? { scale: 5, keys: [{ at: 0.5, scale: 100 }] }
+      : motion === "slide"
+        ? { x: -95, keys: [{ at: 0.55, x }] }
+        : motion === "rise" || motion === "drop"
+          ? { y: y + (motion === "rise" ? 18 : -18), opacity: 0, keys: [{ at: 0.55, y, opacity: 100 }] }
+          : motion === "crawl"
+            ? { x: 95, keys: [{ at: recipe.duration, x: -95 }] }
+            : motion === "roll"
+              ? { y: 75, keys: [{ at: recipe.duration, y: -75 }] }
+              : {};
+    placeOverlay("text", at, {
+      label: entry.name, text: recipe.sample, color: recipe.color, fontSize: recipe.size,
+      x, y, length: recipe.duration, textBox: recipe.box, textOutline: recipe.outline,
+      interpolation: motion === "crawl" || motion === "roll" ? "linear" : "smooth",
+      ...entrance,
+    }, target, before);
+    if (motion) {
+      position.current = at + (motion === "crawl" || motion === "roll" ? recipe.duration / 2 : 0.4);
+      setTime(position.current);
     }
   }
 
@@ -2135,11 +2140,13 @@ function App() {
     setClipSelection(null);
     setDialog(null);
   }
-  function addEffect(id: string, look = false, target?: string) {
+  function addEffect(presetId: string, look = false, target?: string) {
     setSampleLook(undefined);
-    const recipe = presets.recipe(look ? "filter" : "effect", id);
-    if (id !== "none" && !recipe) return;
-    if (!look) setChosenEffect(id);
+    const kind = look ? "filter" : "effect";
+    const recipe = presets.recipe(kind, presetId);
+    const id = presetId === "none" && look ? "none" : recipe?.operation;
+    if (!id) return;
+    if (!look) setChosenEffect(presetId);
     const ids = target ? new Set([target]) : selectedIds;
     const items = project.clips.filter((item) => {
       const lane = project.tracks.find((track) => track.id === item.trackId);
@@ -2153,9 +2160,9 @@ function App() {
     });
     if (!items.length) {
       if (!look) {
-        const effect = effects.find((item) => item.id === id);
-        if (effect)
-          placeOverlay("effect", time, { label: effect.name, effects: [id], length: recipe?.duration });
+        const entry = presets.find(kind, presetId);
+        if (entry)
+          placeOverlay("effect", time, { label: entry.name, effects: [id], length: recipe?.duration });
       } else
         setNotice(
           "Select a video or image clip, or drop the filter onto it.",
@@ -2372,26 +2379,27 @@ function App() {
     setTime(nextTime);
   }
 
-  function transition(preset: TransitionPreset, id = selected) {
-    const item = project.clips.find((clip) => clip.id === id);
+  function transition(preset: string, kind: "animation" | "transition", target?: string) {
+    const recipe = presets.recipe(kind, preset);
+    if (!recipe) return;
+    const item = project.clips.find((clip) => clip.id === (target ?? selected));
     const track = project.tracks.find((lane) => lane.id === item?.trackId);
     if (!item || track?.locked || !item.assetId || track?.kind !== "video") {
-      setNotice(isCutPreset(preset)
+      setNotice(kind === "transition"
         ? "Click the plus at a shared cut or drag a transition onto it."
         : "Select a video or image clip, or drag the animation onto it.");
       return;
     }
-    if (isCutPreset(preset)) {
+    if (kind === "transition") {
       const pairs = cutPairs(project);
       const next = [...pairs].find(([, from]) => from === item.id)?.[0];
       applyTransition(
-        transitionSelected ?? (pairs.has(item.id) ? item.id : next ?? item.id), preset,
-        transitionClip?.transition?.duration ?? presets.recipe("transition", preset)?.duration,
+        target ?? transitionSelected ?? (pairs.has(item.id) ? item.id : next ?? item.id),
+        recipe.operation as CutTransition["kind"] | "remove",
+        recipe.duration,
       );
       return;
     }
-    const recipe = presets.recipe("animation", preset);
-    if (!recipe) return;
     const length = Math.min(recipe.duration, item.length / 2);
     const zoom = recipe.style === "zoom";
     const hasIn = recipe.enter;
@@ -2550,6 +2558,93 @@ function App() {
       setJobs((items) => items.map((job) => job.id === id
         ? { ...job, state: "failed", detail: errorMessage(error) } : job));
     });
+  }
+
+  function setPluginJob(id: string, delta: Partial<Job>) {
+    setJobs((items) => items.map((job) => job.id === id ? { ...job, ...delta } : job));
+  }
+
+  function applyPluginCaptions(id: string, captions: Caption[]) {
+    const job = pluginJobs.current.get(id);
+    pluginJobs.current.delete(id);
+    job?.worker?.terminate();
+    if (!job || job.epoch !== projectEpoch.current) {
+      if (job?.worker) setPluginJob(id, { state: "canceled", progress: 0, detail: "Project changed" });
+      return;
+    }
+    commitRoot((root) => {
+      if ((job.address.sequence && !root.sequences?.some(({ id }) => id === job.address.sequence)) ||
+          (job.address.path.length && !compoundAt(root, job.address))) return root;
+      return changeTimeline(root, job.address, (p) => {
+        const requested = job.clip && p.clips.find(({ id }) => id === job.clip?.id);
+        if (job.clip && (!requested || requested.assetId !== job.clip.assetId ||
+            requested.rate !== job.clip.rate || requested.source !== job.clip.source ||
+            requested.length !== job.clip.length || p.tracks.find((track) => track.id === requested.trackId)?.locked)) return p;
+        return addCaptionClips(p, captions, job.anchor, requested);
+      });
+    });
+    if (job.worker) setPluginJob(id, { state: "done", progress: 1, detail: `${captions.length} captions parsed` });
+  }
+
+  function stopJob(id: string) {
+    const job = pluginJobs.current.get(id);
+    pluginJobs.current.delete(id);
+    if (job?.worker) {
+      job.worker.terminate();
+      setPluginJob(id, { state: "canceled", progress: 0 });
+      return;
+    }
+    void io.cancelJob(id).catch((error) => setNotice(errorMessage(error)));
+  }
+
+  function changePlugins(next: ReturnType<typeof loadPlugins>) {
+    try {
+      savePlugins(next);
+      setPlugins(next);
+      if (pluginPanel && !next.some(({ plugin, enabled }) => enabled && plugin === pluginPanel.plugin))
+        setPluginPanel(undefined);
+      for (const [id, job] of pluginJobs.current)
+        if (!next.some(({ plugin, enabled }) => enabled && plugin === job.plugin)) stopJob(id);
+    } catch (error) { setNotice(errorMessage(error)); }
+  }
+
+  function runPlugin(opened: OpenPluginPanel, action: PluginAction, input?: string) {
+    if (!plugins.some(({ plugin, enabled }) => enabled && plugin === opened.plugin)) return;
+    if (action.type === "timeline.marker") {
+      const marker: Marker = {
+        id: uid(), at: roundTime(time, project.fps), name: action.name, color: action.color,
+      };
+      commit((p) => ({ ...p, markers: [...(p.markers ?? []), marker].sort((a, b) => a.at - b.at) }));
+      return;
+    }
+    if (activeJob || pluginJobs.current.size) return;
+    const id = uid();
+    const job: PluginJob = { id, plugin: opened.plugin, address: activeAddress, epoch: projectEpoch.current, anchor: time };
+    const fail = (error: unknown) => {
+      job.worker?.terminate();
+      pluginJobs.current.delete(id);
+      setPluginJob(id, { state: "failed", detail: errorMessage(error) });
+    };
+    if (action.type === "captions.transcribe") {
+      if (!canTranscribe || !clip || !pluginAsset) return;
+      job.clip = clip;
+      void io.startCaptions(id, pluginAsset, clip.source, Math.min(clip.length * clip.rate, pluginAsset.duration - clip.source))
+        .catch(fail);
+    } else {
+      if (!input) return;
+      let worker: Worker;
+      try { worker = new Worker(new URL("./caption-worker.ts", import.meta.url), { type: "module" }); }
+      catch (error) { setNotice(errorMessage(error)); return; }
+      job.worker = worker;
+      worker.onmessage = ({ data }: MessageEvent<{ captions?: Caption[]; error?: string }>) => {
+        if (data.captions) applyPluginCaptions(id, data.captions);
+        else fail(data.error ?? "Could not parse captions.");
+      };
+      worker.onerror = () => fail("The caption import worker could not start.");
+      worker.postMessage(input);
+    }
+    pluginJobs.current.set(id, job);
+    setJobs((items) => [{ id, name: action.label, state: "running" as const, progress: 0 }, ...items].slice(0, 15));
   }
 
   function choosePreset(kind: PresetKind, id: string, apply: () => void) {
@@ -2759,17 +2854,9 @@ function App() {
     document.addEventListener("pointerdown", close, true);
     return () => document.removeEventListener("pointerdown", close, true);
   }, [fileMenu, trackMenu]);
-  const filteredLooks = looks
-    .filter((look) => look.name.toLowerCase().includes(query.toLowerCase()))
-    .filter(
-      (look) =>
-        collection === "all" ||
-        (collection === "film"
-          ? ["amber", "cinema", "vintage", "mono", "matte"].includes(look.id)
-          : !["amber", "cinema", "vintage", "mono", "matte"].includes(
-              look.id,
-            )),
-    );
+  const libraryKind: PresetKind =
+    tab === "Text" ? "text" : tab === "Animations" ? "animation" :
+    tab === "Effects" ? "effect" : tab === "Filters" ? "filter" : "transition";
   const filteredAssets = project.assets.filter(
     (asset) =>
       (tab === "Audio" ? asset.kind === "audio" : asset.kind !== "audio") &&
@@ -2957,6 +3044,7 @@ function App() {
               </button>
             </nav>
             <div className="project-actions">
+              <IconButton label="Plugins" onClick={() => setDialog("plugins")}><Puzzle /></IconButton>
               <IconButton
                 label="Keyboard shortcuts"
                 onClick={() => setDialog("shortcuts")}
@@ -2989,9 +3077,12 @@ function App() {
               </button>
             </div>
           </header>
-          <div className="workspace">
+          <div className={`workspace${pluginPanel?.panel.slot === "toolbar" ? " with-plugin-toolbar" : ""}`}>
+            {pluginPanel?.panel.slot === "toolbar" && (
+              <div className="plugin-toolbar-dock pane">{renderPlugin("toolbar")}</div>
+            )}
             <section className="assets pane" aria-label="Asset library">
-              {mode === "Color" ? (
+              {pluginPanel?.panel.slot === "library" ? renderPlugin("library") : mode === "Color" ? (
                 <div className="color-sidebar">
                   <h2>Color</h2>
                   {!project.clips.some((item) =>
@@ -3102,16 +3193,6 @@ function App() {
                           <Plus size={15} /> Import
                         </button>
                       </>
-                    ) : tab === "Filters" ? (
-                      <Select
-                        value={collection}
-                        onChange={(value) => setCollection(value)}
-                        aria-label="Filter collection"
-                      >
-                        <option value="all">All collections</option>
-                        <option value="film">Film tones</option>
-                        <option value="landscape">Landscape</option>
-                      </Select>
                     ) : null}
                   </div>
                   <div className="asset-content">
@@ -3218,87 +3299,23 @@ function App() {
                           </button>
                         )}
                       </>
-                    ) : tab === "Filters" || tab === "Effects" ? (
-                      <div className="look-grid">
-                        {(tab === "Filters"
-                          ? filteredLooks
-                          : effects.filter((item) =>
-                              item.name
-                                .toLowerCase()
-                                .includes(query.toLowerCase()),
-                            )
-                        ).map((item) => {
-                          const kind = tab === "Filters" ? "filter" : "effect";
-                          const state = item.id === "none" ? "ready" : presets.state(kind, item.id);
-                          return (
-                            <button
-                              key={item.id}
-                              className={`look-card ${tab === "Effects" && chosenEffect === item.id ? "chosen" : ""}`}
-                              aria-pressed={
-                                tab === "Effects"
-                                  ? chosenEffect === item.id
-                                  : undefined
-                              }
-                              title={state === "ready" ? `Apply ${item.name}` : `Download ${item.name}`}
-                              aria-label={state === "ready" ? item.name : `Download ${item.name}`}
-                              disabled={state === "loading"}
-                              onPointerDown={(event) =>
-                                state === "ready" && drag.begin(event, {
-                                  kind: "effect",
-                                  id: item.id,
-                                  label: item.name,
-                                  look: tab === "Filters",
-                                })
-                              }
-                              onClick={() => choosePreset(kind, item.id, () => addEffect(item.id, kind === "filter"))}
-                              onMouseEnter={() =>
-                                kind === "filter" && state === "ready" && setSampleLook(item.id)
-                              }
-                              onMouseLeave={() => setSampleLook(undefined)}
-                            >
-                              <span>
-                                <img
-                                  loading="lazy"
-                                  src={testImage}
-                                  style={{ filter: item.css }}
-                                  alt=""
-                                />
-                              </span>
-                              <span className="look-card-name">
-                                {item.name}
-                                {state === "loading" ? <LoaderCircle className="spin" size={12} /> :
-                                  state === "download" ? <Download size={12} /> : null}
-                              </span>
-                            </button>
-                          );
-                        })}
-                      </div>
                     ) : (
-                      <Presets
-                        key={tab}
-                        kind={tab === "Text" ? "text" : tab === "Animations" ? "animation" : "transition"}
-                        query={query}
-                        targeted={!!transitionSelected}
-                        state={(id) => presets.state(tab === "Text" ? "text" : tab === "Animations" ? "animation" : "transition", id)}
-                        pointer={(event, id, label) =>
-                          drag.begin(
-                            event,
-                            tab === "Text"
-                              ? { kind: "text", id: id as TextPreset, label }
-                              : {
-                                  kind: "transition",
-                                  id: id as TransitionPreset,
-                                  label,
-                                },
-                          )
-                        }
-                        choose={(id) => choosePreset(
-                          tab === "Text" ? "text" : tab === "Animations" ? "animation" : "transition", id,
-                          () => {
-                            if (tab === "Text") addText(id as TextPreset);
-                            else transition(id as TransitionPreset);
-                          },
-                        )}
+                      <Presets key={tab} kind={libraryKind} query={query} library={presets}
+                        selected={chosenEffect} targeted={!!transitionSelected}
+                        resetFilter={() => addEffect("none", true)}
+                        sample={(id) => setSampleLook(id ? presets.recipe("filter", id)?.operation : undefined)}
+                        pointer={(event, entry) => {
+                          const { id, name: label, kind } = entry;
+                          drag.begin(event, kind === "text" ? { kind, id, label }
+                            : kind === "effect" || kind === "filter"
+                              ? { kind: "effect", id, label, look: kind === "filter" }
+                              : { kind: "transition", cut: kind === "transition", id, label });
+                        }}
+                        choose={({ kind, id }) => choosePreset(kind, id, () => {
+                          if (kind === "text") addText(id);
+                          else if (kind === "transition" || kind === "animation") transition(id, kind);
+                          else addEffect(id, kind === "filter");
+                        })}
                       />
                     )}
                   </div>
@@ -3435,7 +3452,7 @@ function App() {
             </section>
 
             <aside className="inspector pane">
-              {mode === "Color" ? (
+              {pluginPanel?.panel.slot === "inspector" ? renderPlugin("inspector") : mode === "Color" ? (
                 <ColorWorkspace
                   key={selected ?? "empty"}
                   clip={
@@ -3469,9 +3486,10 @@ function App() {
                         }
                         aria-label="Transition type"
                       >
-                        {transitionPresets.filter(({ id }) =>
-                          id === transitionClip.transition?.kind || presets.state("transition", id) === "ready",
-                        ).map(({ id, label }) => (
+                        {Object.entries(transitionNames).filter(([id]) =>
+                          id === transitionClip.transition?.kind || presets.catalog?.entries.some((entry) =>
+                            entry.kind === "transition" && presets.recipe("transition", entry.id)?.operation === id),
+                        ).map(([id, label]) => (
                           <option value={id} key={id}>{label}</option>
                         ))}
                       </Select>
@@ -3538,7 +3556,6 @@ function App() {
                     clip && setTextDraft({ id: clip.id, value })
                   }
                   onTextCommit={(value) => clip && commitText(clip.id, value)}
-                  autofocusText={!!clip && focusTitle === clip.id}
                   filterReady={(id) => presets.state("filter", id) === "ready"}
                   cutoutTools={clip && (() => {
                     const asset = project.assets.find((item) => item.id === clip.assetId);
@@ -3991,7 +4008,7 @@ function App() {
             transform: `translate(${drag.preview.x + 14}px,${drag.preview.y + 13}px)`,
           }}
         >
-          {dragPreview(drag.preview.item, project)}
+          {dragPreview(drag.preview.item, project, presets)}
         </div>
       )}
       {dialog && (
@@ -4017,7 +4034,12 @@ function App() {
               </IconButton>
             </header>
             <div className="modal-body">
-              {dialog === "new-project" ? (
+              {dialog === "plugins" ? (
+                <PluginManager installed={plugins} change={changePlugins} open={(opened) => {
+                  setPluginPanel(opened);
+                  setDialog(null);
+                }} />
+              ) : dialog === "new-project" ? (
                 <div className="dialog-actions">
                   <p>
                     Keep a recovery draft of this project and start a new one?
@@ -4439,13 +4461,7 @@ function App() {
                       )}
                       {job.state === "running" && (
                         <button
-                          onClick={() =>
-                            void io
-                              .cancelJob(job.id)
-                              .catch((error) =>
-                                setNotice(errorMessage(error)),
-                              )
-                          }
+                          onClick={() => stopJob(job.id)}
                         >
                           Cancel
                         </button>

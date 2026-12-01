@@ -1,0 +1,56 @@
+name: Publish preset catalog
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'preset-packs/v2/**'
+      - 'scripts/build-presets.py'
+      - '.github/workflows/publish-presets.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: cutlane-presets-v2
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - name: Install preview tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install --no-install-recommends -y ffmpeg python3-pil fonts-dejavu-core
+      - name: Generate and validate release files
+        run: /usr/bin/python3 scripts/build-presets.py preset-release
+      - name: Publish recipes, previews and manifest
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          tag=presets-v2
+          if ! gh release view "$tag" >/dev/null 2>&1; then
+            gh release create "$tag" --target "$GITHUB_SHA" --title 'Cutlane Presets v2' --latest=false \
+              --notes 'Runtime preset catalog, preview images, and individually downloadable recipes for Cutlane 0.9 and later.'
+          fi
+          gh release view "$tag" --json assets --jq '.assets[].name' > "$RUNNER_TEMP/cutlane-assets"
+          assets=()
+          for path in preset-release/{atlas-*,recipe-*}; do
+            if ! rg --fixed-strings --line-regexp --quiet "${path##*/}" "$RUNNER_TEMP/cutlane-assets"; then
+              assets+=("$path")
+            fi
+          done
+          if (("${#assets[@]}")); then
+            gh release upload "$tag" "${assets[@]}"
+          fi
+          gh release upload "$tag" preset-release/catalog.json --clobber
+          gh release view "$tag" --json url,assets --jq '.url, (.assets | length)'

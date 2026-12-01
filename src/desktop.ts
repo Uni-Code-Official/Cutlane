@@ -55,3 +55,8 @@ export const startCutout = (id: string, asset: Asset) =>
   invoke<void>("start_cutout", { id, asset });
 export const watchCutouts = (fn: (asset: Asset) => void) =>
   listen<Asset>("cutlane-cutout-ready", ({ payload }) => fn(payload));
+
+export const startCaptions = (id: string, asset: Asset, start: number, seconds: number) =>
+  invoke<void>("start_captions", { id, asset, start, seconds });
+export const watchCaptions = (fn: (event: { id: string; captions: import("./plugin-schema").Caption[] }) => void) =>
+  listen<Parameters<typeof fn>[0]>("cutlane-captions-ready", ({ payload }) => fn(payload));

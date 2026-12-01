@@ -1,12 +1,10 @@
 import { useEffect, useRef, useState, type PointerEvent } from "react";
 
-import { isCutPreset, type TextPreset, type TransitionPreset } from "./presets";
-
 export type Payload =
   | { kind: "media"; id: string; label: string }
   | { kind: "effect"; id: string; label: string; look: boolean }
-  | { kind: "text"; id: TextPreset; label: string }
-  | { kind: "transition"; id: TransitionPreset; label: string };
+  | { kind: "text"; id: string; label: string }
+  | { kind: "transition"; id: string; cut: boolean; label: string };
 
 export type DropTarget = {
   x: number;
@@ -49,7 +47,7 @@ export function useLibraryDrag(
       if (item.kind === "effect" && item.look)
         return under.closest<HTMLElement>("[data-visual-clip]");
       if (item.kind === "transition") {
-        if (!isCutPreset(item.id))
+        if (!item.cut)
           return under.closest<HTMLElement>("[data-visual-clip]");
         const direct = under.closest<HTMLElement>("[data-join]");
         if (direct) return direct;

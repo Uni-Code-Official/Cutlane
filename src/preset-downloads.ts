@@ -1,87 +1,237 @@
-import { useRef, useState } from "react";
+import { invoke } from "@tauri-apps/api/core";
+import { useEffect, useRef, useState } from "react";
+import { desktop } from "./desktop";
+import { effects, looks } from "./model";
 
+export const release = "https://github.com/motionedits246-max/Cutlane/releases/download/presets-v2/";
 export type PresetKind = "text" | "transition" | "animation" | "effect" | "filter";
+const kinds: PresetKind[] = ["text", "transition", "animation", "effect", "filter"];
+export const cuts = ["dissolve", "wipe", "wipe-left", "wipe-down", "wipe-up", "diagonal", "iris", "box", "barn"] as const;
+export type CutKind = (typeof cuts)[number];
 export type Recipe = {
   duration: number;
   operation?: string;
   size?: number;
+  x?: number;
   y?: number;
   color?: string;
-  motion?: "scale" | "slide";
+  sample?: string;
+  outline?: boolean;
+  box?: boolean;
+  motion?: "scale" | "slide" | "rise" | "drop" | "crawl" | "roll";
   enter?: boolean;
   exit?: boolean;
   style?: "fade" | "zoom";
 };
-type RecipeCache = Record<string, Recipe>;
-const cacheKey = "cutlane.preset-recipes.v1";
-const catalogUrl = "https://raw.githubusercontent.com/motionedits246-max/Cutlane/main/preset-packs/v1/catalog.json";
+export type Preset = {
+  id: string;
+  kind: PresetKind;
+  name: string;
+  category: string;
+  description?: string;
+  package?: string;
+  tile?: number;
+};
+type Atlas = { file: string; columns: number; rows: number; frames: number };
+export type Catalog = { version: 2; entries: Preset[]; atlases: Partial<Record<PresetKind, Atlas>> };
+export type PresetStatus = "ready" | "loading" | "download" | "planned";
 
-function validRecipe(kind: PresetKind, id: string, item: unknown): item is Recipe {
-  if (!item || typeof item !== "object") return false;
-  const recipe = item as Recipe;
-  if (!Number.isFinite(recipe.duration) || recipe.duration < 0.05 || recipe.duration > 30) return false;
+const catalogKey = "cutlane.catalog.v2";
+const recipesKey = "cutlane.recipes.v2";
+const safeFile = /^(?:catalog\.json|recipe-[0-9a-f]{64}\.json|atlas-[0-9a-f]{64}\.webp)$/;
+const safeEntryId = /^[a-z0-9][a-z0-9-]{0,37}$/;
+const bounded = (value: unknown, min: number, max: number): value is number =>
+  typeof value === "number" && Number.isFinite(value) && value >= min && value <= max;
+const shortText = (value: unknown, max: number): value is string =>
+  typeof value === "string" && !!value.trim() && value.length <= max;
+
+function load<T>(key: string): T | undefined {
+  try { return JSON.parse(localStorage.getItem(key) ?? "null") ?? undefined; }
+  catch { return undefined; }
+}
+
+function save(key: string, value: unknown) {
+  try { localStorage.setItem(key, JSON.stringify(value)); }
+  catch { /* Retain the in-memory copy if the storage quota was reached. */ }
+}
+
+async function bytes(file: string) {
+  if (!safeFile.test(file)) throw new Error("Invalid preset asset name.");
+  const limit = file === "catalog.json" ? 1_500_000 : file.startsWith("atlas-") ? 4_000_000 : 8_192;
+  let data: ArrayBuffer;
+  if (desktop) {
+    data = await invoke<ArrayBuffer>("preset_asset", { file });
+  } else {
+    const response = await fetch(release + file, { signal: AbortSignal.timeout(20_000) });
+    if (!response.ok) throw new Error(`GitHub returned HTTP ${response.status}.`);
+    data = await response.arrayBuffer();
+  }
+  if (!(data instanceof ArrayBuffer) || data.byteLength === 0 || data.byteLength > limit)
+    throw new Error("Unexpected preset asset size.");
+  const digest = file.match(/[0-9a-f]{64}/)?.[0];
+  if (digest) {
+    const actual = Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256", data)),
+      (byte) => byte.toString(16).padStart(2, "0")).join("");
+    if (digest !== actual) throw new Error("The preset asset did not pass its integrity check.");
+  }
+  return data;
+}
+
+function parseCatalog(value: unknown): Catalog {
+  const catalog = value as Catalog | undefined;
+  if (catalog?.version !== 2 || !Array.isArray(catalog.entries) || !catalog.atlases ||
+      !catalog.entries.length || catalog.entries.length > 5_000)
+    throw new Error("The GitHub preset catalog has an unsupported format.");
+  for (const kind of kinds) {
+    const atlas = catalog.atlases[kind];
+    if (atlas && (!/^atlas-[0-9a-f]{64}\.webp$/.test(atlas.file) ||
+        !Number.isInteger(atlas.columns) || !bounded(atlas.columns, 1, 12) ||
+        !Number.isInteger(atlas.rows) || !bounded(atlas.rows, 1, 50) ||
+        !Number.isInteger(atlas.frames) || !bounded(atlas.frames, 1, 4)))
+      throw new Error("The preview atlas is invalid.");
+  }
+  const entries = new Set<string>();
+  for (const entry of catalog.entries) {
+    if (!entry || !kinds.includes(entry.kind) || !safeEntryId.test(entry.id) ||
+        !shortText(entry.name, 120) || !shortText(entry.category, 120) ||
+        (entry.description !== undefined && !shortText(entry.description, 800)) ||
+        entries.has(`${entry.kind}/${entry.id}`))
+      throw new Error("The preset catalog contains an invalid entry.");
+    entries.add(`${entry.kind}/${entry.id}`);
+    if (entry.package !== undefined) {
+      const atlas = catalog.atlases[entry.kind];
+      if (!/^recipe-[0-9a-f]{64}\.json$/.test(entry.package) || !atlas ||
+          !Number.isInteger(entry.tile) || !bounded(entry.tile, 0, atlas.rows * atlas.columns - 1))
+        throw new Error("The preset catalog contains an invalid download.");
+    }
+  }
+  return catalog;
+}
+
+function validRecipe(kind: PresetKind, value: unknown): value is Recipe {
+  if (!value || typeof value !== "object") return false;
+  const recipe = value as Recipe;
+  if (!bounded(recipe.duration, 0.05, 30)) return false;
   if (kind === "text")
-    return Number.isFinite(recipe.size) && recipe.size! >= 1 && recipe.size! <= 30
-      && Number.isFinite(recipe.y) && Math.abs(recipe.y!) <= 100
-      && /^#[0-9a-f]{6}$/i.test(recipe.color ?? "")
-      && (recipe.motion == null || recipe.motion === "scale" || recipe.motion === "slide");
+    return bounded(recipe.size, 1, 30) && bounded(recipe.y, -100, 100)
+      && (recipe.x === undefined || bounded(recipe.x, -100, 100))
+      && /^#[0-9a-f]{6}$/i.test(recipe.color ?? "") && shortText(recipe.sample, 200)
+      && (recipe.outline === undefined || typeof recipe.outline === "boolean")
+      && (recipe.box === undefined || typeof recipe.box === "boolean")
+      && (recipe.motion === undefined || ["scale", "slide", "rise", "drop", "crawl", "roll"].includes(recipe.motion));
   if (kind === "animation")
     return (recipe.style === "fade" || recipe.style === "zoom")
       && typeof recipe.enter === "boolean" && typeof recipe.exit === "boolean"
       && (recipe.enter || recipe.exit);
-  return recipe.operation === id;
+  if (kind === "transition")
+    return recipe.operation === "remove" || cuts.some((kind) => kind === recipe.operation);
+  return (kind === "effect" ? effects : looks).some((item) => item.id === recipe.operation);
+}
+
+async function atlasBlob(file: string) {
+  let cache: Cache | undefined;
+  try { cache = await caches.open("cutlane-previews-v2"); } catch { /* Cache is optional. */ }
+  const request = new Request(release + file);
+  const cached = await cache?.match(request).catch(() => undefined);
+  if (cached) return cached.blob();
+  const blob = new Blob([await bytes(file)], { type: "image/webp" });
+  void cache?.put(request, new Response(blob)).catch(() => {});
+  return blob;
 }
 
 export function usePresetDownloads() {
-  const [ready, setReady] = useState<RecipeCache>(() => {
-    try {
-      return JSON.parse(localStorage.getItem(cacheKey) ?? "{}") ?? {};
-    } catch {
-      return {};
-    }
+  const [catalog, setCatalog] = useState<Catalog | undefined>(() => {
+    try { return parseCatalog(load(catalogKey)); } catch { return undefined; }
   });
+  const [ready, setReady] = useState<Record<string, Recipe>>(() => load(recipesKey) ?? {});
   const [pending, setPending] = useState<string[]>([]);
   const requests = useRef(new Set<string>());
-  // A session reuses the manifest, while only recipes the user chooses go to disk.
-  const manifest = useRef<Promise<Record<string, unknown>> | null>(null);
+  const [previews, setPreviews] = useState<Partial<Record<PresetKind, string>>>({});
+  const [status, setStatus] = useState<"loading" | "live" | "offline">("loading");
+  const [previewErrors, setPreviewErrors] = useState<PresetKind[]>([]);
+  const catalogRequest = useRef(0);
 
-  function recipe(kind: PresetKind, id: string) {
-    const value = ready[`${kind}/${id}`];
-    return validRecipe(kind, id, value) ? value : undefined;
-  }
-  async function download(kind: PresetKind, id: string) {
-    const name = `${kind}/${id}`;
-    if (requests.current.has(name)) return;
-    requests.current.add(name);
-    setPending((items) => [...items, name]);
+  async function refresh() {
+    const request = ++catalogRequest.current;
+    setStatus("loading");
+    setPreviewErrors([]);
     try {
-      manifest.current ??= fetch(catalogUrl, { signal: AbortSignal.timeout(15_000) })
-        .then((response) => {
-          if (!response.ok) throw new Error(`Preset catalog returned HTTP ${response.status}.`);
-          return response.json() as Promise<Record<string, unknown>>;
-        }).catch((error) => {
-          manifest.current = null;
-          throw error;
-        });
-      const value = (await manifest.current)[name];
-      if (!validRecipe(kind, id, value))
-        throw new Error("This preset is unavailable. Try refreshing Cutlane.");
-      setReady((old) => {
-        const updated = { ...old, [name]: value };
-        try {
-          localStorage.setItem(cacheKey, JSON.stringify(updated));
-        } catch {
-          // The recipe can still be used during this session.
-        }
-        return updated;
-      });
-    } finally {
-      requests.current.delete(name);
-      setPending((items) => items.filter((key) => key !== name));
+      const live = parseCatalog(JSON.parse(new TextDecoder().decode(await bytes("catalog.json"))));
+      if (request !== catalogRequest.current) return;
+      save(catalogKey, live);
+      setCatalog(live);
+      setStatus("live");
+    } catch {
+      if (request === catalogRequest.current) setStatus("offline");
     }
   }
-  function state(kind: PresetKind, id: string) {
-    return recipe(kind, id) ? "ready" : pending.includes(`${kind}/${id}`) ? "loading" : "download";
+  useEffect(() => { void refresh(); }, []);
+  useEffect(() => {
+    if (!catalog) return;
+    let current = true;
+    const urls: string[] = [];
+    setPreviews({});
+    // Keep concurrency low on Windows while the editor initializes.
+    void (async () => {
+      for (const kind of kinds) {
+        if (!current) break;
+        const atlas = catalog.atlases[kind];
+        if (!atlas) continue;
+        try {
+          const blob = await atlasBlob(atlas.file);
+          if (!current) break;
+          const url = URL.createObjectURL(blob);
+          urls.push(url);
+          setPreviews((old) => ({ ...old, [kind]: url }));
+        } catch {
+          if (current) setPreviewErrors((old) => [...old, kind]);
+        }
+      }
+    })();
+    return () => {
+      current = false;
+      urls.forEach((url) => URL.revokeObjectURL(url));
+    };
+  }, [catalog]);
+
+  function find(kind: PresetKind, id: string) {
+    return catalog?.entries.find((entry) => entry.kind === kind && entry.id === id);
   }
-  return { recipe, download, state };
+  function recipe(kind: PresetKind, id: string) {
+    const file = find(kind, id)?.package;
+    if (!file) return undefined;
+    const value = ready[file];
+    return validRecipe(kind, value) ? value : undefined;
+  }
+  async function download(kind: PresetKind, id: string) {
+    const file = find(kind, id)?.package;
+    if (!file) throw new Error("This preset has no released recipe yet.");
+    if (requests.current.has(file)) return;
+    requests.current.add(file);
+    setPending((items) => [...items, file]);
+    try {
+      const value: unknown = JSON.parse(new TextDecoder().decode(await bytes(file)));
+      if (!validRecipe(kind, value)) throw new Error("This recipe requires a different Cutlane version.");
+      setReady((old) => {
+        const update = { ...old, [file]: value };
+        save(recipesKey, update);
+        return update;
+      });
+    } finally {
+      requests.current.delete(file);
+      setPending((items) => items.filter((item) => item !== file));
+    }
+  }
+  function state(kind: PresetKind, id: string): PresetStatus {
+    const file = find(kind, id)?.package;
+    return !file ? "planned" : recipe(kind, id) ? "ready" : pending.includes(file) ? "loading" : "download";
+  }
+  function preview(entry: Preset) {
+    const atlas = catalog?.atlases[entry.kind];
+    const url = previews[entry.kind];
+    if (!atlas || !url || entry.tile === undefined) return undefined;
+    return { atlas, url, tile: entry.tile };
+  }
+  return { catalog, status, previewErrors, preview, refresh, find, recipe, download, state };
 }
+export type PresetLibrary = ReturnType<typeof usePresetDownloads>;

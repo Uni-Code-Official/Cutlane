@@ -157,3 +157,37 @@ jobs:
           path: windows-setup/*-setup.exe
           if-no-files-found: error
           retention-days: 14
+
+  publish-installer:
+    name: Publish Cutlane 0.9.0 installer
+    if: github.ref == 'refs/heads/main'
+    needs: build-windows
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    concurrency:
+      group: cutlane-release-v0.9.0
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v8
+        with:
+          name: Cutlane-Windows-x64-Setup
+          path: windows-setup
+      - name: Publish setup
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          version="$(jq -r .version src-tauri/tauri.conf.json)"
+          if [[ "$version" != 0.9.0 ]]; then
+            exit 0
+          fi
+          if gh release view "v$version" >/dev/null 2>&1; then
+            exit 0
+          fi
+          gh release create "v$version" windows-setup/*-setup.exe --target "$GITHUB_SHA" \
+            --title "Cutlane $version" --notes 'Live GitHub presets, refreshed preset cards, and the first Cutlane plugin API.'

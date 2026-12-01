@@ -113,6 +113,15 @@ function Stream({
   const right = transition?.kind === "wipe" ? Math.max(crop, wipe) : crop;
   const bottom = transition?.kind === "wipe-down" ? Math.max(crop, wipe) : crop;
   const left = transition?.kind === "wipe-left" ? Math.max(crop, wipe) : crop;
+  const diagonal = progress * 200;
+  const shape = transition?.kind === "diagonal"
+    ? progress < 0.5
+      ? `polygon(0 0, ${diagonal}% 0, 0 ${diagonal}%)`
+      : `polygon(0 0, 100% 0, 100% ${diagonal - 100}%, ${diagonal - 100}% 100%, 0 100%)`
+    : transition?.kind === "iris" ? `ellipse(${progress * 70.71}% ${progress * 70.71}% at center)`
+    : transition?.kind === "box" ? `inset(${wipe / 2}%)`
+    : transition?.kind === "barn" ? `inset(0 ${wipe / 2}%)`
+    : undefined;
   const matte =
     visible && !sampling && clip.masks?.length
       ? previewMatte(
@@ -209,9 +218,8 @@ function Stream({
 
   const style = {
     transform: `translate(${pose.x}%, ${pose.y}%) rotate(${pose.rotation}deg) scale(${(scale / 100) * (clip.flipX ? -1 : 1)},${(scale / 100) * (clip.flipY ? -1 : 1)})`,
-    clipPath: !sampling && (top || right || bottom || left)
-      ? `inset(${top}% ${right}% ${bottom}% ${left}%)`
-      : undefined,
+    clipPath: sampling ? undefined : shape ??
+      ((top || right || bottom || left) ? `inset(${top}% ${right}% ${bottom}% ${left}%)` : undefined),
     opacity: sampling ? 1 : alpha,
     maskImage: matte ? `url("${matte}")` : undefined,
     maskSize: matte ? "100% 100%" : undefined,
@@ -562,6 +570,8 @@ export function Viewer({
                       left: `${50 + pose.x}%`,
                       top: `${50 + pose.y}%`,
                       color: clip.color,
+                      WebkitTextStroke: clip.textOutline ? "0.045em #000" : undefined,
+                      background: clip.textBox ? "#000b" : undefined,
                       fontSize: `${clip.fontSize}cqh`,
                       transform: `translate(-50%,-50%) rotate(${pose.rotation}deg) scale(${pose.scale / 100})`,
                       opacity: opacityAt(clip, offset),
