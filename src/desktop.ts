@@ -1,5 +1,6 @@
 import { convertFileSrc, invoke, isTauri } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
+import { getCurrentWindow, type CloseRequestedEvent } from "@tauri-apps/api/window";
 import { getCurrentWebview } from "@tauri-apps/api/webview";
 import type { Asset, EditRange, Job, Project } from "./model";
 
@@ -53,5 +54,10 @@ export const watchFileDrops = (fn: (paths: string[]) => void) =>
 export const watchImportErrors = (fn: (errors: string[]) => void) =>
   listen<string[]>("cutlane-import-errors", ({ payload }) => fn(payload));
 
-export const saveStill = (project: Project, at: number) =>
-  invoke<string | null>("save_still", { project, at });
+
+export const watchCloseRequest = (fn: (event: CloseRequestedEvent) => void) =>
+  getCurrentWindow().onCloseRequested(fn);
+export const savePhoto = (png: ArrayBuffer, name: string) =>
+  invoke<string | null>("save_photo", png, {
+    headers: { "x-cutlane-photo": name.replace(/[^a-z0-9 -]/gi, "-").slice(0, 70) },
+  });

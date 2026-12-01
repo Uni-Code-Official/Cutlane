@@ -27,6 +27,13 @@ export type Recent = {
 export type HomeTool = "Photo" | "Tracking" | "Motion" | "Color";
 type Destination = "home" | "tools" | "projects";
 
+const homeTools = [
+  { id: "Photo", label: "Photo editor", detail: "Crop and refine still images", icon: ImageIcon, art: "photo" },
+  { id: "Motion", label: "Motion graphics", detail: "Animate titles and clips", icon: Sparkles, art: "motion" },
+  { id: "Color", label: "Color grading", detail: "Shape the look of your footage", icon: SlidersHorizontal, art: "color" },
+  { id: "Tracking", label: "Object tracking", detail: "Follow a target in your footage", icon: Crosshair, art: "tracking" },
+] as const;
+
 export function recentProjects(): Recent[] {
   try {
     const items: unknown = JSON.parse(
@@ -260,88 +267,32 @@ export function Dashboard({
         <div className="home-scroll" ref={scroll}>
           <div className="home-content">
             <section className="home-launch" aria-label="Project actions">
-              <div className="home-create-stack">
-                <button
-                  type="button"
-                  className="home-create"
-                  onClick={create}
-                  disabled={!!busy}
-                >
-                  <span className="home-create-label">
-                    <Plus size={20} />
-                    Create project
-                  </span>
-                  <span className="home-create-art" aria-hidden="true">
-                    <i />
-                    <i />
-                    <i />
-                  </span>
-                </button>
-                <div className="home-quick">
-                  <button
-                    type="button"
-                    className="home-quick-card home-quick-open"
-                    onClick={open}
-                    disabled={!!busy}
-                  >
-                    <FolderOpen size={16} />
-                    <span>Open project</span>
-                    <span
-                      className="home-quick-decoration"
-                      aria-hidden="true"
-                    >
-                      <FolderOpen />
-                    </span>
-                  </button>
-                  <button
-                    type="button"
-                    className="home-quick-card home-quick-photo"
-                    onClick={() => tool("Photo")}
-                    disabled={!!busy}
-                  >
-                    <ImageIcon size={16} />
-                    <span>Photo editor</span>
-                    <span
-                      className="home-quick-decoration"
-                      aria-hidden="true"
-                    />
-                  </button>
-                  <button
-                    type="button"
-                    className="home-quick-card home-quick-motion"
-                    onClick={() => tool("Motion")}
-                    disabled={!!busy}
-                  >
-                    <Sparkles size={16} />
-                    <span>Motion graphics</span>
-                    <span
-                      className="home-quick-decoration"
-                      aria-hidden="true"
-                    >
-                      <Sparkles />
-                    </span>
-                  </button>
-                </div>
-              </div>
               <button
-                type="button"
-                className="home-feature"
-                onClick={() => tool("Tracking")}
-                disabled={!!busy}
+                type="button" className="home-create" onClick={create} disabled={!!busy}
               >
-                <span className="home-feature-image" aria-hidden="true">
-                  <span className="home-reticle">
-                    <Crosshair size={26} />
-                  </span>
-                </span>
-                <span className="home-feature-footer">
-                  <span>
-                    <strong>Object tracking</strong>
-                    <small>Follow a target in your footage</small>
-                  </span>
-                  <ArrowRight size={16} />
+                <span className="home-create-label"><Plus size={21} /> Create project</span>
+                <span className="home-create-art" aria-hidden="true">
+                  <i /><i /><i />
                 </span>
               </button>
+              <div className="home-quick">
+                <button
+                  type="button" className="home-quick-card home-quick-open"
+                  onClick={open} disabled={!!busy}
+                >
+                  <FolderOpen size={19} />
+                  <span><strong>Open project</strong><small>Continue a project from disk</small></span>
+                  <ArrowRight size={15} className="home-open-arrow" />
+                </button>
+                {homeTools.map(({ id, label, icon: Icon }) => (
+                  <button
+                    type="button" className="home-quick-card" key={id}
+                    onClick={() => tool(id)} disabled={!!busy}
+                  >
+                    <Icon size={17} /><span>{label}</span>
+                  </button>
+                ))}
+              </div>
             </section>
             {(busy || notice) && (
               <p className="home-notice" role="status">
@@ -354,60 +305,23 @@ export function Dashboard({
               ref={tools}
               aria-labelledby="home-tools-title"
             >
-              <h2 id="home-tools-title">More tools</h2>
-              <div className="home-tool-strip">
-                <button
-                  type="button"
-                  onClick={() => tool("Photo")}
-                  disabled={!!busy}
-                >
-                  <span>
-                    <ImageIcon size={19} />
-                  </span>
-                  Photos
-                </button>
-                <button
-                  type="button"
-                  onClick={() => tool("Tracking")}
-                  disabled={!!busy}
-                >
-                  <span>
-                    <Crosshair size={19} />
-                  </span>
-                  Track object
-                </button>
-                <button
-                  type="button"
-                  onClick={() => tool("Motion")}
-                  disabled={!!busy}
-                >
-                  <span>
-                    <Sparkles size={19} />
-                  </span>
-                  Motion presets
-                </button>
-                <button
-                  type="button"
-                  onClick={() => tool("Color")}
-                  disabled={!!busy}
-                >
-                  <span>
-                    <SlidersHorizontal size={19} />
-                  </span>
-                  Color grading
-                </button>
-                <button type="button" onClick={shortcuts}>
-                  <span>
-                    <Keyboard size={19} />
-                  </span>
-                  Shortcuts
-                </button>
-                <button type="button" onClick={settings}>
-                  <span>
-                    <Settings2 size={19} />
-                  </span>
-                  Workspace settings
-                </button>
+              <h2 id="home-tools-title">Creative tools</h2>
+              <div className="home-tool-gallery">
+                {homeTools.map(({ id, label, detail, icon: Icon, art }) => (
+                  <button type="button" className={`home-work-card home-work-${art}`}
+                    key={id} onClick={() => tool(id)} disabled={!!busy}>
+                    <span className="home-work-art" aria-hidden="true">
+                      <img src={`/art/${art}.webp`} alt="" />
+                      {id === "Tracking" && <span className="home-track-target" />}
+                      {id === "Color" && <span className="home-grade-swatches"><i /><i /><i /><i /><i /></span>}
+                    </span>
+                    <span className="home-work-info">
+                      <Icon size={16} />
+                      <span><strong>{label}</strong><small>{detail}</small></span>
+                      <ArrowRight size={15} className="home-work-arrow" />
+                    </span>
+                  </button>
+                ))}
               </div>
             </section>
             <section

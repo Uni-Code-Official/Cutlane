@@ -407,3 +407,61 @@ fn compound_grade_is_isolated_and_still_export_uses_the_active_sequence() {
         "grade spilled onto a lower layer"
     );
 }
+
+#[test]
+fn centered_transitions_keep_clip_boundaries_and_blend_across_both_sides() {
+    let work = tempfile::tempdir().unwrap();
+    let tools = Ffmpeg::locate(None);
+    let assets: Vec<_> = ["red", "blue", "green"]
+        .into_iter()
+        .map(|color| {
+            let path = work.path().join(format!("{color}.png"));
+            assert!(media::quiet_cmd(&tools.ffmpeg)
+                .args(["-v", "error", "-y", "-f", "lavfi", "-i"])
+                .arg(format!("color={color}:s=320x240"))
+                .args(["-frames:v", "1", "-threads", "1"])
+                .arg(&path)
+                .status()
+                .unwrap()
+                .success());
+            tools.probe(&path, color.into(), work.path()).unwrap()
+        })
+        .collect();
+    let red = clip("red", "video", "red", 0., 1.);
+    let mut blue = clip("blue", "video", "blue", 1., 1.);
+    blue["transition"] =
+        json!({"from":"red","kind":"dissolve","centered":true,"duration":0.4});
+    let mut green = clip("green", "video", "green", 2., 1.);
+    green["transition"] =
+        json!({"from":"blue","kind":"wipe-left","centered":true,"duration":0.4});
+    green["zoomIn"] = json!(0.4);
+    let project: Project = serde_json::from_value(json!({
+        "version":1,"name":"Shared cuts","width":320,"height":240,"fps":30,
+        "assets":assets,"tracks":[track("video","video")],"clips":[red,blue,green]
+    }))
+    .unwrap();
+    let output = work.path().join("centered.mp4");
+    export_project(
+        &tools,
+        &project,
+        &output,
+        "fast",
+        None,
+        &AtomicBool::new(false),
+        |_| {},
+    )
+    .unwrap();
+    let render = tools.probe(&output, "render".into(), work.path()).unwrap();
+    assert!((render.duration - 3.0).abs() < 0.04);
+
+    let left = 3 * (120 * 320 + 45);
+    let right = 3 * (120 * 320 + 275);
+    for time in ["0.90", "1.00", "1.10"] {
+        let blend = frame(&tools, time, &output);
+        assert!(blend[left] > 30 && blend[left + 2] > 30, "{time}");
+    }
+    let wipe = frame(&tools, "2.00", &output);
+    assert!(wipe[left + 2] > 180 && wipe[right + 1] > 90);
+    let final_frame = frame(&tools, "2.75", &output);
+    assert!(final_frame[left + 1] > 90 && final_frame[left + 2] < 25);
+}

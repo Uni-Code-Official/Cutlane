@@ -150,7 +150,7 @@ mod windows {
                 crate::editor::backup_project,
                 crate::editor::recover_project,
                 crate::editor::start_export,
-                crate::editor::save_still,
+                crate::editor::save_photo,
                 crate::editor::cancel_job,
                 crate::editor::create_proxy,
                 crate::editor::track_person

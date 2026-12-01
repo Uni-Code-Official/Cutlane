@@ -1,4 +1,4 @@
-import { Plus, Workflow } from "lucide-react";
+import { Play, Plus, Workflow } from "lucide-react";
 import { useState } from "react";
 
 export const textPresets = [
@@ -46,13 +46,26 @@ export const textPresets = [
 export type TextPreset = (typeof textPresets)[number]["id"];
 
 export const transitionPresets = [
-  { id: "dissolve", label: "Cross Dissolve" },
-  { id: "wipe", label: "Wipe Right" },
-  { id: "in", label: "Fade In" },
-  { id: "out", label: "Fade Out" },
-  { id: "both", label: "Fade In & Out" },
+  { id: "dissolve", label: "Cross Dissolve", category: "Blend" },
+  { id: "wipe", label: "Wipe Right", category: "Wipes" },
+  { id: "wipe-left", label: "Wipe Left", category: "Wipes" },
+  { id: "wipe-down", label: "Wipe Down", category: "Wipes" },
 ] as const;
-export type TransitionPreset = (typeof transitionPresets)[number]["id"];
+
+export const animationPresets = [
+  { id: "in", label: "Fade In", category: "In" },
+  { id: "out", label: "Fade Out", category: "Out" },
+  { id: "both", label: "Fade In & Out", category: "Combo" },
+  { id: "zoom-in", label: "Zoom Reveal", category: "In" },
+  { id: "zoom-out", label: "Zoom Exit", category: "Out" },
+  { id: "zoom-both", label: "Zoom In & Out", category: "Combo" },
+] as const;
+
+export type AnimationPreset = (typeof animationPresets)[number]["id"];
+export type TransitionPreset = (typeof transitionPresets)[number]["id"] | AnimationPreset;
+export function isCutPreset(id: string): id is (typeof transitionPresets)[number]["id"] {
+  return transitionPresets.some((preset) => preset.id === id);
+}
 
 export function Presets({
   kind,
@@ -60,7 +73,7 @@ export function Presets({
   pointer,
   choose,
 }: {
-  kind: "text" | "transition";
+  kind: "text" | "transition" | "animation";
   query: string;
   pointer: (
     event: React.PointerEvent<HTMLButtonElement>,
@@ -73,14 +86,14 @@ export function Presets({
   const categories =
     kind === "text"
       ? ["All", "Titles", "Captions", "Motion"]
-      : ["All", "Between clips", "Fades"];
-  const cards = kind === "text" ? textPresets : transitionPresets;
+      : kind === "animation" ? ["All", "In", "Out", "Combo"] : ["All", "Blend", "Wipes"];
+  const cards = kind === "text" ? textPresets : kind === "animation" ? animationPresets : transitionPresets;
   return (
     <div className="preset-browser">
       <nav
         className="preset-categories"
         aria-label={
-          kind === "text" ? "Text categories" : "Transition categories"
+          kind === "text" ? "Text categories" : kind === "animation" ? "Animation categories" : "Transition categories"
         }
       >
         {categories.map((label) => (
@@ -93,6 +106,11 @@ export function Presets({
           </button>
         ))}
       </nav>
+      {kind !== "text" && (
+        <p className="preset-hint">
+          {kind === "transition" ? "Drag a transition onto the + between two clips." : "Click a preset or drag it onto a clip."}
+        </p>
+      )}
       <div className="preset-grid">
         {cards
           .filter((card) =>
@@ -109,10 +127,7 @@ export function Presets({
                 card.id === "title" || card.id === "card" || card.id === "pop"
               );
             }
-            return (
-              (card.id === "dissolve" || card.id === "wipe") ===
-              (category === "Between clips")
-            );
+            return "category" in card && card.category === category;
           })
           .map((card) => (
             <button
@@ -136,7 +151,7 @@ export function Presets({
                 >
                   <i />
                   <i />
-                  <Workflow size={14} />
+                  {kind === "animation" ? <Play size={13} /> : <Workflow size={14} />}
                 </span>
               )}
               <span className="preset-name">

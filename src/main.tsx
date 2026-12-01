@@ -117,6 +117,7 @@ import {
   Presets,
   textPresets,
   transitionPresets,
+  isCutPreset,
   type TextPreset,
   type TransitionPreset,
 } from "./presets";
@@ -132,6 +133,7 @@ import {
   maskAt,
 } from "./mask";
 import { Viewer } from "./viewer";
+import { PhotoEditor } from "./photo-editor";
 import "./styles.css";
 
 const tabs = [
@@ -139,6 +141,7 @@ const tabs = [
   { label: "Text" as const, icon: Type },
   { label: "Audio" as const, icon: Music2 },
   { label: "Transitions" as const, icon: Workflow },
+  { label: "Animations" as const, icon: Play },
   { label: "Effects" as const, icon: Sparkles },
   { label: "Filters" as const, icon: SlidersHorizontal },
 ];
@@ -641,6 +644,19 @@ function Inspector({
         )}
         {tab === "Motion" && (
           <>
+            {clip.assetId && track?.kind === "video" &&
+              (clip.visualFadeIn || clip.visualFadeOut || clip.zoomIn || clip.zoomOut) ? (
+                <>
+                  <div className="section-label">Clip animation</div>
+                  {clip.visualFadeIn ? numeric("Fade in duration (s)", "visualFadeIn", 0, clip.length, 0.01) : null}
+                  {clip.visualFadeOut ? numeric("Fade out duration (s)", "visualFadeOut", 0, clip.length, 0.01) : null}
+                  {clip.zoomIn ? numeric("Zoom reveal duration (s)", "zoomIn", 0, clip.length, 0.01) : null}
+                  {clip.zoomOut ? numeric("Zoom exit duration (s)", "zoomOut", 0, clip.length, 0.01) : null}
+                  <button className="wide" onClick={() => patch({
+                    visualFadeIn: undefined, visualFadeOut: undefined, zoomIn: undefined, zoomOut: undefined,
+                  })}>Remove clip animation</button>
+                </>
+              ) : null}
             <div className="section-label">Transform keyframes</div>
             <label className="field">
               <span>Interpolation</span>
@@ -847,6 +863,7 @@ function App() {
   const [saved, setSaved] = useState<Project>();
   const [time, setTime] = useState(0);
   const position = useRef(0);
+  const transitionPreviewEnd = useRef<number | null>(null);
   const [playing, setPlaying] = useState(false);
   const [snap, setSnap] = useState(true);
   const [ripple, setRipple] = useState(false);
@@ -898,10 +915,13 @@ function App() {
   const drag = useLibraryDrag(dropLibrary);
   const latestDrop = useRef<(paths: string[]) => void>(() => {});
   latestDrop.current = (paths) => {
+    if (mode === "Photo" && !home) return;
     void withBusy("Importing dropped media", async () =>
       addAssets(await io.importPaths(paths)),
     );
   };
+  const activeWorkspace = useRef({ home, returnHome: () => {} });
+  activeWorkspace.current = { home, returnHome };
   const activeJob = jobs.some((job) => job.state === "running");
 
   const commitRoot = useCallback((update: (current: Project) => Project) => {
@@ -1205,6 +1225,7 @@ function App() {
   }
 
   function seek(next: number) {
+    transitionPreviewEnd.current = null;
     setPlaying(false);
     setPosition(next);
   }
@@ -1298,9 +1319,22 @@ function App() {
     let frame = 0;
     let lastDraw = performance.now();
     let recorded = lastDraw - position.current * 1000;
+    let lastPreviewEnd: number | null = null;
     function tick(now: number) {
+      const previewEnd = transitionPreviewEnd.current;
+      if (previewEnd !== null && previewEnd !== lastPreviewEnd) {
+        recorded = now - position.current * 1000;
+      }
+      lastPreviewEnd = previewEnd;
       let next = (now - recorded) / 1000;
+      if (previewEnd !== null && next >= previewEnd) {
+        transitionPreviewEnd.current = null;
+        setPosition(previewEnd);
+        setPlaying(false);
+        return;
+      }
       if (
+        previewEnd === null &&
         loopStart !== undefined &&
         loopEnd !== undefined &&
         next >= loopEnd
@@ -1342,7 +1376,12 @@ function App() {
     const importErrors = io.watchImportErrors((errors) => {
       if (errors.length) setNotice(errors[0]);
     });
-    for (const task of [cleanup, drops, importErrors])
+    const close = io.watchCloseRequest((event) => {
+      if (activeWorkspace.current.home) return;
+      event.preventDefault();
+      activeWorkspace.current.returnHome();
+    });
+    for (const task of [cleanup, drops, importErrors, close])
       void task.catch((error) => setNotice(errorMessage(error)));
     io.recoverProject()
       .then((draft) => {
@@ -1363,7 +1402,7 @@ function App() {
       });
     return () => {
       stopped = true;
-      for (const task of [cleanup, drops, importErrors])
+      for (const task of [cleanup, drops, importErrors, close])
         void task.then((unlisten) => unlisten()).catch(() => {});
     };
   }, []);
@@ -1476,13 +1515,20 @@ function App() {
     setTab(tool === "Motion" ? "Text" : "Media");
     setQuery("");
   }
-  function exportPhoto() {
-    void withBusy("Rendering image", async () => {
-      if (!io.desktop)
-        throw new Error("Export PNG from the Cutlane desktop app.");
-      const path = await io.saveStill(project, time);
-      if (path) setNotice(`Saved image to ${path}`);
-    });
+  function returnHome() {
+    transitionPreviewEnd.current = null;
+    setHome(true);
+    setPlaying(false);
+    setDialog(null);
+    setFileMenu(false);
+    setTrackMenu(false);
+    setContext(undefined);
+    if (mode === "Photo") setMode("Edit");
+    if (dirty && mode !== "Photo") {
+      setRecover(rootProject);
+      if (io.desktop)
+        void queueBackup(rootProject).catch((error) => setNotice(errorMessage(error)));
+    }
   }
   function beginTracking(object: boolean) {
     setPlaying(false);
@@ -1565,20 +1611,7 @@ function App() {
     commit((p) => ({ ...p, assets: [...p.assets, ...assets] }));
     setMediaSelected(assets[0].id);
     setTab("Media");
-    if (mode === "Photo") {
-      const photo = assets.find((item) => item.kind === "image");
-      if (photo) {
-        const lane = createTrack("video");
-        const item = newClip(lane, time, photo);
-        commit((p) => ({
-          ...p,
-          tracks: [lane, ...p.tracks],
-          clips: [...p.clips, item],
-        }));
-        setClipSelection(item.id);
-        setPanel("Video");
-      }
-    } else if (trackingEntry && assets.some((item) => item.kind === "video"))
+    if (trackingEntry && assets.some((item) => item.kind === "video"))
       setPanel("Motion");
   }
   function importMedia() {
@@ -1672,6 +1705,7 @@ function App() {
     track?: Track,
     start?: number,
     before?: string,
+    magnet = false,
   ) {
     const asset = project.assets.find((item) => item.id === id);
     if (!asset) return;
@@ -1687,13 +1721,27 @@ function App() {
           0,
         )
       : 0;
-    const at = roundTime(Math.max(0, start ?? tail), project.fps);
+    let at = start == null ? tail : roundTime(Math.max(0, start), project.fps);
+    if (start != null && magnet && before === undefined && lane?.kind === kind) {
+      let closest = 12 / pps;
+      const length = asset.duration || 4;
+      for (const clip of project.clips) {
+        if (clip.trackId !== lane.id) continue;
+        for (const edge of [endOf(clip), clip.start - length]) {
+          const distance = Math.abs(start - edge);
+          if (edge >= 0 && distance < closest) {
+            at = edge;
+            closest = distance;
+          }
+        }
+      }
+    }
     const overlap =
       kind === "video" &&
       project.clips.some(
         (clip) =>
           clip.trackId === lane?.id &&
-          clip.start < at + asset.duration - 0.001 &&
+          clip.start < at + (asset.duration || 4) - 0.001 &&
           endOf(clip) > at + 0.001,
       );
     if (before !== undefined || !lane || lane.kind !== kind || overlap) {
@@ -1735,7 +1783,7 @@ function App() {
   function dropLibrary(item: Payload, target: DropTarget) {
     if (item.kind === "transition") {
       if (!target.clip) return;
-      if (item.id === "dissolve" || item.id === "wipe")
+      if (isCutPreset(item.id))
         applyTransition(target.clip, item.id);
       else transition(item.id, target.clip);
       return;
@@ -1746,17 +1794,11 @@ function App() {
     }
     const timeline = document.querySelector(".timeline-scroll");
     if (!timeline) return;
-    const at = roundTime(
-      Math.max(
-        0,
-        (target.x -
-          timeline.getBoundingClientRect().left +
-          timeline.scrollLeft -
-          132) /
-          pps,
-      ),
-      project.fps,
+    const rawTime = Math.max(
+      0,
+      (target.x - timeline.getBoundingClientRect().left + timeline.scrollLeft - 132) / pps,
     );
+    const at = roundTime(rawTime, project.fps);
     const lane = project.tracks.find((track) => track.id === target.track);
     if (item.kind === "text") addText(item.id, at, lane, target.before);
     else if (item.kind === "effect") {
@@ -1768,7 +1810,7 @@ function App() {
         lane,
         target.before,
       );
-    } else addAsset(item.id, lane, at, target.before);
+    } else addAsset(item.id, lane, rawTime, target.before, snap && !target.alt);
   }
 
   function reorderTrack(id: string, direction: number) {
@@ -2269,77 +2311,74 @@ function App() {
       );
       return;
     }
-    const old = transitionAt(incoming, outgoing)?.duration ?? 0;
-    const max =
-      Math.floor(
-        Math.min(incoming.length / 2, outgoing.length / 2, 5) * project.fps,
-      ) / project.fps;
-    if (kind !== "remove" && max < 1 / project.fps) {
+    const previous = transitionAt(incoming, outgoing);
+    const legacy = !!previous && !previous.centered;
+    const step = legacy ? 1 / project.fps : 2 / project.fps;
+    const max = Math.floor(
+      Math.min(incoming.length / 2, outgoing.length / 2, 5) / step,
+    ) * step;
+    if (kind !== "remove" && max < step) {
       setNotice("These clips are too short for a transition.");
       return;
     }
-    const length =
-      kind === "remove"
-        ? 0
-        : clamp(
-            roundTime(duration ?? (old || 0.6), project.fps),
-            1 / project.fps,
-            max,
-          );
-    const shift = endOf(outgoing) - length - incoming.start;
-    if (
-      kind !== "remove" &&
-      incoming.transition?.kind === kind &&
-      Math.abs(shift) < 0.0001 &&
-      Math.abs(old - length) < 0.0001
-    )
-      return;
+    const length = kind === "remove"
+      ? 0
+      : clamp(Math.round((duration ?? previous?.duration ?? 0.6) / step) * step, step, max);
+    if (previous?.kind === kind && Math.abs(previous.duration - length) < 0.0001) return;
+    const shift = legacy ? endOf(outgoing) - length - incoming.start : 0;
     commit((p) => ({
       ...p,
-      clips: p.clips.map((c) => {
-        if (c.id === incoming.id)
+      clips: p.clips.map((clip) => {
+        if (clip.id === incoming.id)
           return {
-            ...c,
-            start: c.start + shift,
-            transition:
-              kind === "remove"
-                ? undefined
-                : { from: outgoing.id, kind, duration: length },
+            ...clip,
+            start: clip.start + shift,
+            transition: kind === "remove"
+              ? undefined
+              : { from: outgoing.id, kind, duration: length, centered: !legacy },
           };
-        if (c.trackId === incoming.trackId && c.start > incoming.start)
-          return { ...c, start: c.start + shift };
-        return c;
+        if (shift && clip.trackId === incoming.trackId && clip.start > incoming.start)
+          return { ...clip, start: clip.start + shift };
+        return clip;
       }),
     }));
     setClipSelection(incoming.id);
     setTransitionSelected(kind === "remove" ? null : id);
     setPlaying(false);
-    const nextTime = endOf(outgoing) - length / 2;
+    transitionPreviewEnd.current = null;
+    const nextTime = endOf(outgoing) - (legacy ? length / 2 : 0);
     position.current = nextTime;
     setTime(nextTime);
   }
 
-  function transition(mode: TransitionPreset | "none", id = selected) {
+  function transition(preset: TransitionPreset, id = selected) {
     const item = project.clips.find((clip) => clip.id === id);
     const track = project.tracks.find((lane) => lane.id === item?.trackId);
     if (!item || track?.locked || !item.assetId || track?.kind !== "video") {
-      setNotice(
-        "Select a video or image clip, or drag a transition onto a shared cut.",
-      );
+      setNotice(isCutPreset(preset)
+        ? "Click the plus at a shared cut or drag a transition onto it."
+        : "Select a video or image clip, or drag the animation onto it.");
       return;
     }
-    if (mode === "dissolve" || mode === "wipe") {
-      applyTransition(item.id, mode);
+    if (isCutPreset(preset)) {
+      const pairs = cutPairs(project);
+      const next = [...pairs].find(([, from]) => from === item.id)?.[0];
+      applyTransition(pairs.has(item.id) ? item.id : next ?? item.id, preset);
       return;
     }
     const length = Math.min(0.65, item.length / 2);
+    const zoom = preset.startsWith("zoom-");
+    const hasIn = preset.endsWith("in") || preset.endsWith("both");
+    const hasOut = preset.endsWith("out") || preset.endsWith("both");
     patchClip(item.id, {
-      fadeIn: mode === "none" ? 0 : mode === "out" ? item.fadeIn : length,
-      fadeOut: mode === "none" ? 0 : mode === "in" ? item.fadeOut : length,
+      ...(hasIn && { visualFadeIn: zoom ? undefined : length, zoomIn: zoom ? length : undefined }),
+      ...(hasOut && { visualFadeOut: zoom ? undefined : length, zoomOut: zoom ? length : undefined }),
     });
     setClipSelection(item.id);
-    setPanel("Color");
+    setPanel("Motion");
+    seek(hasIn ? item.start : endOf(item) - length);
   }
+
   function toggleKey(channel?: KeyChannel) {
     if (!clip || isLocked) return;
     const at = roundTime(time - clip.start, project.fps);
@@ -2432,6 +2471,7 @@ function App() {
     });
   }
   function togglePlay() {
+    transitionPreviewEnd.current = null;
     if (duration <= 0) return;
     if (
       !playing &&
@@ -2601,7 +2641,7 @@ function App() {
         setSeeding(false);
         return;
       }
-      if (dialog || home) return;
+      if (dialog || home || mode === "Photo") return;
       const actions: Record<keyof KeyMap, () => void> = {
         play: togglePlay,
         copy: copySelection,
@@ -2687,6 +2727,7 @@ function App() {
         event.metaKey ||
         dialog ||
         home ||
+        mode === "Photo" ||
         (event.target instanceof HTMLElement &&
           event.target.closest(
             'input:not([type="range"]), textarea, select, [contenteditable="true"]',
@@ -2737,7 +2778,6 @@ function App() {
     );
   const filteredAssets = project.assets.filter(
     (asset) =>
-      (mode !== "Photo" || asset.kind === "image") &&
       (tab === "Audio" ? asset.kind === "audio" : asset.kind !== "audio") &&
       asset.name.toLowerCase().includes(query.toLowerCase()),
   );
@@ -2750,6 +2790,22 @@ function App() {
   const menuLocked = project.tracks.find(
     (lane) => lane.id === menuItem?.trackId,
   )?.locked;
+  const gapBeforeMenuItem = menuItem && !menuLocked
+    ? project.clips
+        .filter((item) => item.trackId === menuItem.trackId && item.start < menuItem.start)
+        .sort((a, b) => b.start - a.start)[0]
+    : undefined;
+  function closeGap(item: Clip, preceding: Clip) {
+    const gap = item.start - endOf(preceding);
+    commit((p) => ({
+      ...p,
+      clips: p.clips.map((clip) =>
+        clip.trackId === item.trackId && clip.start >= item.start
+          ? { ...clip, start: clip.start - gap }
+          : clip,
+      ),
+    }));
+  }
   function contextAction(action: () => void) {
     setContext(undefined);
     action();
@@ -2757,7 +2813,7 @@ function App() {
 
   return (
     <main
-      className={`app ${home ? "home-mode" : ""} ${mode === "Color" ? "grading-mode" : ""}`}
+      className={`app ${home ? "home-mode" : ""} ${mode === "Color" ? "grading-mode" : ""} ${mode === "Photo" && !home ? "photo-mode" : ""}`}
       onContextMenu={(event) => event.preventDefault()}
       style={
         { "--timeline-height": `${timelineHeight}vh` } as React.CSSProperties
@@ -2788,21 +2844,23 @@ function App() {
           restore={() => {
             if (recover) load(recover, null, false);
           }}
-          continueEdit={() => setHome(false)}
+          continueEdit={() => {
+            if (mode === "Photo") setMode("Edit");
+            setHome(false);
+          }}
           settings={() => setDialog("preferences")}
           shortcuts={() => setDialog("shortcuts")}
           tool={launchTool}
         />
+      ) : mode === "Photo" ? (
+        <PhotoEditor close={returnHome} />
       ) : (
         <>
           <header className="project-bar">
             <div className="project-left" ref={fileMenuRef}>
               <IconButton
                 label="Home"
-                onClick={() => {
-                  setHome(true);
-                  setPlaying(false);
-                }}
+                onClick={returnHome}
               >
                 <House />
               </IconButton>
@@ -2928,12 +2986,10 @@ function App() {
                 disabled={!duration}
                 onClick={() => {
                   setNotice("");
-                  if (mode === "Photo") exportPhoto();
-                  else setDialog("export");
+                  setDialog("export");
                 }}
               >
-                <Download size={15} />{" "}
-                {mode === "Photo" ? "Save PNG" : "Export"}
+                <Download size={15} /> Export
               </button>
             </div>
           </header>
@@ -3005,12 +3061,6 @@ function App() {
                 </div>
               ) : (
                 <>
-                  {mode === "Photo" && (
-                    <div className="tool-ribbon">
-                      <ImageIcon size={16} /> Photo editor{" "}
-                      <button onClick={importMedia}>Import image</button>
-                    </div>
-                  )}
                   {trackingEntry && (
                     <div className="tool-ribbon">
                       <Crosshair size={16} /> Object tracking{" "}
@@ -3237,7 +3287,7 @@ function App() {
                     ) : (
                       <Presets
                         key={tab}
-                        kind={tab === "Text" ? "text" : "transition"}
+                        kind={tab === "Text" ? "text" : tab === "Animations" ? "animation" : "transition"}
                         query={query}
                         pointer={(event, id, label) =>
                           drag.begin(
@@ -3435,9 +3485,11 @@ function App() {
                             value as CutTransition["kind"],
                           )
                         }
+                        aria-label="Transition type"
                       >
-                        <option value="dissolve">Cross Dissolve</option>
-                        <option value="wipe">Wipe Right</option>
+                        {transitionPresets.map(({ id, label }) => (
+                          <option value={id} key={id}>{label}</option>
+                        ))}
                       </Select>
                     </label>
                     <label className="field">
@@ -3465,6 +3517,15 @@ function App() {
                         }}
                       />
                     </label>
+                    <button className="subtle wide" onClick={() => {
+                      const cut = transitionClip.transition!;
+                      const from = transitionClip.start - (cut.centered ? cut.duration / 2 : 0);
+                      seek(from - 0.25);
+                      transitionPreviewEnd.current = Math.min(duration, from + cut.duration + 0.25);
+                      setPlaying(true);
+                    }}>
+                      <Play size={15} /> Preview transition
+                    </button>
                     <button
                       className="wide"
                       onClick={() =>
@@ -3873,7 +3934,7 @@ function App() {
         </>
       )}
 
-      {!home &&
+      {!home && mode !== "Photo" &&
         context &&
         menuItem &&
         createPortal(
@@ -3895,6 +3956,11 @@ function App() {
             >
               <Layers size={15} /> Create compound clip
             </button>
+            {gapBeforeMenuItem && endOf(gapBeforeMenuItem) < menuItem.start - 0.002 && (
+              <button onClick={() => contextAction(() => closeGap(menuItem, gapBeforeMenuItem))}>
+                <Magnet size={15} /> Close gap before clip
+              </button>
+            )}
             {menuItem.compound && (
               <button
                 onClick={() => contextAction(() => openCompound(menuItem.id))}
@@ -4042,16 +4108,11 @@ function App() {
               ) : dialog === "add-transition" ? (
                 <div className="transition-picker">
                   <p>Choose a transition for this cut.</p>
-                  {transitionPresets
-                    .filter(({ id }) => id === "dissolve" || id === "wipe")
-                    .map(({ id, label }) => (
+                  {transitionPresets.map(({ id, label }) => (
                       <button
                         key={id}
                         onClick={() => {
-                          if (
-                            transitionSelected &&
-                            (id === "dissolve" || id === "wipe")
-                          )
+                          if (transitionSelected)
                             applyTransition(transitionSelected, id);
                           setDialog(null);
                         }}

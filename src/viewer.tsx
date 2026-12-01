@@ -12,6 +12,7 @@ import {
 } from "react";
 import { mediaUrl } from "./desktop";
 import {
+  animationScale,
   effects,
   renderClips,
   looks,
@@ -87,17 +88,29 @@ function Stream({
   const gradeFilter = grades.length ? (
     <GradeEffects grades={grades} id={filterId} />
   ) : null;
-  const pose = poseAt(clip, offset);
-  const progress = transition ? clamp(offset / transition.duration, 0, 1) : 1;
+  const local = clamp(offset, 0, clip.length);
+  const holding = offset < 0 || offset >= clip.length;
+  const moving = playing && !holding;
+  const pose = poseAt(clip, local);
+  const scale = pose.scale * animationScale(clip, local);
+  const progress = transition
+    ? clamp(offset / transition.duration + (transition.centered ? 0.5 : 0), 0, 1)
+    : 1;
+  const dissolve = transition?.kind === "dissolve";
   const alpha =
-    opacityAt(clip, offset, transition?.kind === "dissolve") *
-    (transition?.kind === "dissolve" ? progress : 1);
+    opacityAt(clip, local, dissolve && !transition?.centered) *
+    (dissolve ? progress : 1);
   const crop = clip.crop ?? 0;
+  const wipe = (1 - progress) * 100;
+  const top = crop;
+  const right = transition?.kind === "wipe" ? Math.max(crop, wipe) : crop;
+  const bottom = transition?.kind === "wipe-down" ? Math.max(crop, wipe) : crop;
+  const left = transition?.kind === "wipe-left" ? Math.max(crop, wipe) : crop;
   const matte =
     visible && clip.masks?.length
       ? previewMatte(
           clip.masks,
-          offset,
+          local,
           width,
           height,
           quality === "Full" ? 384 : playing ? 192 : 320,
@@ -123,36 +136,37 @@ function Stream({
     if (!element || !url || !Number.isFinite(element.duration)) return;
     const desired = Math.min(
       Math.max(0, element.duration - 0.001),
-      Math.max(0, clip.source + offset * clip.rate),
+      Math.max(0, clip.source + Math.max(0, Math.min(local, clip.length - (offset >= clip.length ? 1 / 120 : 0))) * clip.rate),
     );
     const drift = Math.abs(element.currentTime - desired);
-    if (force || drift > (playing ? 0.26 : 0.016)) {
+    if (force || drift > (moving ? 0.26 : 0.008)) {
       if (!element.seeking || force || drift > 0.6)
         element.currentTime = desired;
     }
     if (element.playbackRate !== clip.rate) element.playbackRate = clip.rate;
-    const fadeIn = Math.max(clip.fadeIn, transition?.duration ?? 0);
+    const fadeIn = Math.max(clip.fadeIn, transition?.centered ? 0 : transition?.duration ?? 0);
     const fadeOut = Math.max(clip.fadeOut, audioTail ?? 0);
     const gain = Math.min(
       1,
       fadeIn > 0 ? offset / fadeIn : 1,
       fadeOut > 0 ? (clip.length - offset) / fadeOut : 1,
     );
-    element.volume = clamp((clip.volume / 100) * gain, 0, 1);
-    if (playing && element.paused) void element.play().catch(() => {});
-    if (!playing && !element.paused) element.pause();
+    element.volume = holding ? 0 : clamp((clip.volume / 100) * gain, 0, 1);
+    if (moving && element.paused) void element.play().catch(() => {});
+    if (!moving && !element.paused) element.pause();
   }
 
   useEffect(() => {
-    synchronize(offset + 0.012 < previousOffset.current);
+    const previous = previousOffset.current;
+    const wasHolding = previous < 0 || previous >= clip.length;
+    synchronize(holding !== wasHolding || offset + 0.012 < previous);
     previousOffset.current = offset;
   });
   const style = {
-    transform: `translate(${pose.x}%, ${pose.y}%) rotate(${pose.rotation}deg) scale(${(pose.scale / 100) * (clip.flipX ? -1 : 1)},${(pose.scale / 100) * (clip.flipY ? -1 : 1)})`,
-    clipPath:
-      crop || transition?.kind === "wipe"
-        ? `inset(${crop}% ${Math.max(crop, (1 - progress) * 100)}% ${crop}% ${crop}%)`
-        : undefined,
+    transform: `translate(${pose.x}%, ${pose.y}%) rotate(${pose.rotation}deg) scale(${(scale / 100) * (clip.flipX ? -1 : 1)},${(scale / 100) * (clip.flipY ? -1 : 1)})`,
+    clipPath: top || right || bottom || left
+      ? `inset(${top}% ${right}% ${bottom}% ${left}%)`
+      : undefined,
     opacity: alpha,
     maskImage: matte ? `url("${matte}")` : undefined,
     maskSize: matte ? "100% 100%" : undefined,

@@ -398,18 +398,36 @@ pub async fn track_person(
 }
 
 #[tauri::command]
-pub async fn save_still(app: AppHandle, project: Project, at: f64) -> Result<Option<PathBuf>> {
+pub async fn save_photo(request: tauri::ipc::Request<'_>) -> Result<Option<PathBuf>> {
+    let tauri::ipc::InvokeBody::Raw(png) = request.body() else {
+        return Err("Could not read the rendered photo.".into());
+    };
+    if !png.starts_with(b"\x89PNG\r\n\x1a\n") {
+        return Err("The rendered photo is not a PNG.".into());
+    }
+    let name = request
+        .headers()
+        .get("x-cutlane-photo")
+        .and_then(|value| value.to_str().ok())
+        .map(safe_name)
+        .unwrap_or_else(|| "Cutlane".into());
+    let png = png.clone();
     worker(move || {
-        let name = format!("{}.png", safe_name(&project.name));
-        let Some(file) = FileDialog::new()
+        let Some(mut output) = FileDialog::new()
             .add_filter("PNG image", &["png"])
-            .set_file_name(name)
+            .set_file_name(format!("{name}.png"))
             .save_file()
         else {
             return Ok(None);
         };
-        let output = file.with_extension("png");
-        crate::media::export_still(&ffmpeg(&app), &project, &output, at)?;
+        if output.extension().is_none() {
+            output.set_extension("png");
+        }
+        let parent = output.parent().ok_or("Invalid photo path.")?;
+        let mut temp = tempfile::NamedTempFile::new_in(parent).map_err(str_error)?;
+        temp.write_all(&png).map_err(str_error)?;
+        temp.as_file().sync_all().map_err(str_error)?;
+        temp.persist(&output).map_err(str_error)?;
         Ok(Some(output))
     })
     .await

@@ -54,6 +54,23 @@ pub struct CutTransition {
     pub from: String,
     pub kind: String,
     pub duration: f64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub centered: Option<bool>,
+}
+
+impl CutTransition {
+    fn centered(&self) -> bool {
+        self.centered.unwrap_or(false)
+    }
+}
+
+fn wipe_axis(kind: &str) -> Option<&'static str> {
+    match kind {
+        "wipe" => Some("X/W"),
+        "wipe-left" => Some("1-X/W"),
+        "wipe-down" => Some("Y/H"),
+        _ => None,
+    }
 }
 
 #[derive(Deserialize, Serialize)]
@@ -82,6 +99,14 @@ pub struct Clip {
     pub effects: Vec<String>,
     pub fade_in: f64,
     pub fade_out: f64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub visual_fade_in: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub visual_fade_out: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub zoom_in: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub zoom_out: Option<f64>,
     pub keys: Vec<Key>,
     pub interpolation: Option<String>,
     #[serde(default)]
@@ -141,6 +166,8 @@ struct RenderLayer<'a> {
     hidden: bool,
     transition: Option<CutTransition>,
     audio_tail: f64,
+    head_hold: f64,
+    tail_hold: f64,
     groups: Vec<RenderGroup<'a>>,
 }
 
@@ -158,6 +185,7 @@ fn render_layers<'a>(
     let mut by_track: HashMap<&str, Vec<&Clip>> = HashMap::new();
     let mut cuts = HashMap::new();
     let mut tails: HashMap<&str, f64> = HashMap::new();
+    let mut holds: HashMap<&str, f64> = HashMap::new();
     for clip in clips {
         by_track.entry(&clip.track_id).or_default().push(clip);
         if let Some(cut) = clip.transition.as_ref().filter(|cut| {
@@ -165,14 +193,20 @@ fn render_layers<'a>(
                 && by_id.get(cut.from.as_str()).is_some_and(|from| {
                     from.track_id == clip.track_id
                         && from.start < clip.start
-                        && (from.start + from.length - clip.start - cut.duration).abs() < 0.002
+                        && (from.start + from.length - clip.start
+                            - if cut.centered() { 0.0 } else { cut.duration })
+                            .abs() < 0.002
                 })
         }) {
             cuts.insert(clip.id.as_str(), cut);
-            tails
-                .entry(&cut.from)
-                .and_modify(|value| *value = value.max(cut.duration))
-                .or_insert(cut.duration);
+            let (map, length) = if cut.centered() {
+                (&mut holds, cut.duration / 2.0)
+            } else {
+                (&mut tails, cut.duration)
+            };
+            map.entry(&cut.from)
+                .and_modify(|value| *value = value.max(length))
+                .or_insert(length);
         }
     }
     for track in tracks.iter().rev() {
@@ -184,8 +218,11 @@ fn render_layers<'a>(
         let muted = muted || track.muted;
         for clip in entries {
             let start = clip.start + shift;
-            let from = start.max(window.0);
-            let to = (start + clip.length).min(window.1);
+            let cut = cuts.get(clip.id.as_str()).copied();
+            let head_hold = cut.filter(|cut| cut.centered()).map_or(0.0, |cut| cut.duration / 2.0);
+            let tail_hold = holds.get(clip.id.as_str()).copied().unwrap_or_default();
+            let from = (start - head_hold).max(window.0);
+            let to = (start + clip.length + tail_hold).min(window.1);
             if to <= from {
                 continue;
             }
@@ -217,7 +254,9 @@ fn render_layers<'a>(
                     to,
                     muted,
                     hidden,
-                    transition: cuts.get(clip.id.as_str()).map(|cut| (*cut).clone()),
+                    transition: cut.cloned(),
+                    head_hold,
+                    tail_hold,
                     audio_tail: tails.get(clip.id.as_str()).copied().unwrap_or_default(),
                     groups: groups.clone(),
                 });
@@ -728,6 +767,8 @@ impl Graph {
                 muted,
                 transition,
                 audio_tail,
+                head_hold,
+                tail_hold,
                 groups: target_groups,
             } = layer;
             let prefix = groups
@@ -810,7 +851,10 @@ impl Graph {
                 continue;
             };
             let render_video = track.kind == "video" && asset.kind != "audio" && !hidden;
-            let render_audio = asset.audio && !muted && clip.volume > 0.0;
+            let audio_from = from.max(start);
+            let audio_to = to.min(start + length);
+            let render_audio =
+                asset.audio && !muted && clip.volume > 0.0 && audio_to > audio_from;
             if !render_video && !render_audio {
                 continue;
             }
@@ -842,6 +886,11 @@ impl Graph {
                 let scale = motion(clip, "t", clip.scale.clamp(5.0, 400.0), |k| {
                     k.scale.map(|v| v.clamp(5.0, 400.0))
                 });
+                let zoom_in = clip.zoom_in.filter(|time| *time > 0.0)
+                    .map_or_else(|| "0".into(), |time| format!("clip(1-t/{time:.6},0,1)"));
+                let zoom_out = clip.zoom_out.filter(|time| *time > 0.0)
+                    .map_or_else(|| "0".into(), |time| format!("clip(1-({length:.6}-t)/{time:.6},0,1)"));
+                let scale = format!("({scale})*(1+0.2*max({zoom_in},{zoom_out}))");
                 let matte_graph = masks::graph(&clip.masks, w, h, fps, length);
                 let scaled=format!("scale=w='max(2,trunc(iw*({scale})/200)*2)':h='max(2,trunc(ih*({scale})/200)*2)':eval=frame");
                 if matte_graph.is_none() {
@@ -894,7 +943,8 @@ impl Graph {
                 }
                 let crop = clip.crop.unwrap_or(0.0).clamp(0.0, 45.0) / 100.0;
                 let animated_opacity = clip.keys.iter().any(|key| key.opacity.is_some());
-                let wipe = transition.as_ref().filter(|cut| cut.kind == "wipe");
+                let legacy_cut = transition.as_ref().filter(|cut| !cut.centered());
+                let wipe = legacy_cut.and_then(|cut| wipe_axis(&cut.kind).map(|axis| (cut, axis)));
                 if crop > 0.0 || animated_opacity || wipe.is_some() {
                     let opacity = motion(clip, "T", clip.opacity.clamp(0.0, 100.0), |key| {
                         key.opacity.map(|value| value.clamp(0.0, 100.0))
@@ -906,8 +956,8 @@ impl Graph {
                             "*between(X/W,{crop},{edge})*between(Y/H,{crop},{edge})"
                         ));
                     }
-                    if let Some(cut) = wipe {
-                        mask.push_str(&format!("*lte(X/W,min(1,T/{:.6}))", cut.duration));
+                    if let Some((cut, axis)) = wipe {
+                        mask.push_str(&format!("*lte({axis},min(1,T/{:.6}))", cut.duration));
                     }
                     edits.push(format!("geq=r='r(X,Y)':g='g(X,Y)':b='b(X,Y)':a='{mask}'"));
                 } else if clip.opacity < 100.0 {
@@ -916,25 +966,40 @@ impl Graph {
                         clip.opacity.clamp(0.0, 100.0) / 100.0
                     ));
                 }
-                let fade_in = transition
-                    .as_ref()
+                let fade_in = legacy_cut
                     .filter(|cut| cut.kind == "dissolve")
                     .map(|cut| cut.duration)
-                    .unwrap_or(clip.fade_in);
+                    .unwrap_or(clip.fade_in)
+                    .max(clip.visual_fade_in.unwrap_or(0.0));
                 if fade_in > 0.0 {
                     edits.push(format!(
                         "fade=t=in:st=0:d={:.6}:alpha=1",
                         fade_in.min(length)
                     ));
                 }
-                if clip.fade_out > 0.0 {
-                    let duration = clip.fade_out.min(length);
+                let fade_out = clip.fade_out.max(clip.visual_fade_out.unwrap_or(0.0));
+                if fade_out > 0.0 {
+                    let duration = fade_out.min(length);
                     edits.push(format!(
                         "fade=t=out:st={:.6}:d={duration:.6}:alpha=1",
                         length - duration
                     ));
                 }
-                edits.push(format!("setpts=PTS-STARTPTS+{start:.6}/TB"));
+                if head_hold > 0.0 || tail_hold > 0.0 {
+                    edits.push(format!("tpad=start_mode=clone:start_duration={head_hold:.6}:stop_mode=clone:stop_duration={tail_hold:.6}"));
+                }
+                if let Some(cut) = transition.as_ref().filter(|cut| cut.centered()) {
+                    if cut.kind == "dissolve" {
+                        edits.push(format!("fade=t=in:st=0:d={:.6}:alpha=1", cut.duration));
+                    } else if let Some(axis) = wipe_axis(&cut.kind) {
+                        edits.push(format!(
+                            "geq=r='r(X,Y)':g='g(X,Y)':b='b(X,Y)':a='alpha(X,Y)*lte({axis},min(1,T/{:.6}))'",
+                            cut.duration
+                        ));
+                    }
+                }
+                let visual_start = start - head_hold;
+                edits.push(format!("setpts=PTS-STARTPTS+({visual_start:.6})/TB"));
                 graph.push(format!("[{input_label}]{}[vid{i}]", edits.join(",")));
                 let x = motion(clip, &format!("(t-({start:.6}))"), clip.x, |k| k.x);
                 let y = motion(clip, &format!("(t-({start:.6}))"), clip.y, |k| k.y);
@@ -970,7 +1035,7 @@ impl Graph {
                 }
                 let fade_in = clip
                     .fade_in
-                    .max(transition.as_ref().map_or(0.0, |cut| cut.duration))
+                    .max(transition.as_ref().filter(|cut| !cut.centered()).map_or(0.0, |cut| cut.duration))
                     .min(length);
                 let fade_out = clip.fade_out.max(audio_tail).min(length);
                 if fade_in > 0.0 {
@@ -986,15 +1051,15 @@ impl Graph {
                     "volume={:.5}",
                     clip.volume.clamp(0.0, 200.0) / 100.0
                 ));
-                if from > start || to < start + length {
+                if audio_from > start || audio_to < start + length {
                     edits.push(format!(
                         "atrim=start={:.6}:end={:.6}",
-                        from - start,
-                        to - start
+                        audio_from - start,
+                        audio_to - start
                     ));
                     edits.push("asetpts=PTS-STARTPTS".into());
                 }
-                edits.push(format!("adelay={}:all=1", (from * 1000.0).round() as u64));
+                edits.push(format!("adelay={}:all=1", (audio_from * 1000.0).round() as u64));
                 graph.push(format!("[{input}:a:0]{}[aud{i}]", edits.join(",")));
                 audio.push(format!("[aud{i}]"));
             }

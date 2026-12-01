@@ -12,6 +12,7 @@ import {
   ChevronUp,
   ChevronDown,
   Workflow,
+  Play,
   Layers,
 } from "lucide-react";
 import {
@@ -192,11 +193,6 @@ export function Timeline({
     if (lane) lane.push(clip);
     else clipsByTrack.set(clip.trackId, [clip]);
   }
-  const snapEdges = useMemo(
-    () => project.clips.flatMap((clip) => [clip.start, endOf(clip)]),
-    [project.clips],
-  );
-
   function seekOn(event: ReactPointerEvent<HTMLElement>) {
     const root = scroller.current;
     if (!root) return;
@@ -264,32 +260,45 @@ export function Timeline({
     const before = g.mode === "tail" ? endOf(original) : original.start;
     let nextTime = before + raw;
     let guide: number | null = null;
+    const hit = document.elementFromPoint(event.clientX, event.clientY);
+    const targetId = hit?.closest<HTMLElement>("[data-lane]")?.dataset.lane;
+    const target = targetId ? tracks.get(targetId) : undefined;
+    const currentLane = tracks.get(original.trackId);
+    const proposedTrack =
+      g.mode === "move" && target && !target.locked && target.kind === currentLane?.kind
+        ? target.id
+        : original.trackId;
     if (snap && !event.altKey) {
-      const candidates = snapEdges
-        .concat(
-          current,
-          0,
-          (project.markers ?? []).map((marker) => marker.at),
-        )
-        .filter((x) => Math.abs(x - before) > 0.0001);
-      const edge =
-        g.mode === "move"
-          ? [nextTime, nextTime + original.length]
-          : [nextTime];
-      let closest = 8 / pps;
-      let diff = 0;
-      for (const t of edge)
-        for (const point of candidates) {
-          if (Math.abs(point - t) < closest) {
-            diff = point - t;
-            closest = Math.abs(diff);
-            guide = point;
+      const edges = g.mode === "move"
+        ? [nextTime, nextTime + original.length]
+        : [nextTime];
+      const laneEdges = project.clips
+        .filter((clip) => clip.id !== original.id && clip.trackId === proposedTrack)
+        .flatMap((clip) => [clip.start, endOf(clip)]);
+      const guides = [current, 0, ...(project.markers ?? []).map((marker) => marker.at)];
+      for (const candidates of [laneEdges, guides]) {
+        let closest = 12 / pps;
+        let adjustment = 0;
+        for (const edge of edges) {
+          for (const point of candidates) {
+            const distance = point - edge;
+            if (Math.abs(distance) < closest) {
+              adjustment = distance;
+              closest = Math.abs(distance);
+              guide = point;
+            }
           }
         }
-      nextTime += diff;
+        if (guide !== null) {
+          nextTime += adjustment;
+          break;
+        }
+      }
     }
     setSnapAt(guide);
-    let delta = roundTime(nextTime - before, project.fps);
+    let delta = guide === null
+      ? roundTime(nextTime - before, project.fps)
+      : nextTime - before;
     const minimum = 1 / project.fps;
     const asset = original.assetId ? assets.get(original.assetId) : undefined;
     const sourceDuration =
@@ -297,19 +306,9 @@ export function Timeline({
       (asset?.kind === "image" ? undefined : asset?.duration);
     let preview: Clip;
     if (g.mode === "move") {
-      const hit = document.elementFromPoint(event.clientX, event.clientY);
       g.before = hit?.closest<HTMLElement>(
         "[data-insert-track]",
       )?.dataset.insertTrack;
-      const under = hit?.closest<HTMLElement>("[data-lane]");
-      const target = under?.dataset.lane
-        ? tracks.get(under.dataset.lane)
-        : undefined;
-      const currentLane = tracks.get(original.trackId);
-      const proposedTrack =
-        target && !target.locked && target.kind === currentLane?.kind
-          ? target.id
-          : original.trackId;
       const overlaps = project.clips.some(
         (clip) =>
           clip.id !== original.id &&
@@ -452,6 +451,11 @@ export function Timeline({
             />
           </>
         )}
+        {track.kind === "video" && (clip.zoomIn || clip.visualFadeIn || clip.zoomOut || clip.visualFadeOut) ? (
+          <span className="clip-animation-marker" title="Clip animation" aria-label="Clip animation">
+            <Play size={10} />
+          </span>
+        ) : null}
         {track.kind === "video" && poster && (
           <div
             className="filmstrip"
@@ -652,17 +656,13 @@ export function Timeline({
                       className={`cut-target ${transition ? "has-transition" : ""} ${selectedTransition === clip.id ? "chosen" : ""}`}
                       data-join={clip.id}
                       key={`join-${clip.id}`}
-                      title={
-                        transition
-                          ? "Edit transition"
-                          : "Drop a transition here"
-                      }
+                      title={transition ? "Edit transition" : "Add a transition or drop one here"}
                       aria-label={`Transition into ${clip.label}`}
                       onPointerDown={(event) => event.stopPropagation()}
                       onClick={() => selectTransition(clip.id)}
                       style={{
                         left:
-                          (clip.start + (transition?.duration ?? 0) / 2) *
+                          (clip.start + (transition?.centered ? 0 : (transition?.duration ?? 0) / 2)) *
                           pps,
                       }}
                     >

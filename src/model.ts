@@ -13,6 +13,7 @@ export type Tab =
   | "Text"
   | "Audio"
   | "Transitions"
+  | "Animations"
   | "Effects"
   | "Filters";
 
@@ -49,8 +50,9 @@ export type Key = {
 };
 export type CutTransition = {
   from: string;
-  kind: "dissolve" | "wipe";
+  kind: "dissolve" | "wipe" | "wipe-left" | "wipe-down";
   duration: number;
+  centered?: boolean;
 };
 export const keyChannels: KeyChannel[] = [
   "x",
@@ -82,6 +84,10 @@ export type Clip = {
   effects: string[];
   fadeIn: number;
   fadeOut: number;
+  visualFadeIn?: number;
+  visualFadeOut?: number;
+  zoomIn?: number;
+  zoomOut?: number;
   keys: Key[];
   masks?: Mask[];
   interpolation?: Interpolation;
@@ -149,6 +155,7 @@ export function renderClips(project: Project): RenderClip[] {
     const byTrack = new Map<string, Clip[]>();
     const cuts = new Map<string, CutTransition>();
     const tails = new Map<string, number>();
+    const holds = new Map<string, number>();
     for (const clip of clips) {
       const track = byTrack.get(clip.trackId);
       if (track) track.push(clip);
@@ -156,7 +163,9 @@ export function renderClips(project: Project): RenderClip[] {
       const cut = transitionAt(clip, byId.get(clip.transition?.from ?? ""));
       if (cut) {
         cuts.set(clip.id, cut);
-        tails.set(cut.from, Math.max(tails.get(cut.from) ?? 0, cut.duration));
+        const map = cut.centered ? holds : tails;
+        const length = cut.centered ? cut.duration / 2 : cut.duration;
+        map.set(cut.from, Math.max(map.get(cut.from) ?? 0, length));
       }
     }
     for (const lane of [...tracks].reverse()) {
@@ -169,8 +178,10 @@ export function renderClips(project: Project): RenderClip[] {
         (a, b) => a.start - b.start,
       )) {
         const start = original.start + shift;
-        const from = Math.max(begin, start),
-          to = Math.min(end, start + original.length);
+        const cut = cuts.get(original.id);
+        const head = cut?.centered ? cut.duration / 2 : 0;
+        const from = Math.max(begin, start - head),
+          to = Math.min(end, start + original.length + (holds.get(original.id) ?? 0));
         if (to <= from) continue;
         const compound = original.compound;
         if (compound) {
@@ -193,7 +204,7 @@ export function renderClips(project: Project): RenderClip[] {
             owner: groups[0]?.id ?? original.id,
             key: [...groups.map((item) => item.id), original.id].join("/"),
             groups,
-            cut: cuts.get(original.id),
+            cut,
             audioTail: tails.get(original.id),
           });
         }
@@ -398,7 +409,8 @@ export function transitionAt(
     !source ||
     source.trackId !== clip.trackId ||
     clip.start <= source.start ||
-    Math.abs(endOf(source) - clip.start - transition.duration) > 0.002
+    transition.duration <= 0 ||
+    Math.abs(endOf(source) - clip.start - (transition.centered ? 0 : transition.duration)) > 0.002
   )
     return;
   return transition;
@@ -422,7 +434,7 @@ export function cutPairs(project: Project): Map<string, string> {
         to = clips[index];
       if (to.start <= from.start) continue;
       if (
-        Math.abs(endOf(from) - to.start) <= 1.01 / project.fps ||
+        Math.abs(endOf(from) - to.start) < 0.002 ||
         transitionAt(to, from)
       )
         map.set(to.id, from.id);
@@ -431,13 +443,23 @@ export function cutPairs(project: Project): Map<string, string> {
   return map;
 }
 
+export function animationScale(clip: Clip, offset: number) {
+  const inProgress = clip.zoomIn ? clamp(offset / clip.zoomIn, 0, 1) : 1;
+  const outProgress = clip.zoomOut
+    ? clamp((clip.length - offset) / clip.zoomOut, 0, 1)
+    : 1;
+  return 1 + 0.2 * Math.max(1 - inProgress, 1 - outProgress);
+}
+
 export function opacityAt(clip: Clip, offset: number, skipFadeIn = false) {
+  const fadeIn = Math.max(skipFadeIn ? 0 : clip.fadeIn, clip.visualFadeIn ?? 0);
+  const fadeOut = Math.max(clip.fadeOut, clip.visualFadeOut ?? 0);
   return (
     (poseAt(clip, offset).opacity / 100) *
     Math.min(
       1,
-      !skipFadeIn && clip.fadeIn > 0 ? offset / clip.fadeIn : 1,
-      clip.fadeOut > 0 ? (clip.length - offset) / clip.fadeOut : 1,
+      fadeIn > 0 ? offset / fadeIn : 1,
+      fadeOut > 0 ? (clip.length - offset) / fadeOut : 1,
     )
   );
 }

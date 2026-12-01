@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState, type PointerEvent } from "react";
 
-import type { TextPreset, TransitionPreset } from "./presets";
+import { isCutPreset, type TextPreset, type TransitionPreset } from "./presets";
 
 export type Payload =
   | { kind: "media"; id: string; label: string }
@@ -11,6 +11,7 @@ export type Payload =
 export type DropTarget = {
   x: number;
   y: number;
+  alt?: boolean;
   track?: string;
   before?: string;
   clip?: string;
@@ -48,7 +49,7 @@ export function useLibraryDrag(
       if (item.kind === "effect" && item.look)
         return under.closest<HTMLElement>("[data-visual-clip]");
       if (item.kind === "transition") {
-        if (item.id !== "dissolve" && item.id !== "wipe")
+        if (!isCutPreset(item.id))
           return under.closest<HTMLElement>("[data-visual-clip]");
         const direct = under.closest<HTMLElement>("[data-join]");
         if (direct) return direct;
@@ -94,6 +95,7 @@ export function useLibraryDrag(
         callback.current(start.item, {
           x: event.clientX,
           y: event.clientY,
+          alt: event.altKey,
           track: target.dataset.lane,
           before: target.dataset.insertTrack,
           clip: target.dataset.visualClip ?? target.dataset.join,
