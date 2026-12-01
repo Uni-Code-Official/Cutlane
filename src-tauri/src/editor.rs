@@ -1,5 +1,5 @@
 use crate::media::{
-    error_tail, export_project, quiet_cmd, str_error, Asset, ExportRange, Ffmpeg, Project,
+    export_project, str_error, Asset, ExportRange, Ffmpeg, Project,
 };
 use rfd::FileDialog;
 use serde::Serialize;
@@ -122,6 +122,7 @@ pub async fn relink_asset(app: AppHandle, asset: Asset, minimum: f64) -> Result<
 #[tauri::command]
 pub async fn create_proxy(app: AppHandle, mut asset: Asset) -> Result<Asset> {
     worker(move || {
+        if asset.alpha_video { return Err("Transparent cutouts use their original preview.".into()); }
         if asset.proxy.as_ref().is_some_and(|p| p.is_file()) {
             return Ok(asset);
         }
@@ -273,7 +274,7 @@ pub async fn start_export(
         let jobs = app.state::<EditorJobs>();
         let mut active = jobs.0.lock().map_err(str_error)?;
         if !active.is_empty() {
-            return Err("An export is already running.".into());
+            return Err("Wait for the current background job or cancel it in Jobs.".into());
         }
         active.insert(id.clone(), stop.clone());
     }
@@ -318,83 +319,77 @@ pub async fn start_export(
 }
 
 #[tauri::command]
+pub fn start_cutout(app: AppHandle, id: String, asset: Asset) -> Result<()> {
+    uuid::Uuid::parse_str(&id).map_err(str_error)?;
+    if !matches!(asset.kind.as_str(), "image" | "video") || !asset.path.is_file() {
+        return Err("Select an online video or image.".into());
+    }
+    let stop = Arc::new(AtomicBool::new(false));
+    {
+        let jobs = app.state::<EditorJobs>();
+        let mut active = jobs.0.lock().map_err(str_error)?;
+        if !active.is_empty() {
+            return Err("Wait for the current background job or cancel it in Jobs.".into());
+        }
+        active.insert(id.clone(), stop.clone());
+    }
+    tauri::async_runtime::spawn_blocking(move || {
+        let publish = |state, progress, detail| {
+            let _ = app.emit("cutlane-job", JobEvent {
+                id: id.clone(),
+                name: format!("Remove background · {}", asset.name),
+                state, progress, detail,
+            });
+        };
+        publish("running", 0.0, Some("Preparing cutout".into()));
+        let result = (|| {
+            let home = app.path().app_data_dir().map_err(str_error)?;
+            let (runtime, model) = crate::cutout::ensure_engine(&home.join("cutout-engine-v1"), &stop,
+                |value, stage| publish("running", value, Some(stage.into())))?;
+            let output_dir = home.join("cutouts");
+            fs::create_dir_all(&output_dir).map_err(str_error)?;
+            let extension = if asset.kind == "image" { ".png" } else { ".webm" };
+            let temporary = tempfile::Builder::new().suffix(extension)
+                .tempfile_in(&output_dir).map_err(str_error)?.into_temp_path();
+            let executable = std::env::current_exe().map_err(str_error)?;
+            let tools = ffmpeg(&app);
+            publish("running", 0.08, Some("Removing background".into()));
+            crate::cutout::process(&tools, &asset, &temporary, &executable, &runtime, &model, &stop,
+                |value, stage| publish("running", value, Some(stage.into())))?;
+            if stop.load(Ordering::Relaxed) {
+                return Err("Canceled".into());
+            }
+            let mut replacement = tools.probe(&temporary, id.clone(), &cache(&app)?)?;
+            let output = output_dir.join(format!("{id}{extension}"));
+            temporary.persist(&output).map_err(str_error)?;
+            replacement.path = output;
+            replacement.name = format!("{} · Cutout", asset.name);
+            replacement.alpha_video = asset.kind == "video";
+            replacement.original_asset_id = Some(asset.id.clone());
+            allow_asset(&app, &replacement);
+            Ok::<Asset, String>(replacement)
+        })();
+        match result {
+            Ok(replacement) => {
+                let _ = app.emit("cutlane-cutout-ready", replacement);
+                publish("done", 1.0, Some("Transparent media is ready".into()));
+            }
+            Err(error) if error == "Canceled" => publish("canceled", 0.0, None),
+            Err(error) => publish("failed", 0.0, Some(error)),
+        }
+        if let Ok(mut active) = app.state::<EditorJobs>().0.lock() {
+            active.remove(&id);
+        }
+    });
+    Ok(())
+}
+
+#[tauri::command]
 pub fn cancel_job(jobs: State<'_, EditorJobs>, id: String) -> Result<()> {
     if let Some(flag) = jobs.0.lock().map_err(str_error)?.get(&id) {
         flag.store(true, Ordering::Relaxed);
     }
     Ok(())
-}
-
-#[derive(Serialize, serde::Deserialize)]
-pub struct Point {
-    at: f64,
-    x: f64,
-    y: f64,
-    confidence: f64,
-}
-
-#[tauri::command]
-pub async fn track_person(
-    app: AppHandle,
-    asset: Asset,
-    start: f64,
-    length: f64,
-    seed: Option<[f64; 2]>,
-    object: Option<bool>,
-) -> Result<Vec<Point>> {
-    worker(move || {
-        if asset.kind != "video" || !(0.1..=120.0).contains(&length) || start < 0.0 {
-            return Err("Choose a video clip between 0.1 and 120 seconds for tracking.".into());
-        }
-        let resource = app.path().resource_dir().map_err(str_error)?;
-        let script = resource.join("tracking/track_person.py");
-        let bundled = resource.join("tracking/runtime/python.exe");
-        let script = if script.is_file() {
-            script
-        } else {
-            PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../tracking/track_person.py")
-        };
-        let python = std::env::var_os("CUTLANE_PYTHON")
-            .map(PathBuf::from)
-            .or_else(|| bundled.is_file().then_some(bundled))
-            .unwrap_or_else(|| {
-                PathBuf::from(if cfg!(windows) {
-                    "python.exe"
-                } else {
-                    "python3"
-                })
-            });
-        let mut command = quiet_cmd(&python);
-        command
-            .arg("-B")
-            .arg(script)
-            .arg(&asset.path)
-            .arg(format!("{start:.6}"))
-            .arg(format!("{length:.6}"));
-        if let Some([x, y]) = seed {
-            command.arg(x.to_string()).arg(y.to_string());
-        }
-        if object == Some(true) {
-            if seed.is_none() { return Err("Choose an object in the preview.".into()); }
-            command.arg("--object");
-        }
-        let output = command.output().map_err(|_| {
-            "Could not launch tracking Python. Reinstall Cutlane or check CUTLANE_PYTHON.".to_string()
-        })?;
-        if !output.status.success() {
-            let message = error_tail(&output.stderr);
-            if message.contains("Traceback (most recent call last)") || message.is_empty() {
-                return Err("Person tracking failed to start or decode this video. Check the tracking Python requirements and try another video.".into());
-            }
-            return Err(message);
-        }
-        let points = serde_json::from_slice::<Vec<Point>>(&output.stdout).map_err(str_error)?;
-        if points.is_empty() {
-            return Err("No reliable track was found in this range. Choose a well-lit, textured target.".into());
-        }
-        Ok(points)
-    })
-    .await
 }
 
 #[tauri::command]

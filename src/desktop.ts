@@ -29,17 +29,6 @@ export const startExport = (
 export const cancelJob = (id: string) => invoke<void>("cancel_job", { id });
 export const createProxy = (asset: Asset) =>
   invoke<Asset>("create_proxy", { asset });
-export const trackPerson = (
-  asset: Asset,
-  start: number,
-  length: number,
-  seed?: [number, number],
-  object = false,
-) =>
-  invoke<{ at: number; x: number; y: number; confidence: number }[]>(
-    "track_person",
-    { asset, start, length, seed },
-  );
 export const watchJobs = (fn: (job: Job) => void) =>
   listen<Job>("cutlane-job", ({ payload }) => fn(payload));
 
@@ -61,3 +50,8 @@ export const savePhoto = (png: ArrayBuffer, name: string) =>
   invoke<string | null>("save_photo", png, {
     headers: { "x-cutlane-photo": name.replace(/[^a-z0-9 -]/gi, "-").slice(0, 70) },
   });
+
+export const startCutout = (id: string, asset: Asset) =>
+  invoke<void>("start_cutout", { id, asset });
+export const watchCutouts = (fn: (asset: Asset) => void) =>
+  listen<Asset>("cutlane-cutout-ready", ({ payload }) => fn(payload));

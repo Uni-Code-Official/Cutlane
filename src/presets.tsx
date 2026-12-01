@@ -1,4 +1,4 @@
-import { Play, Plus, Workflow } from "lucide-react";
+import { Download, LoaderCircle, Play, Plus, Workflow } from "lucide-react";
 import { useState } from "react";
 
 export const textPresets = [
@@ -7,41 +7,33 @@ export const textPresets = [
     label: "Basic title",
     sample: "Title",
     color: "#ffffff",
-    size: 7,
-    y: 28,
   },
   {
     id: "caption",
     label: "Caption",
     sample: "Caption",
     color: "#ffffff",
-    size: 4.5,
-    y: 37,
   },
   {
     id: "pop",
     label: "Scale reveal",
     sample: "Title reveal",
     color: "#f3d7a6",
-    size: 9,
-    y: 0,
   },
   {
     id: "slide",
     label: "Lower third",
     sample: "Lower third",
     color: "#dbf3ed",
-    size: 6,
-    y: 34,
   },
   {
     id: "card",
     label: "Title card",
     sample: "Chapter 01",
     color: "#efd19b",
-    size: 11,
-    y: 0,
   },
+  { id: "credit", label: "Credit", sample: "Directed by", color: "#ffd9a0" },
+  { id: "quote", label: "Quote", sample: "“A quote”", color: "#defff2" },
 ] as const;
 export type TextPreset = (typeof textPresets)[number]["id"];
 
@@ -50,6 +42,7 @@ export const transitionPresets = [
   { id: "wipe", label: "Wipe Right", category: "Wipes" },
   { id: "wipe-left", label: "Wipe Left", category: "Wipes" },
   { id: "wipe-down", label: "Wipe Down", category: "Wipes" },
+  { id: "wipe-up", label: "Wipe Up", category: "Wipes" },
 ] as const;
 
 export const animationPresets = [
@@ -72,6 +65,8 @@ export function Presets({
   query,
   pointer,
   choose,
+  state,
+  targeted,
 }: {
   kind: "text" | "transition" | "animation";
   query: string;
@@ -81,6 +76,8 @@ export function Presets({
     label: string,
   ) => void;
   choose: (id: string) => void;
+  state: (id: string) => "ready" | "loading" | "download";
+  targeted: boolean;
 }) {
   const [category, setCategory] = useState("All");
   const categories =
@@ -108,7 +105,9 @@ export function Presets({
       </nav>
       {kind !== "text" && (
         <p className="preset-hint">
-          {kind === "transition" ? "Drag a transition onto the + between two clips." : "Click a preset or drag it onto a clip."}
+          {kind === "transition"
+            ? targeted ? "Choose a preset for the selected cut." : "Drag a downloaded transition onto the + between two clips."
+            : "Download a preset, then click or drag it onto a clip."}
         </p>
       )}
       <div className="preset-grid">
@@ -122,44 +121,51 @@ export function Presets({
               if (category === "Motion")
                 return card.id === "pop" || card.id === "slide";
               if (category === "Captions")
-                return card.id === "caption" || card.id === "slide";
+                return card.id === "caption" || card.id === "slide" || card.id === "credit";
               return (
-                card.id === "title" || card.id === "card" || card.id === "pop"
+                card.id === "title" || card.id === "card" || card.id === "pop" || card.id === "quote"
               );
             }
             return "category" in card && card.category === category;
           })
-          .map((card) => (
-            <button
-              className="preset-tile"
-              key={card.id}
-              title={card.label}
-              aria-label={card.label}
-              onPointerDown={(event) => pointer(event, card.id, card.label)}
-              onClick={() => choose(card.id)}
-            >
-              {"sample" in card ? (
-                <span
-                  className={`preset-preview text-preview ${card.id}`}
-                  style={{ color: card.color }}
-                >
-                  {card.sample}
+          .map((card) => {
+            const status = state(card.id);
+            return (
+              <button
+                className="preset-tile"
+                key={card.id}
+                title={status === "ready" ? card.label : `Download ${card.label}`}
+                aria-label={status === "ready" ? card.label : `Download ${card.label}`}
+                disabled={status === "loading"}
+                onPointerDown={(event) => {
+                  if (status === "ready") pointer(event, card.id, card.label);
+                }}
+                onClick={() => choose(card.id)}
+              >
+                {"sample" in card ? (
+                  <span
+                    className={`preset-preview text-preview ${card.id}`}
+                    style={{ color: card.color }}
+                  >
+                    {card.sample}
+                  </span>
+                ) : (
+                  <span
+                    className={`preset-preview transition-preview ${card.id}`}
+                  >
+                    <i />
+                    <i />
+                    {kind === "animation" ? <Play size={13} /> : <Workflow size={14} />}
+                  </span>
+                )}
+                <span className="preset-name">
+                  {card.label}
+                  {status === "loading" ? <LoaderCircle className="spin preset-download" size={12} /> :
+                    status === "ready" ? <Plus size={12} /> : <Download className="preset-download" size={12} />}
                 </span>
-              ) : (
-                <span
-                  className={`preset-preview transition-preview ${card.id}`}
-                >
-                  <i />
-                  <i />
-                  {kind === "animation" ? <Play size={13} /> : <Workflow size={14} />}
-                </span>
-              )}
-              <span className="preset-name">
-                {card.label}
-                <Plus size={12} />
-              </span>
-            </button>
-          ))}
+              </button>
+            );
+          })}
       </div>
     </div>
   );

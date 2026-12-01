@@ -3,6 +3,8 @@
 #[cfg(target_os = "windows")]
 mod editor;
 #[cfg(target_os = "windows")]
+mod cutout;
+#[cfg(target_os = "windows")]
 mod media;
 
 #[cfg(target_os = "windows")]
@@ -150,10 +152,10 @@ mod windows {
                 crate::editor::backup_project,
                 crate::editor::recover_project,
                 crate::editor::start_export,
+                crate::editor::start_cutout,
                 crate::editor::save_photo,
                 crate::editor::cancel_job,
-                crate::editor::create_proxy,
-                crate::editor::track_person
+                crate::editor::create_proxy
             ])
             .run(tauri::generate_context!())
             .expect("Tauri could not start Cutlane");
@@ -162,6 +164,9 @@ mod windows {
 
 #[cfg(target_os = "windows")]
 fn main() {
+    if let Some(status) = cutout::worker_mode() {
+        std::process::exit(status);
+    }
     windows::run();
 }
 

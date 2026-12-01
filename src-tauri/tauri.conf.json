@@ -1,7 +1,7 @@
 {
   "$schema": "../node_modules/@tauri-apps/cli/config.schema.json",
   "productName": "Cutlane",
-  "version": "0.7.0",
+  "version": "0.8.0",
   "identifier": "app.cutlane.editor",
   "build": {
     "beforeDevCommand": "npm run dev",
@@ -22,8 +22,8 @@
       }
     ],
     "security": {
-      "csp": "default-src 'self'; connect-src ipc: http://ipc.localhost; style-src 'self' 'unsafe-inline'; img-src 'self' asset: http://asset.localhost https://asset.localhost blob: data:; media-src 'self' asset: http://asset.localhost https://asset.localhost blob:",
-      "devCsp": "default-src 'self'; connect-src ipc: http://ipc.localhost ws://127.0.0.1:1420; style-src 'self' 'unsafe-inline'; img-src 'self' asset: http://asset.localhost https://asset.localhost blob: data:; media-src 'self' asset: http://asset.localhost https://asset.localhost blob:",
+      "csp": "default-src 'self'; connect-src ipc: http://ipc.localhost https://raw.githubusercontent.com; style-src 'self' 'unsafe-inline'; img-src 'self' asset: http://asset.localhost https://asset.localhost blob: data:; media-src 'self' asset: http://asset.localhost https://asset.localhost blob:",
+      "devCsp": "default-src 'self'; connect-src ipc: http://ipc.localhost https://raw.githubusercontent.com ws://127.0.0.1:1420; style-src 'self' 'unsafe-inline'; img-src 'self' asset: http://asset.localhost https://asset.localhost blob: data:; media-src 'self' asset: http://asset.localhost https://asset.localhost blob:",
       "assetProtocol": {
         "enable": true,
         "scope": []
@@ -38,9 +38,15 @@
     "icon": [
       "icons/icon.ico"
     ],
-    "resources": {
-      "../tracking/track_person.py": "tracking/track_person.py",
-      "../tracking/requirements.txt": "tracking/requirements.txt"
+    "windows": {
+      "webviewInstallMode": {
+        "type": "downloadBootstrapper"
+      },
+      "nsis": {
+        "installMode": "currentUser",
+        "template": "installer/setup.nsi",
+        "compression": "lzma"
+      }
     }
   }
 }

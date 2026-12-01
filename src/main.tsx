@@ -38,7 +38,6 @@ import {
   Trash2,
   Clapperboard,
   Copy,
-  Crosshair,
   Diamond,
   Download,
   RotateCcw,
@@ -134,6 +133,8 @@ import {
 } from "./mask";
 import { Viewer } from "./viewer";
 import { PhotoEditor } from "./photo-editor";
+import { CutoutPanel } from "./cutout-panel";
+import { usePresetDownloads, type PresetKind } from "./preset-downloads";
 import "./styles.css";
 
 const tabs = [
@@ -160,13 +161,12 @@ const errorMessage = (error: unknown) =>
       : String(error);
 
 type HistoryState = { past: Project[]; current: Project; future: Project[] };
-type Panel = "Video" | "Color" | "Motion" | "Audio" | "Speed" | "Mask";
+type Panel = "Video" | "Color" | "Motion" | "Audio" | "Speed" | "Mask" | "Cutout";
 type Dialog =
   | "settings"
   | "compound"
   | "new-project"
   | "delete-track"
-  | "add-transition"
   | "preferences"
   | "export"
   | "jobs"
@@ -188,7 +188,6 @@ const dialogNames: Record<Exclude<Dialog, null>, string> = {
   compound: "Compound clips",
   "new-project": "Start a new project",
   "delete-track": "Delete track",
-  "add-transition": "Add transition",
 };
 
 function dragPreview(item: Payload, project: Project) {
@@ -277,14 +276,13 @@ function Inspector({
   patch,
   time,
   toggleKey,
-  kickTracking,
   maskTools,
+  cutoutTools,
+  filterReady,
   textValue,
   onTextDraft,
   onTextCommit,
   autofocusText,
-  tracking,
-  trackError,
   openSettings,
   seek,
 }: {
@@ -295,14 +293,13 @@ function Inspector({
   patch: (delta: Partial<Clip>) => void;
   time: number;
   toggleKey: (channel?: KeyChannel) => void;
-  kickTracking: (object?: boolean) => void;
   maskTools?: ReactNode;
+  cutoutTools?: ReactNode;
+  filterReady: (id: string) => boolean;
   textValue?: string;
   onTextDraft: (value: string) => void;
   onTextCommit: (value: string) => void;
   autofocusText: boolean;
-  tracking: boolean;
-  trackError: string;
   openSettings: () => void;
   seek: (time: number) => void;
 }) {
@@ -431,21 +428,21 @@ function Inspector({
   const isText = track?.kind === "text";
   const sections: Panel[] =
     asset?.kind === "image"
-      ? ["Video", "Mask", "Color", "Motion"]
+      ? ["Video", "Mask", "Cutout", "Color", "Motion"]
       : track?.kind === "audio"
         ? ["Audio"]
         : isText
           ? ["Video", "Motion"]
           : track?.kind === "effect"
             ? ["Color"]
-            : ["Video", "Mask", "Audio", "Speed", "Motion", "Color"];
+            : ["Video", "Mask", "Cutout", "Audio", "Speed", "Motion", "Color"];
   if (!sections.includes(tab)) tab = sections[0];
   return (
     <>
       <header className="panel-header">
         {asset?.kind === "image" ? "Image adjustments" : "Clip properties"}
       </header>
-      <nav className="inspector-tabs">
+      <nav className="inspector-tabs" style={{ gridTemplateColumns: `repeat(${sections.length}, minmax(0, 1fr))` }}>
         {sections.map((item) => (
           <button
             key={item}
@@ -466,6 +463,7 @@ function Inspector({
       </div>
       <fieldset disabled={locked} className="inspector-fields" key={clip.id}>
         {tab === "Mask" && maskTools}
+        {tab === "Cutout" && cutoutTools}
         {tab === "Video" && (
           <>
             <div className="section-label property-heading">
@@ -570,7 +568,7 @@ function Inspector({
                 value={clip.look}
                 onChange={(value) => patch({ look: value })}
               >
-                {looks.map((look) => (
+                {looks.filter((look) => look.id === "none" || look.id === clip.look || filterReady(look.id)).map((look) => (
                   <option value={look.id} key={look.id}>
                     {look.name}
                   </option>
@@ -696,27 +694,6 @@ function Inspector({
                 ))}
               </div>
             )}
-            <div className="section-label">Subject tracking</div>
-            <button
-              className="wide"
-              disabled={tracking || track?.kind !== "video" || !clip.assetId}
-              onClick={() => kickTracking()}
-            >
-              {tracking ? (
-                <LoaderCircle className="spin" size={15} />
-              ) : (
-                <Crosshair size={15} />
-              )}{" "}
-              {tracking ? "Analyzing" : "Track person"}
-            </button>
-            <button
-              className="wide"
-              onClick={() => kickTracking(true)}
-              disabled={tracking || asset?.kind !== "video"}
-            >
-              <Crosshair size={15} /> Track object
-            </button>
-            {!!trackError && <p className="error">{trackError}</p>}
           </>
         )}
         {tab === "Speed" && (
@@ -793,8 +770,6 @@ function App() {
   const [home, setHome] = useState(true);
   const [recent, setRecent] = useState<Recent[]>(recentProjects);
   const [bypassGrade, setBypassGrade] = useState(false);
-  const [objectTracking, setObjectTracking] = useState(false);
-  const [trackingEntry, setTrackingEntry] = useState(false);
   const backupQueue = useRef(Promise.resolve());
   const [mode, setMode] = useState<"Edit" | "Color" | "Audio" | "Photo">(
     "Edit",
@@ -872,12 +847,13 @@ function App() {
   const [fit, setFit] = useState(true);
   const [dialog, setDialog] = useState<Dialog>(null);
   const [jobs, setJobs] = useState<Job[]>([]);
+  const [cutoutForClip, setCutoutForClip] = useState<Record<string, string>>({});
+  const cutoutRequests = useRef(new Map<string, { clip: string; asset: string; address: TimelineAddress; epoch: number }>());
+  const projectEpoch = useRef(0);
+  const presets = usePresetDownloads();
   const [busy, setBusy] = useState("");
   const [notice, setNotice] = useState("");
   const [recover, setRecover] = useState<Project | null>(null);
-  const [seeding, setSeeding] = useState(false);
-  const [tracking, setTracking] = useState(false);
-  const [trackError, setTrackError] = useState("");
   const [exportQuality, setExportQuality] = useState("balanced");
   const [exportScale, setExportScale] = useState(1);
   const [timelineHeight, setTimelineHeight] = useState(41);
@@ -1028,7 +1004,7 @@ function App() {
   }
   const setPosition = useCallback(
     (next: number) => {
-      position.current = Math.max(0, Math.min(next, duration));
+      position.current = clamp(Number.isFinite(next) ? next : 0, 0, duration);
       setTime(position.current);
     },
     [duration],
@@ -1037,9 +1013,9 @@ function App() {
     setPanel(next);
     setMaskDraft(null);
     setMaskPath(undefined);
-    if (next === "Mask") {
+    if (next === "Mask" || next === "Cutout") {
       setPlaying(false);
-      setSeeding(false);
+
       if (clip && (time < clip.start || time >= endOf(clip)))
         seek(clip.start);
     }
@@ -1246,8 +1222,7 @@ function App() {
             ? old.filter((item) => item !== id)
             : [...old, id],
     );
-    setSeeding(false);
-    setTrackError("");
+
     if (id) {
       setMediaSelected(null);
       if (id !== selected) {
@@ -1357,18 +1332,36 @@ function App() {
   }, [playing, duration, setPosition, loopStart, loopEnd]);
 
   useEffect(() => {
-    if (time > duration) setPosition(duration);
+    if (!Number.isFinite(time) || time < 0 || time > duration) setPosition(Number.isFinite(time) ? time : 0);
   }, [duration, setPosition, time]);
 
   useEffect(() => {
     if (!io.desktop) return;
     let stopped = false;
-    const cleanup = io.watchJobs((job) =>
+    const cleanup = io.watchJobs((job) => {
+      if (job.state === "canceled" || job.state === "failed") cutoutRequests.current.delete(job.id);
       setJobs((items) => {
         const next = items.filter((item) => item.id !== job.id);
         return [job, ...next].slice(0, 15);
-      }),
-    );
+      });
+    });
+    const cutouts = io.watchCutouts((asset) => {
+      const request = cutoutRequests.current.get(asset.id);
+      cutoutRequests.current.delete(asset.id);
+      if (!request || request.epoch !== projectEpoch.current) return;
+      commitRoot((root) => changeTimeline(root, request.address, (p) => {
+        const requested = p.clips.find((item) => item.id === request.clip && item.assetId === request.asset);
+        const locked = p.tracks.find((item) => item.id === requested?.trackId)?.locked;
+        return {
+          ...p,
+          assets: [...p.assets, asset],
+          clips: requested && !locked
+            ? p.clips.map((item) => item === requested ? { ...item, assetId: asset.id } : item)
+            : p.clips,
+        };
+      }));
+      setNotice(`Background removed from ${asset.name.replace(/ · Cutout$/, "")}.`);
+    });
     const drops = io.watchFileDrops((paths) => {
       if (!paths.length) return;
       latestDrop.current(paths);
@@ -1381,7 +1374,7 @@ function App() {
       event.preventDefault();
       activeWorkspace.current.returnHome();
     });
-    for (const task of [cleanup, drops, importErrors, close])
+    for (const task of [cleanup, cutouts, drops, importErrors, close])
       void task.catch((error) => setNotice(errorMessage(error)));
     io.recoverProject()
       .then((draft) => {
@@ -1402,7 +1395,7 @@ function App() {
       });
     return () => {
       stopped = true;
-      for (const task of [cleanup, drops, importErrors, close])
+      for (const task of [cleanup, cutouts, drops, importErrors, close])
         void task.then((unlisten) => unlisten()).catch(() => {});
     };
   }, []);
@@ -1508,11 +1501,9 @@ function App() {
   function launchTool(tool: HomeTool) {
     setHome(false);
     setMode(tool === "Photo" || tool === "Color" ? tool : "Edit");
-    setTrackingEntry(tool === "Tracking");
-    setPanel(
-      tool === "Tracking" ? "Motion" : tool === "Color" ? "Color" : "Video",
-    );
-    setTab(tool === "Motion" ? "Text" : "Media");
+
+    setPanel(tool === "Color" ? "Color" : tool === "Cutout" ? "Cutout" : "Video");
+    setTab(tool === "Motion" ? "Animations" : "Media");
     setQuery("");
   }
   function returnHome() {
@@ -1530,13 +1521,6 @@ function App() {
         void queueBackup(rootProject).catch((error) => setNotice(errorMessage(error)));
     }
   }
-  function beginTracking(object: boolean) {
-    setPlaying(false);
-    if (!clip?.assetId) return;
-    if (time < clip.start || time >= endOf(clip)) seek(clip.start);
-    setObjectTracking(object);
-    setSeeding(true);
-  }
   async function withBusy(name: string, action: () => Promise<void>) {
     setNotice("");
     setBusy(name);
@@ -1550,10 +1534,12 @@ function App() {
   }
 
   function load(p: Project, path: string | null, didSave: boolean) {
+    projectEpoch.current++;
+    setCutoutForClip({});
     setHistory({ past: [], current: p, future: [] });
     setHome(false);
     setMode("Edit");
-    setTrackingEntry(false);
+
     setDialog(null);
     if (path && didSave) remember(path, p);
     setAddress(mainTimeline);
@@ -1611,8 +1597,6 @@ function App() {
     commit((p) => ({ ...p, assets: [...p.assets, ...assets] }));
     setMediaSelected(assets[0].id);
     setTab("Media");
-    if (trackingEntry && assets.some((item) => item.kind === "video"))
-      setPanel("Motion");
   }
   function importMedia() {
     if (!io.desktop) {
@@ -1724,6 +1708,10 @@ function App() {
     let at = start == null ? tail : roundTime(Math.max(0, start), project.fps);
     if (start != null && magnet && before === undefined && lane?.kind === kind) {
       let closest = 12 / pps;
+      if (start < closest) {
+        at = 0;
+        closest = start;
+      }
       const length = asset.duration || 4;
       for (const clip of project.clips) {
         if (clip.trackId !== lane.id) continue;
@@ -1758,7 +1746,7 @@ function App() {
     setPlaying(false);
     position.current = at;
     setTime(at);
-    setPanel(kind === "audio" ? "Audio" : trackingEntry ? "Motion" : "Video");
+    setPanel(kind === "audio" ? "Audio" : panel === "Cutout" ? "Cutout" : "Video");
   }
 
   function updateCanvas(width: number, height: number) {
@@ -1784,7 +1772,7 @@ function App() {
     if (item.kind === "transition") {
       if (!target.clip) return;
       if (isCutPreset(item.id))
-        applyTransition(target.clip, item.id);
+        applyTransition(target.clip, item.id, presets.recipe("transition", item.id)?.duration);
       else transition(item.id, target.clip);
       return;
     }
@@ -1802,11 +1790,13 @@ function App() {
     const lane = project.tracks.find((track) => track.id === target.track);
     if (item.kind === "text") addText(item.id, at, lane, target.before);
     else if (item.kind === "effect") {
+      const recipe = presets.recipe("effect", item.id);
+      if (!recipe) return;
       setChosenEffect(item.id);
       placeOverlay(
         "effect",
         at,
-        { label: item.label, effects: [item.id] },
+        { label: item.label, effects: [item.id], length: recipe.duration },
         lane,
         target.before,
       );
@@ -1834,7 +1824,7 @@ function App() {
       target ??
       project.tracks.find((track) => track.kind === kind && !track.locked);
     let tracks = project.tracks;
-    const length = 4;
+    const length = properties.length ?? 4;
     if (
       before !== undefined ||
       lane?.kind !== kind ||
@@ -1874,16 +1864,18 @@ function App() {
     before?: string,
   ) {
     const preset = textPresets.find((item) => item.id === style);
-    if (!preset) return;
+    const recipe = presets.recipe("text", style);
+    if (!preset || !recipe) return;
     const item = placeOverlay(
       "text",
       at,
       {
         label: preset.label,
-        color: preset.color,
-        fontSize: preset.size,
-        y: preset.y,
-        ...(style === "pop"
+        color: recipe.color,
+        fontSize: recipe.size,
+        y: recipe.y,
+        length: recipe.duration,
+        ...(recipe.motion === "scale"
           ? {
               scale: 55,
               opacity: 0,
@@ -1891,7 +1883,7 @@ function App() {
               interpolation: "smooth" as const,
             }
           : {}),
-        ...(style === "slide"
+        ...(recipe.motion === "slide"
           ? {
               x: -60,
               opacity: 0,
@@ -1904,7 +1896,7 @@ function App() {
       before,
     );
     setFocusTitle(item.id);
-    if (style === "pop" || style === "slide") {
+    if (recipe.motion) {
       position.current = at + 0.4;
       setTime(at + 0.4);
     }
@@ -2118,6 +2110,8 @@ function App() {
   }
   function addEffect(id: string, look = false, target?: string) {
     setSampleLook(undefined);
+    const recipe = presets.recipe(look ? "filter" : "effect", id);
+    if (id !== "none" && !recipe) return;
     if (!look) setChosenEffect(id);
     const ids = target ? new Set([target]) : selectedIds;
     const items = project.clips.filter((item) => {
@@ -2134,7 +2128,7 @@ function App() {
       if (!look) {
         const effect = effects.find((item) => item.id === id);
         if (effect)
-          placeOverlay("effect", time, { label: effect.name, effects: [id] });
+          placeOverlay("effect", time, { label: effect.name, effects: [id], length: recipe?.duration });
       } else
         setNotice(
           "Select a video or image clip, or drop the filter onto it.",
@@ -2346,7 +2340,7 @@ function App() {
     setTransitionSelected(kind === "remove" ? null : id);
     setPlaying(false);
     transitionPreviewEnd.current = null;
-    const nextTime = endOf(outgoing) - (legacy ? length / 2 : 0);
+    const nextTime = Math.max(0, endOf(outgoing) - (legacy ? length / 2 : 0));
     position.current = nextTime;
     setTime(nextTime);
   }
@@ -2363,13 +2357,18 @@ function App() {
     if (isCutPreset(preset)) {
       const pairs = cutPairs(project);
       const next = [...pairs].find(([, from]) => from === item.id)?.[0];
-      applyTransition(pairs.has(item.id) ? item.id : next ?? item.id, preset);
+      applyTransition(
+        transitionSelected ?? (pairs.has(item.id) ? item.id : next ?? item.id), preset,
+        transitionClip?.transition?.duration ?? presets.recipe("transition", preset)?.duration,
+      );
       return;
     }
-    const length = Math.min(0.65, item.length / 2);
-    const zoom = preset.startsWith("zoom-");
-    const hasIn = preset.endsWith("in") || preset.endsWith("both");
-    const hasOut = preset.endsWith("out") || preset.endsWith("both");
+    const recipe = presets.recipe("animation", preset);
+    if (!recipe) return;
+    const length = Math.min(recipe.duration, item.length / 2);
+    const zoom = recipe.style === "zoom";
+    const hasIn = recipe.enter;
+    const hasOut = recipe.exit;
     patchClip(item.id, {
       ...(hasIn && { visualFadeIn: zoom ? undefined : length, zoomIn: zoom ? length : undefined }),
       ...(hasOut && { visualFadeOut: zoom ? undefined : length, zoomOut: zoom ? length : undefined }),
@@ -2487,93 +2486,34 @@ function App() {
     }
     setPlaying(!playing);
   }
-  async function trackAt(x: number, y: number) {
-    const a = clip?.assetId
-      ? project.assets.find((asset) => asset.id === clip.assetId)
-      : undefined;
-    if (!clip || !a) return;
-    setSeeding(false);
-    setTracking(true);
-    setTrackError("");
-    try {
-      if (!io.desktop)
-        throw new Error("Tracking is available in the desktop build.");
-      const pose = poseAt(clip, Math.max(0, time - clip.start));
-      const angle = (pose.rotation * Math.PI) / 180;
-      const dx = (x - 0.5 - pose.x / 100) * project.width;
-      const dy = (y - 0.5 - pose.y / 100) * project.height;
-      const fitScale = clip.fit === "cover" ? Math.max : Math.min;
-      const factor =
-        a.width && a.height
-          ? fitScale(project.width / a.width, project.height / a.height)
-          : 1;
-      const u =
-        ((dx * Math.cos(angle) + dy * Math.sin(angle)) *
-          (clip.flipX ? -1 : 1) *
-          100) /
-        pose.scale;
-      const v =
-        ((-dx * Math.sin(angle) + dy * Math.cos(angle)) *
-          (clip.flipY ? -1 : 1) *
-          100) /
-        pose.scale;
-      const seed: [number, number] = [
-        clamp(0.5 + u / ((a.width || project.width) * factor), 0, 1),
-        clamp(0.5 + v / ((a.height || project.height) * factor), 0, 1),
-      ];
-      // Object tracking starts at the frame where the point was picked.
-      const offset = objectTracking
-        ? clamp(time - clip.start, 0, clip.length)
-        : 0;
-      const found = await io.trackPerson(
-        a,
-        clip.source + offset * clip.rate,
-        (clip.length - offset) * clip.rate,
-        seed,
-        objectTracking,
-      );
-      const keys = found
-        .filter((p) => p.confidence > 0.1)
-        .map((p) => ({
-          at: offset + p.at / clip.rate,
-          x: clamp(
-            ((0.5 - p.x) * 100 * factor * (a.width || project.width)) /
-              project.width,
-            -100,
-            100,
-          ),
-          y: clamp(
-            ((0.5 - p.y) * 100 * factor * (a.height || project.height)) /
-              project.height,
-            -100,
-            100,
-          ),
-          scale: Math.max(125, clip.scale),
-        }));
-      if (!keys.length)
-        throw new Error("No reliable tracking points were found.");
-      commit((p) => ({
-        ...p,
-        clips: p.clips.map((c) =>
-          c.id === clip.id &&
-          c.assetId === clip.assetId &&
-          c.source === clip.source &&
-          c.length === clip.length
-            ? {
-                ...c,
-                keys: [...c.keys.filter((key) => key.at < offset), ...keys],
-                scale: Math.max(125, c.scale),
-              }
-            : c,
-        ),
-      }));
-      setNotice(`${keys.length} motion keyframes created.`);
-    } catch (error) {
-      setTrackError(errorMessage(error));
-    } finally {
-      setTracking(false);
-    }
+  function startBackgroundRemoval(item: Clip, asset: Asset) {
+    if (!io.desktop || activeJob || isLocked) return;
+    const id = uid();
+    cutoutRequests.current.set(id, {
+      clip: item.id, asset: asset.id, address: activeAddress, epoch: projectEpoch.current,
+    });
+    const name = `Remove background · ${asset.name}`;
+    setCutoutForClip((current) => ({ ...current, [item.id]: id }));
+    const added: Job = { id, name, state: "running", progress: 0 };
+    setJobs((items) => [added, ...items].slice(0, 15));
+    void io.startCutout(id, asset).catch((error) => {
+      cutoutRequests.current.delete(id);
+      setJobs((items) => items.map((job) => job.id === id
+        ? { ...job, state: "failed", detail: errorMessage(error) } : job));
+    });
   }
+
+  function choosePreset(kind: PresetKind, id: string, apply: () => void) {
+    if (drag.preventDragClick()) return;
+    if (presets.recipe(kind, id) || (id === "none" && kind === "filter")) {
+      apply();
+      return;
+    }
+    void presets.download(kind, id).then(() => {
+      setNotice("Preset downloaded and ready to use.");
+    }).catch((error) => setNotice(`Could not download the preset. ${errorMessage(error)}`));
+  }
+
   async function exportVideo() {
     if (!io.desktop) {
       setNotice("Export from the Cutlane desktop app.");
@@ -2638,7 +2578,7 @@ function App() {
         setDialog(null);
         setFileMenu(false);
         setTrackMenu(false);
-        setSeeding(false);
+
         return;
       }
       if (dialog || home || mode === "Photo") return;
@@ -2979,7 +2919,9 @@ function App() {
                 className="jobs-button"
                 onClick={() => setDialog("jobs")}
               >
-                <Layers size={15} /> Jobs {activeJob && <i />}
+                <Layers size={15} /> Jobs {activeJob && (
+                  <span className="job-progress-badge">{Math.floor((jobs.find((job) => job.state === "running")?.progress ?? 0) * 100)}%</span>
+                )}
               </button>
               <button
                 className="primary export-button"
@@ -3061,20 +3003,6 @@ function App() {
                 </div>
               ) : (
                 <>
-                  {trackingEntry && (
-                    <div className="tool-ribbon">
-                      <Crosshair size={16} /> Object tracking{" "}
-                      {clip && selectedAsset?.kind === "video" && (
-                        <button
-                          onClick={() => beginTracking(true)}
-                          disabled={tracking || isLocked}
-                        >
-                          Pick target
-                        </button>
-                      )}
-                      <button onClick={importMedia}>Import video</button>
-                    </div>
-                  )}
                   <nav className="asset-tabs">
                     {tabs.map(({ label, icon: Icon }) => (
                       <button
@@ -3224,7 +3152,7 @@ function App() {
                             <FolderOpen size={14} /> Relink selected media
                           </button>
                         )}
-                        {selectedAsset?.kind === "video" && (
+                        {selectedAsset?.kind === "video" && !selectedAsset.alphaVideo && (
                           <button
                             className="proxy-button wide"
                             disabled={!!busy || !!selectedAsset.proxy}
@@ -3245,50 +3173,59 @@ function App() {
                                 .toLowerCase()
                                 .includes(query.toLowerCase()),
                             )
-                        ).map((item) => (
-                          <button
-                            key={item.id}
-                            className={`look-card ${tab === "Effects" && chosenEffect === item.id ? "chosen" : ""}`}
-                            aria-pressed={
-                              tab === "Effects"
-                                ? chosenEffect === item.id
-                                : undefined
-                            }
-                            title={`Apply ${item.name}`}
-                            onPointerDown={(event) =>
-                              drag.begin(event, {
-                                kind: "effect",
-                                id: item.id,
-                                label: item.name,
-                                look: tab === "Filters",
-                              })
-                            }
-                            onClick={() => {
-                              if (!drag.preventDragClick())
-                                addEffect(item.id, tab === "Filters");
-                            }}
-                            onMouseEnter={() =>
-                              tab === "Filters" && setSampleLook(item.id)
-                            }
-                            onMouseLeave={() => setSampleLook(undefined)}
-                          >
-                            <span>
-                              <img
-                                loading="lazy"
-                                src={testImage}
-                                style={{ filter: item.css }}
-                                alt=""
-                              />
-                            </span>
-                            {item.name}
-                          </button>
-                        ))}
+                        ).map((item) => {
+                          const kind = tab === "Filters" ? "filter" : "effect";
+                          const state = item.id === "none" ? "ready" : presets.state(kind, item.id);
+                          return (
+                            <button
+                              key={item.id}
+                              className={`look-card ${tab === "Effects" && chosenEffect === item.id ? "chosen" : ""}`}
+                              aria-pressed={
+                                tab === "Effects"
+                                  ? chosenEffect === item.id
+                                  : undefined
+                              }
+                              title={state === "ready" ? `Apply ${item.name}` : `Download ${item.name}`}
+                              aria-label={state === "ready" ? item.name : `Download ${item.name}`}
+                              disabled={state === "loading"}
+                              onPointerDown={(event) =>
+                                state === "ready" && drag.begin(event, {
+                                  kind: "effect",
+                                  id: item.id,
+                                  label: item.name,
+                                  look: tab === "Filters",
+                                })
+                              }
+                              onClick={() => choosePreset(kind, item.id, () => addEffect(item.id, kind === "filter"))}
+                              onMouseEnter={() =>
+                                kind === "filter" && state === "ready" && setSampleLook(item.id)
+                              }
+                              onMouseLeave={() => setSampleLook(undefined)}
+                            >
+                              <span>
+                                <img
+                                  loading="lazy"
+                                  src={testImage}
+                                  style={{ filter: item.css }}
+                                  alt=""
+                                />
+                              </span>
+                              <span className="look-card-name">
+                                {item.name}
+                                {state === "loading" ? <LoaderCircle className="spin" size={12} /> :
+                                  state === "download" ? <Download size={12} /> : null}
+                              </span>
+                            </button>
+                          );
+                        })}
                       </div>
                     ) : (
                       <Presets
                         key={tab}
                         kind={tab === "Text" ? "text" : tab === "Animations" ? "animation" : "transition"}
                         query={query}
+                        targeted={!!transitionSelected}
+                        state={(id) => presets.state(tab === "Text" ? "text" : tab === "Animations" ? "animation" : "transition", id)}
                         pointer={(event, id, label) =>
                           drag.begin(
                             event,
@@ -3301,11 +3238,13 @@ function App() {
                                 },
                           )
                         }
-                        choose={(id) => {
-                          if (drag.preventDragClick()) return;
-                          if (tab === "Text") addText(id as TextPreset);
-                          else transition(id as TransitionPreset);
-                        }}
+                        choose={(id) => choosePreset(
+                          tab === "Text" ? "text" : tab === "Animations" ? "animation" : "transition", id,
+                          () => {
+                            if (tab === "Text") addText(id as TextPreset);
+                            else transition(id as TransitionPreset);
+                          },
+                        )}
                       />
                     )}
                   </div>
@@ -3346,8 +3285,6 @@ function App() {
                   sampleLook={sampleLook}
                   selected={selected}
                   maskEdit={maskEdit}
-                  seeding={seeding}
-                  onSeed={(x, y) => void trackAt(x, y)}
                   bypassGrade={bypassGrade && mode === "Color"}
                   textDraft={textDraft}
                   onSelect={(id) => {
@@ -3365,20 +3302,6 @@ function App() {
                     <strong>Your timeline starts here</strong>
                     <span>Add media from the library.</span>
                   </div>
-                )}
-                {seeding && (
-                  <button
-                    className="tracking-helper"
-                    onClick={() =>
-                      objectTracking
-                        ? setSeeding(false)
-                        : void trackAt(0.5, 0.5)
-                    }
-                  >
-                    {objectTracking
-                      ? "Click an object in the preview, or cancel"
-                      : "Click the person in the viewer, or track the center"}
-                  </button>
                 )}
               </div>
               <div className="transport-panel">
@@ -3487,7 +3410,9 @@ function App() {
                         }
                         aria-label="Transition type"
                       >
-                        {transitionPresets.map(({ id, label }) => (
+                        {transitionPresets.filter(({ id }) =>
+                          id === transitionClip.transition?.kind || presets.state("transition", id) === "ready",
+                        ).map(({ id, label }) => (
                           <option value={id} key={id}>{label}</option>
                         ))}
                       </Select>
@@ -3555,6 +3480,21 @@ function App() {
                   }
                   onTextCommit={(value) => clip && commitText(clip.id, value)}
                   autofocusText={!!clip && focusTitle === clip.id}
+                  filterReady={(id) => presets.state("filter", id) === "ready"}
+                  cutoutTools={clip && (() => {
+                    const asset = project.assets.find((item) => item.id === clip.assetId);
+                    if (!asset || asset.kind === "audio") return null;
+                    return <CutoutPanel key={clip.id}
+                      clip={clip} asset={asset}
+                      job={jobs.find((job) => job.id === cutoutForClip[clip.id])}
+                      ready={!activeJob} desktop={io.desktop}
+                      start={() => startBackgroundRemoval(clip, asset)}
+                      restore={() => {
+                        if (project.assets.some((item) => item.id === asset.originalAssetId))
+                          patchSelected({ assetId: asset.originalAssetId });
+                      }}
+                      patch={patchSelected} jobs={() => setDialog("jobs")} />;
+                  })()}
                   maskTools={
                     clip && (
                       <MaskPanel
@@ -3585,9 +3525,6 @@ function App() {
                       />
                     )
                   }
-                  kickTracking={(object) => beginTracking(!!object)}
-                  tracking={tracking}
-                  trackError={trackError}
                   openSettings={() => setDialog("settings")}
                   seek={seek}
                 />
@@ -3877,19 +3814,10 @@ function App() {
               libraryDragging={!!drag.preview}
               selectedTransition={transitionSelected}
               selectTransition={(id) => {
-                const joined = project.clips.find((item) => item.id === id);
                 setClipSelection(id);
                 setTransitionSelected(id);
-                if (
-                  !joined ||
-                  !transitionAt(
-                    joined,
-                    project.clips.find(
-                      (item) => item.id === joined.transition?.from,
-                    ),
-                  )
-                )
-                  setDialog("add-transition");
+                setQuery("");
+                setTab("Transitions");
               }}
               selectKey={(clip, at) => {
                 setClipSelection(clip.id);
@@ -4104,22 +4032,6 @@ function App() {
                       <Trash2 size={15} /> Delete track
                     </button>
                   </div>
-                </div>
-              ) : dialog === "add-transition" ? (
-                <div className="transition-picker">
-                  <p>Choose a transition for this cut.</p>
-                  {transitionPresets.map(({ id, label }) => (
-                      <button
-                        key={id}
-                        onClick={() => {
-                          if (transitionSelected)
-                            applyTransition(transitionSelected, id);
-                          setDialog(null);
-                        }}
-                      >
-                        <Workflow size={15} /> {label}
-                      </button>
-                    ))}
                 </div>
               ) : dialog === "compound" ? (
                 <div className="compound-manager">
@@ -4454,7 +4366,7 @@ function App() {
               ) : (
                 <>
                   {jobs.length === 0 && (
-                    <p className="quiet">No active exports.</p>
+                    <p className="quiet">No background jobs.</p>
                   )}
                   {jobs.map((job) => (
                     <article className="job" key={job.id}>

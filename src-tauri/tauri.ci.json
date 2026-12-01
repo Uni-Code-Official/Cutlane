@@ -1,10 +1,7 @@
 {
   "bundle": {
     "resources": {
-      "../media-tools/": "media-tools/",
-      "../tracking/runtime/": "tracking/runtime/",
-      "../tracking/track_person.py": "tracking/track_person.py",
-      "../tracking/requirements.txt": "tracking/requirements.txt"
+      "../media-tools/": "media-tools/"
     }
   }
 }

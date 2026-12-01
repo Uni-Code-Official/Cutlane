@@ -1,0 +1,182 @@
+{
+  "text/title": {
+    "duration": 4,
+    "size": 7,
+    "y": 28,
+    "color": "#ffffff"
+  },
+  "text/caption": {
+    "duration": 4,
+    "size": 4.5,
+    "y": 37,
+    "color": "#ffffff"
+  },
+  "text/pop": {
+    "duration": 4,
+    "size": 9,
+    "y": 0,
+    "color": "#f3d7a6",
+    "motion": "scale"
+  },
+  "text/slide": {
+    "duration": 4,
+    "size": 6,
+    "y": 34,
+    "color": "#dbf3ed",
+    "motion": "slide"
+  },
+  "text/card": {
+    "duration": 4,
+    "size": 11,
+    "y": 0,
+    "color": "#efd19b"
+  },
+  "text/credit": {
+    "duration": 4,
+    "size": 4.8,
+    "y": -34,
+    "color": "#ffd9a0"
+  },
+  "text/quote": {
+    "duration": 4,
+    "size": 7,
+    "y": 0,
+    "color": "#defff2"
+  },
+  "transition/dissolve": {
+    "duration": 0.6,
+    "operation": "dissolve"
+  },
+  "transition/wipe": {
+    "duration": 0.6,
+    "operation": "wipe"
+  },
+  "transition/wipe-left": {
+    "duration": 0.6,
+    "operation": "wipe-left"
+  },
+  "transition/wipe-down": {
+    "duration": 0.6,
+    "operation": "wipe-down"
+  },
+  "transition/wipe-up": {
+    "duration": 0.6,
+    "operation": "wipe-up"
+  },
+  "animation/in": {
+    "duration": 0.65,
+    "enter": true,
+    "exit": false,
+    "style": "fade"
+  },
+  "animation/out": {
+    "duration": 0.65,
+    "enter": false,
+    "exit": true,
+    "style": "fade"
+  },
+  "animation/both": {
+    "duration": 0.65,
+    "enter": true,
+    "exit": true,
+    "style": "fade"
+  },
+  "animation/zoom-in": {
+    "duration": 0.65,
+    "enter": true,
+    "exit": false,
+    "style": "zoom"
+  },
+  "animation/zoom-out": {
+    "duration": 0.65,
+    "enter": false,
+    "exit": true,
+    "style": "zoom"
+  },
+  "animation/zoom-both": {
+    "duration": 0.65,
+    "enter": true,
+    "exit": true,
+    "style": "zoom"
+  },
+  "effect/glow": {
+    "duration": 4,
+    "operation": "glow"
+  },
+  "effect/blur": {
+    "duration": 4,
+    "operation": "blur"
+  },
+  "effect/detail": {
+    "duration": 4,
+    "operation": "detail"
+  },
+  "effect/noir": {
+    "duration": 4,
+    "operation": "noir"
+  },
+  "effect/warmth": {
+    "duration": 4,
+    "operation": "warmth"
+  },
+  "effect/cold": {
+    "duration": 4,
+    "operation": "cold"
+  },
+  "effect/wash": {
+    "duration": 4,
+    "operation": "wash"
+  },
+  "effect/dark": {
+    "duration": 4,
+    "operation": "dark"
+  },
+  "effect/half-tone": {
+    "duration": 4,
+    "operation": "half-tone"
+  },
+  "filter/blue": {
+    "duration": 4,
+    "operation": "blue"
+  },
+  "filter/frost": {
+    "duration": 4,
+    "operation": "frost"
+  },
+  "filter/amber": {
+    "duration": 4,
+    "operation": "amber"
+  },
+  "filter/soft": {
+    "duration": 4,
+    "operation": "soft"
+  },
+  "filter/nordic": {
+    "duration": 4,
+    "operation": "nordic"
+  },
+  "filter/cinema": {
+    "duration": 4,
+    "operation": "cinema"
+  },
+  "filter/warm": {
+    "duration": 4,
+    "operation": "warm"
+  },
+  "filter/vintage": {
+    "duration": 4,
+    "operation": "vintage"
+  },
+  "filter/matte": {
+    "duration": 4,
+    "operation": "matte"
+  },
+  "filter/mono": {
+    "duration": 4,
+    "operation": "mono"
+  },
+  "filter/high": {
+    "duration": 4,
+    "operation": "high"
+  }
+}

@@ -4,7 +4,7 @@ Cutlane is a local Windows video editor for smaller PCs. The workspace includes 
 
 ## Windows builds
 
-Open the latest successful [Build Windows editor run](https://github.com/motionedits246-max/Cutlane/actions/workflows/build-windows.yml). Download **Cutlane-Windows-x64-Setup** to install, or **Cutlane-Windows-x64-EXE** for the portable package. Extract all files and keep the `media-tools` and `tracking` folders beside the portable executable.
+Open the latest successful [Build Windows editor run](https://github.com/motionedits246-max/Cutlane/actions/workflows/build-windows.yml). Download **Cutlane-Windows-x64-Setup** to install, or **Cutlane-Windows-x64-EXE** for the portable package. Extract all files and keep the `media-tools` folder beside the portable executable.
 
 ## Home and workspaces
 
@@ -35,13 +35,13 @@ The [204-item feature matrix](docs/editor-feature-matrix.md) tracks what is avai
 - Save a **.cutlane** project to reopen it later. Source media stays in its current location. Recover the latest background draft from the project menu.
 - **Export** builds a local MP4 and reports progress in Jobs. H.264 is preferred, with MPEG-4 Part 2 as the fallback if the installed tools cannot encode H.264.
 
-## Tracking
+## Background removal and presets
 
-Windows installers and portable builds include the OpenCV tracking runtime. In the Motion tab, choose **Track person**, then select the person in the viewer. Use **Track object** for a textured point on any visible object. Tracking runs locally and creates editable framing keyframes. For a source checkout, install the requirements into the Python environment used by Cutlane.
+Select an image or video clip and open **Cutout**. **Remove background** downloads ONNX Runtime and the U²-Net compact model on first use, then creates a local transparent copy. Video progress appears in **Jobs**. The original source stays in the project and can be restored from the same panel. Cutout copies use at most 1920 pixels on the long edge and 30 FPS for video. Chroma key runs without the cutout download and supports a chosen color, tolerance, and edge softness.
 
-```powershell
-python -m pip install -r tracking/requirements.txt
-```
+The Text, Transitions, Animations, Effects, and Filters panels show preset previews. Click **Download** on a preset once to cache its recipe, then click or drag the preset to use it. Projects save the applied settings. The catalog is versioned under `preset-packs/`.
+
+The compact cutout model is [U²-Net](https://github.com/xuebinqin/U-2-Net) by Qin et al. (Apache-2.0), using the [ONNX weights published by rembg](https://github.com/danielgatis/rembg/releases/tag/v0.0.0). The optional inference DLL is [Microsoft ONNX Runtime](https://github.com/microsoft/onnxruntime), version 1.22.0 (MIT).
 
 ## Build from source
 
@@ -57,6 +57,6 @@ Use GitHub Actions to create both the portable package and the NSIS installer. T
 
 ## Implementation status
 
-The editing viewer currently uses WebView2 video surfaces, with CSS preview approximations for the FFmpeg effects. The Rust host manages Windows file dialogs, project files and native media jobs. FFmpeg processes provide probing, waveform generation, proxies, compositing and export. The C++ D3D11 presenter from the viewport spike remains in `native/` for native playback integration. The tracking worker runs only when requested.
+The editing viewer currently uses WebView2 video surfaces, with CSS preview approximations for the FFmpeg effects. The Rust host manages Windows file dialogs, project files and native media jobs. FFmpeg processes provide probing, waveform generation, proxies, compositing and export. The C++ D3D11 presenter from the viewport spike remains in `native/` for native playback integration. Automatic cutout runs in a separate CPU worker process.
 
 An interactive Windows test is the qualification step for GPU performance, audio sync, WebView2 compatibility and the low-end PC targets. FFmpeg credits and corresponding source links are in each packaged `media-tools` directory. The filter-gallery photo is by [Felix Rottmann on Unsplash](https://unsplash.com/photos/a-small-village-nestled-in-a-mountain-valley-at-dusk-BaFoAsawNcI).

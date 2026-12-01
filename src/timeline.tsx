@@ -196,11 +196,12 @@ export function Timeline({
   function seekOn(event: ReactPointerEvent<HTMLElement>) {
     const root = scroller.current;
     if (!root) return;
-    const bounds = root.getBoundingClientRect();
+    const bounds = root.querySelector(".ruler")?.getBoundingClientRect();
+    if (!bounds) return;
     seek(
       roundTime(
         clamp(
-          (event.clientX - bounds.left + root.scrollLeft - 132) / pps,
+          (event.clientX - bounds.left) / pps,
           0,
           durationOf(project),
         ),
@@ -687,9 +688,11 @@ export function Timeline({
         >
           <span>Drop here to add a track</span>
         </div>
-        <div className="playhead" style={{ left: 132 + current * pps }}>
-          <span>{timecode(current, project.fps)}</span>
-        </div>
+        {current * pps >= scroll.left - 0.001 && (
+          <div className={`playhead ${current === 0 ? "at-start" : ""}`} style={{ left: 132 + Math.max(0, current) * pps }}>
+            <span>{timecode(current, project.fps)}</span>
+          </div>
+        )}
         {snapAt !== null && (
           <div className="snap-guide" style={{ left: 132 + snapAt * pps }} />
         )}

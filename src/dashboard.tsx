@@ -1,7 +1,7 @@
 import {
   ArrowRight,
   Clapperboard,
-  Crosshair,
+  ScanLine,
   Film,
   FolderOpen,
   History,
@@ -24,14 +24,14 @@ export type Recent = {
   at: number;
   cover?: string;
 };
-export type HomeTool = "Photo" | "Tracking" | "Motion" | "Color";
+export type HomeTool = "Photo" | "Cutout" | "Motion" | "Color";
 type Destination = "home" | "tools" | "projects";
 
 const homeTools = [
   { id: "Photo", label: "Photo editor", detail: "Crop and refine still images", icon: ImageIcon, art: "photo" },
   { id: "Motion", label: "Motion graphics", detail: "Animate titles and clips", icon: Sparkles, art: "motion" },
   { id: "Color", label: "Color grading", detail: "Shape the look of your footage", icon: SlidersHorizontal, art: "color" },
-  { id: "Tracking", label: "Object tracking", detail: "Follow a target in your footage", icon: Crosshair, art: "tracking" },
+  { id: "Cutout", label: "Background removal", detail: "Isolate a subject or key out a color", icon: ScanLine, art: "cutout" },
 ] as const;
 
 export function recentProjects(): Recent[] {
@@ -312,7 +312,6 @@ export function Dashboard({
                     key={id} onClick={() => tool(id)} disabled={!!busy}>
                     <span className="home-work-art" aria-hidden="true">
                       <img src={`/art/${art}.webp`} alt="" />
-                      {id === "Tracking" && <span className="home-track-target" />}
                       {id === "Color" && <span className="home-grade-swatches"><i /><i /><i /><i /><i /></span>}
                     </span>
                     <span className="home-work-info">

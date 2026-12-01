@@ -465,3 +465,37 @@ fn centered_transitions_keep_clip_boundaries_and_blend_across_both_sides() {
     let final_frame = frame(&tools, "2.75", &output);
     assert!(final_frame[left + 1] > 90 && final_frame[left + 2] < 25);
 }
+
+#[test]
+fn chroma_key_keeps_foreground_and_reveals_lower_track() {
+    let work = tempfile::tempdir().unwrap();
+    let tools = Ffmpeg::locate(None);
+    let make = |name: &str, filter: &str| {
+        let path = work.path().join(format!("{name}.png"));
+        assert!(media::quiet_cmd(&tools.ffmpeg)
+            .args(["-v", "error", "-y", "-f", "lavfi", "-i", filter, "-frames:v", "1", "-threads", "1"])
+            .arg(&path)
+            .status()
+            .unwrap()
+            .success());
+        tools.probe(&path, name.into(), work.path()).unwrap()
+    };
+    let assets = [
+        make("screen", "color=lime:s=320x240,drawbox=x=180:y=0:w=140:h=240:c=red:t=fill"),
+        make("plate", "color=blue:s=320x240"),
+    ];
+    let mut foreground = clip("green screen", "front", "screen", 0., 1.);
+    foreground["chromaKey"] = json!({"color":"#00ff00","tolerance":12,"feather":5});
+    let project: Project = serde_json::from_value(json!({
+        "version":1,"name":"Chroma key","width":320,"height":240,"fps":30,
+        "assets":assets,"tracks":[track("front","video"),track("back","video")],
+        "clips":[foreground,clip("background","back","plate",0.,1.)]
+    })).unwrap();
+    let output = work.path().join("chroma.mp4");
+    export_project(&tools, &project, &output, "fast", None, &AtomicBool::new(false), |_| {}).unwrap();
+    let pixels = frame(&tools, "0.5", &output);
+    let left = 3 * (120 * 320 + 70);
+    let right = 3 * (120 * 320 + 245);
+    assert!(pixels[left + 2] > 200 && pixels[left + 1] < 30);
+    assert!(pixels[right] > 200 && pixels[right + 1] < 30);
+}

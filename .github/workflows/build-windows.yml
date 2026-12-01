@@ -41,15 +41,6 @@ jobs:
       - name: Install frontend dependencies
         run: npm ci --no-audit --no-fund
 
-      - name: Set up Python for staging
-        uses: actions/setup-python@v6
-        with:
-          python-version: '3.13'
-
-      - name: Stage isolated person tracking runtime
-        shell: pwsh
-        run: ./scripts/Prepare-TrackingRuntime.ps1
-
       - name: Stage pinned media tools
         shell: pwsh
         run: ./scripts/Prepare-MediaTools.ps1
@@ -71,12 +62,6 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           Pop-Location
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          $cutlaneTrackingPython = Join-Path $PWD 'tracking/runtime/python.exe'
-          $cutlaneTrackingSample = & $cutlaneTrackingPython -B tracking/track_person.py $cutlaneSample 0 1
-          if ($LASTEXITCODE -ne 0 -or $cutlaneTrackingSample -notmatch '^\[.*\]$') {
-            throw 'The bundled tracking runtime did not decode the test video or return its result.'
-          }
-
       - name: Build Cutlane
         run: npm run tauri -- build --ci --no-sign --target x86_64-pc-windows-msvc --bundles nsis --config src-tauri/tauri.ci.json -- --locked
 
@@ -86,6 +71,29 @@ jobs:
         run: |
           $env:CUTLANE_FFMPEG_DIR = (Resolve-Path '../media-tools').Path
           cargo test --locked --release --target x86_64-pc-windows-msvc --features custom-protocol --test timeline_render
+
+      - name: Verify the optional cutout worker on Windows
+        shell: pwsh
+        run: |
+          $cutlaneExe = (Resolve-Path 'src-tauri/target/x86_64-pc-windows-msvc/release/cutlane.exe').Path
+          $cutlaneEngine = Join-Path $env:RUNNER_TEMP 'onnxruntime.dll'
+          $cutlaneModel = Join-Path $env:RUNNER_TEMP 'u2netp.onnx'
+          Invoke-WebRequest -UseBasicParsing -Uri 'https://unpkg.com/onnxruntime-node@1.22.0/bin/napi-v6/win32/x64/onnxruntime.dll' -OutFile $cutlaneEngine
+          Invoke-WebRequest -UseBasicParsing -Uri 'https://github.com/danielgatis/rembg/releases/download/v0.0.0/u2netp.onnx' -OutFile $cutlaneModel
+          if ((Get-FileHash $cutlaneEngine).Hash -ne 'ba2a8a791133d97d6a80da393815565709dd6936f457bc00d8ce4c707873e3a6' -or
+              (Get-FileHash $cutlaneModel).Hash -ne '309c8469258dda742793dce0ebea8e6dd393174f89934733ecc8b14c76f4ddd8') {
+            throw 'Cutout engine checksum mismatch.'
+          }
+          $cutlaneRGB = Join-Path $env:RUNNER_TEMP 'cutlane-source.rgb'
+          $cutlaneRGBA = Join-Path $env:RUNNER_TEMP 'cutlane-cutout.rgba'
+          $cutlaneError = Join-Path $env:RUNNER_TEMP 'cutlane-cutout.log'
+          & ./media-tools/ffmpeg.exe -v error -y -i public/art/cutout.webp -vf 'scale=320:180' -frames:v 1 -an -c:v rawvideo -threads 1 -pix_fmt rgb24 -f rawvideo $cutlaneRGB
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $cutlaneWorker = Start-Process -FilePath $cutlaneExe -ArgumentList "--cutout-worker `"$cutlaneEngine`" `"$cutlaneModel`" 320 180" -RedirectStandardInput $cutlaneRGB -RedirectStandardOutput $cutlaneRGBA -RedirectStandardError $cutlaneError -Wait -PassThru
+          if ($cutlaneWorker.ExitCode -ne 0 -or (Get-Item $cutlaneRGBA).Length -ne (320 * 180 * 4)) {
+            Get-Content $cutlaneError
+            throw 'Cutout worker could not segment the sample image.'
+          }
 
       - name: Validate build outputs
         shell: pwsh
@@ -113,7 +121,7 @@ jobs:
         run: |
           New-Item -ItemType Directory -Path 'windows-portable' -Force | Out-Null
           Copy-Item -LiteralPath 'src-tauri/target/x86_64-pc-windows-msvc/release/cutlane.exe' -Destination 'windows-portable/'
-          Copy-Item -LiteralPath 'media-tools','tracking' -Destination 'windows-portable/' -Recurse
+          Copy-Item -LiteralPath 'media-tools' -Destination 'windows-portable/' -Recurse
 
       - name: Upload standalone executable
         uses: actions/upload-artifact@v7

@@ -4,8 +4,8 @@ param()
 $ErrorActionPreference = 'Stop'
 $cutlaneRoot = Split-Path -Parent $PSScriptRoot
 $cutlaneTarget = Join-Path $cutlaneRoot 'media-tools'
-$cutlaneRelease = 'https://github.com/FFmpeg-Builds/FFmpeg-Builds/releases/download/autobuild-2026-11-30-12-45/ffmpeg-n8.1.3-1018-g945159fc5b-win64-lgpl-8.1.zip'
-$cutlaneExpected = 'a38f0e8a61686838186ac51e7b81afe3e23a5950b5e9346b38114689da8e02bc'
+$cutlaneRelease = 'https://github.com/FFmpeg-Builds/FFmpeg-Builds/releases/download/autobuild-2026-11-30-12-45/ffmpeg-n8.1.3-1018-g945159fc5b-win64-lgpl-shared-8.1.zip'
+$cutlaneExpected = 'ee25bbe9f737686b2184ff119cada3f3db3371e73d9a5839c63feaee84537d4e'
 $cutlaneTemp = Join-Path ([System.IO.Path]::GetTempPath()) ("cutlane-tools-" + [System.Guid]::NewGuid().ToString('N'))
 New-Item -ItemType Directory -Path $cutlaneTemp | Out-Null
 try {
@@ -23,6 +23,7 @@ try {
     foreach ($cutlaneName in @('bin/ffmpeg.exe', 'bin/ffprobe.exe', 'LICENSE.txt')) {
         Copy-Item -LiteralPath (Join-Path $cutlaneBuild $cutlaneName) -Destination $cutlaneTarget -Force
     }
+    Get-ChildItem -LiteralPath (Join-Path $cutlaneBuild 'bin') -Filter '*.dll' | Copy-Item -Destination $cutlaneTarget -Force
     @"
 FFmpeg tools are distributed alongside Cutlane as separate programs.
 Packaged build: $cutlaneRelease

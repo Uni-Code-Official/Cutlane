@@ -1,3 +1,4 @@
+import { paintChroma } from "./chroma";
 import { activeGrades, GradeEffects } from "./grade";
 import { MoveDiagonal2 } from "lucide-react";
 import { maskAlphaAt, previewMatte } from "./mask";
@@ -34,8 +35,6 @@ type Props = {
   sampleLook?: string;
   selected?: string | null;
   maskEdit?: MaskEdit;
-  seeding: boolean;
-  onSeed: (x: number, y: number) => void;
   textDraft?: { id: string; value: string };
   onSelect: (id: string) => void;
   onMove: (id: string, change: Partial<Clip>) => void;
@@ -78,6 +77,11 @@ function Stream({
   bypassGrade?: boolean;
 }) {
   const media = useRef<HTMLMediaElement | null>(null);
+  const image = useRef<HTMLImageElement>(null);
+  const keyedSurface = useRef<HTMLCanvasElement>(null);
+  const key = visible ? clip.chromaKey : undefined;
+  const previewSize = playing && quality !== "Full" ? 540 : 960;
+  const [chromaReady, setChromaReady] = useState(false);
   const previousOffset = useRef(offset);
   const filterId = useId();
   const grades = useMemo(
@@ -102,7 +106,7 @@ function Stream({
     (dissolve ? progress : 1);
   const crop = clip.crop ?? 0;
   const wipe = (1 - progress) * 100;
-  const top = crop;
+  const top = transition?.kind === "wipe-up" ? Math.max(crop, wipe) : crop;
   const right = transition?.kind === "wipe" ? Math.max(crop, wipe) : crop;
   const bottom = transition?.kind === "wipe-down" ? Math.max(crop, wipe) : crop;
   const left = transition?.kind === "wipe-left" ? Math.max(crop, wipe) : crop;
@@ -116,7 +120,7 @@ function Stream({
           quality === "Full" ? 384 : playing ? 192 : 320,
         )
       : undefined;
-  const url = mediaUrl((proxy && asset.proxy) || asset.path);
+  const url = mediaUrl((proxy && !key && !asset.alphaVideo && asset.proxy) || asset.path);
   const filters = [
     looks.find((look) => look.id === (sampleLook ?? clip.look))?.css,
     clip.exposure ? `brightness(${1 + clip.exposure * 0.005})` : undefined,
@@ -162,6 +166,44 @@ function Stream({
     synchronize(holding !== wasHolding || offset + 0.012 < previous);
     previousOffset.current = offset;
   });
+  useEffect(() => {
+    const canvas = keyedSurface.current;
+    const source = image.current ?? media.current;
+    if (!key || !canvas || !(source instanceof HTMLImageElement || source instanceof HTMLVideoElement))
+      return;
+    const element = source;
+    function paint() {
+      if (element instanceof HTMLVideoElement && element.readyState < 2) return;
+      if (element instanceof HTMLImageElement && !element.complete) return;
+      try {
+        paintChroma(canvas!, element, key!, previewSize);
+        setChromaReady(true);
+      } catch {
+        // A video reloading after a seek can temporarily have no readable frame.
+        setChromaReady(false);
+      }
+    }
+    paint();
+    if (element instanceof HTMLImageElement) {
+      element.addEventListener("load", paint);
+      return () => element.removeEventListener("load", paint);
+    }
+    let frame = 0;
+    const draw = () => {
+      paint();
+      frame = element.requestVideoFrameCallback(draw);
+    };
+    if (typeof element.requestVideoFrameCallback === "function")
+      frame = element.requestVideoFrameCallback(draw);
+    for (const name of ["loadeddata", "seeked", "timeupdate"])
+      element.addEventListener(name, paint);
+    return () => {
+      if (frame) element.cancelVideoFrameCallback(frame);
+      for (const name of ["loadeddata", "seeked", "timeupdate"])
+        element.removeEventListener(name, paint);
+    };
+  }, [key, url, previewSize]);
+
   const style = {
     transform: `translate(${pose.x}%, ${pose.y}%) rotate(${pose.rotation}deg) scale(${(scale / 100) * (clip.flipX ? -1 : 1)},${(scale / 100) * (clip.flipY ? -1 : 1)})`,
     clipPath: top || right || bottom || left
@@ -174,20 +216,33 @@ function Stream({
     objectFit: clip.fit,
     visibility: visible ? ("visible" as const) : ("hidden" as const),
   };
+  const visibleKey = key && chromaReady;
+  const sourceStyle = visibleKey ? { ...style, visibility: "hidden" as const } : style;
+  const keyedOutput = key && (
+    <canvas
+      ref={keyedSurface}
+      className={`viewer-layer ${focused ? "viewer-selected" : ""}`}
+      style={chromaReady ? style : { ...style, visibility: "hidden" }}
+      data-view-key={chromaReady ? hitKey : undefined}
+      aria-label="Chroma key preview"
+    />
+  );
   if (asset.kind === "image")
     return visible ? (
       <>
         {gradeFilter}
         <img
           className={`viewer-layer ${focused ? "viewer-selected" : ""}`}
-          data-view-key={hitKey}
+          data-view-key={visibleKey ? undefined : hitKey}
+          ref={image}
           draggable={false}
           src={url}
           crossOrigin={cors ? "anonymous" : undefined}
           onError={() => setCors(false)}
-          style={style}
+          style={sourceStyle}
           alt=""
         />
+        {keyedOutput}
       </>
     ) : null;
   if (asset.kind === "audio")
@@ -207,12 +262,12 @@ function Stream({
       {gradeFilter}
       <video
         className={`viewer-layer ${focused ? "viewer-selected" : ""}`}
-        data-view-key={visible ? hitKey : undefined}
+        data-view-key={visible && !visibleKey ? hitKey : undefined}
         draggable={false}
         src={url}
         crossOrigin={cors ? "anonymous" : undefined}
         onError={() => setCors(false)}
-        style={style}
+        style={sourceStyle}
         muted={!audible}
         playsInline
         preload="auto"
@@ -221,6 +276,7 @@ function Stream({
         }}
         onLoadedMetadata={() => synchronize(true)}
       />
+      {keyedOutput}
     </>
   );
 }
@@ -234,8 +290,6 @@ export function Viewer({
   sampleLook,
   selected,
   maskEdit,
-  seeding,
-  onSeed,
   textDraft,
   onSelect,
   onMove,
@@ -274,10 +328,6 @@ export function Viewer({
     const bounds = event.currentTarget.getBoundingClientRect();
     const x = (event.clientX - bounds.left) / bounds.width;
     const y = (event.clientY - bounds.top) / bounds.height;
-    if (seeding) {
-      onSeed(x, y);
-      return;
-    }
     if (maskEdit?.draw) return;
     const handle =
       event.target instanceof Element
@@ -414,7 +464,7 @@ export function Viewer({
   return (
     <div className={`viewer-stage ${fit ? "" : "viewer-fill"}`}>
       <div
-        className={`viewer-canvas ${seeding ? "targeting" : ""} ${draft ? "moving" : ""}`}
+        className={`viewer-canvas ${draft ? "moving" : ""}`}
         style={{
           aspectRatio: `${project.width} / ${project.height}`,
           width: fit

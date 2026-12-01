@@ -27,6 +27,10 @@ pub struct Asset {
     pub poster: Option<PathBuf>,
     pub proxy: Option<PathBuf>,
     pub peaks: Option<Vec<f32>>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub alpha_video: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub original_asset_id: Option<String>,
 }
 
 #[derive(Deserialize, Serialize)]
@@ -69,7 +73,35 @@ fn wipe_axis(kind: &str) -> Option<&'static str> {
         "wipe" => Some("X/W"),
         "wipe-left" => Some("1-X/W"),
         "wipe-down" => Some("Y/H"),
+        "wipe-up" => Some("1-Y/H"),
         _ => None,
+    }
+}
+
+#[derive(Deserialize, Serialize)]
+pub struct ChromaKey {
+    pub color: String,
+    pub tolerance: f64,
+    pub feather: f64,
+}
+
+impl ChromaKey {
+    fn filter(&self) -> Option<String> {
+        let hex = self.color.strip_prefix('#')?;
+        if hex.len() != 6 || !hex.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+            return None;
+        }
+        let channel = |index| u8::from_str_radix(&hex[index..index + 2], 16).ok();
+        let (r, g, b) = (channel(0)?, channel(2)?, channel(4)?);
+        let tolerance = self.tolerance.clamp(1.0, 100.0) / 100.0;
+        let feather = self.feather.clamp(0.0, 100.0) / 100.0;
+        let distance = format!("sqrt((pow(r(X,Y)-{r},2)+pow(g(X,Y)-{g},2)+pow(b(X,Y)-{b},2))/195075)");
+        let strength = if feather > 0.0 {
+            format!("clip(({distance}-{tolerance:.5})/{feather:.5},0,1)")
+        } else {
+            format!("gt({distance},{tolerance:.5})")
+        };
+        Some(format!("geq=r='r(X,Y)':g='g(X,Y)':b='b(X,Y)':a='alpha(X,Y)*({strength})'"))
     }
 }
 
@@ -93,6 +125,8 @@ pub struct Clip {
     pub scale: f64,
     pub rotation: f64,
     pub opacity: f64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub chroma_key: Option<ChromaKey>,
     pub volume: f64,
     pub fit: String,
     pub look: String,
@@ -472,6 +506,8 @@ impl Ffmpeg {
             poster,
             proxy: None,
             peaks,
+            alpha_video: false,
+            original_asset_id: None,
         })
     }
 
@@ -657,6 +693,7 @@ fn visual_filters(look: &str, effects: &[String]) -> Vec<String> {
             "cold" => "hue=h=17:s=1.28".into(),
             "wash" => grade(0.07, 0.79, 1.0),
             "dark" => grade(-0.10, 1.15, 1.0),
+            "half-tone" => grade(0.035, 0.88, 0.0),
             _ => continue,
         };
         filters.push(filter);
@@ -724,7 +761,7 @@ fn close_groups(
 }
 
 pub struct Graph {
-    pub inputs: Vec<(PathBuf, bool)>,
+    pub inputs: Vec<(PathBuf, bool, bool)>,
     pub filters: String,
     pub duration: f64,
 }
@@ -863,7 +900,7 @@ impl Graph {
             }
             let input = inputs.len();
             let image = asset.kind == "image";
-            inputs.push((asset.path.clone(), image));
+            inputs.push((asset.path.clone(), image, asset.alpha_video));
 
             if render_video {
                 let src_at = if image { 0.0 } else { source };
@@ -872,6 +909,10 @@ impl Graph {
                     format!("setpts=(PTS-STARTPTS)/{rate:.6}"),
                     format!("fps={fps}"),
                 ];
+                if let Some(key) = clip.chroma_key.as_ref().and_then(ChromaKey::filter) {
+                    edits.push("format=rgba".into());
+                    edits.push(key);
+                }
                 let ratio = if clip.fit == "cover" {
                     "increase"
                 } else {
@@ -1163,10 +1204,11 @@ pub fn export_project(
             "-filter_complex_threads",
             "2",
         ]);
-        for (path, image) in &graph.inputs {
+        for (path, image, alpha_video) in &graph.inputs {
             if *image {
                 command.args(["-loop", "1", "-framerate", &project.fps.to_string()]);
             }
+            if *alpha_video { command.args(["-c:v", "libvpx-vp9"]); }
             command.args(["-threads", "2", "-i"]).arg(path);
         }
         command.args([
@@ -1300,10 +1342,11 @@ pub fn export_still(tools: &Ffmpeg, project: &Project, output: &Path, at: f64) -
         "-filter_complex_threads",
         "2",
     ]);
-    for (path, image) in &graph.inputs {
+    for (path, image, alpha_video) in &graph.inputs {
         if *image {
             command.args(["-loop", "1", "-framerate", &project.fps.to_string()]);
         }
+        if *alpha_video { command.args(["-c:v", "libvpx-vp9"]); }
         command.args(["-threads", "2", "-i"]).arg(path);
     }
     let result = command

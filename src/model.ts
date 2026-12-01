@@ -1,3 +1,4 @@
+import type { ChromaKey } from "./chroma";
 import type { Grade } from "./grade";
 import {
   interpolate,
@@ -29,6 +30,8 @@ export type Asset = {
   poster?: string;
   proxy?: string;
   peaks?: number[];
+  alphaVideo?: boolean;
+  originalAssetId?: string;
 };
 
 export type Track = {
@@ -50,7 +53,7 @@ export type Key = {
 };
 export type CutTransition = {
   from: string;
-  kind: "dissolve" | "wipe" | "wipe-left" | "wipe-down";
+  kind: "dissolve" | "wipe" | "wipe-left" | "wipe-down" | "wipe-up";
   duration: number;
   centered?: boolean;
 };
@@ -78,6 +81,7 @@ export type Clip = {
   scale: number;
   rotation: number;
   opacity: number;
+  chromaKey?: ChromaKey;
   volume: number;
   fit: "contain" | "cover";
   look: string;
@@ -368,6 +372,7 @@ export const effects = [
   { id: "cold", name: "Cold Shift", css: "hue-rotate(17deg) saturate(1.28)" },
   { id: "wash", name: "Color Wash", css: "contrast(.79) brightness(1.14)" },
   { id: "dark", name: "Low Light", css: "brightness(.73) contrast(1.15)" },
+  { id: "half-tone", name: "Soft Monochrome", css: "grayscale(1) contrast(.88) brightness(1.06)" },
 ];
 
 export function poseAt(clip: Clip, t: number): Pose {
