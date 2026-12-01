@@ -1,3 +1,5 @@
+import { interpolate, sliceMask, type Mask, type Interpolation } from "./mask";
+
 export type Kind = "video" | "audio" | "image";
 export type TrackKind = "text" | "effect" | "video" | "audio";
 export type Tab =
@@ -73,6 +75,8 @@ export type Clip = {
   fadeIn: number;
   fadeOut: number;
   keys: Key[];
+  masks?: Mask[];
+  interpolation?: Interpolation;
   transition?: CutTransition;
   exposure?: number;
   contrast?: number;
@@ -86,6 +90,8 @@ export type Clip = {
   fontSize: number;
 };
 
+export type Marker = { id: string; at: number; name: string; color: string };
+export type EditRange = { start: number; end: number };
 export type Project = {
   version: 1;
   name: string;
@@ -95,6 +101,9 @@ export type Project = {
   assets: Asset[];
   tracks: Track[];
   clips: Clip[];
+  markers?: Marker[];
+  rangeIn?: number | null;
+  rangeOut?: number | null;
 };
 export type Job = {
   id: string;
@@ -253,7 +262,7 @@ export function poseAt(clip: Clip, t: number): Pose {
       if (key.at > t) {
         const amount =
           key.at > before ? clamp((t - before) / (key.at - before), 0, 1) : 0;
-        value += (next - value) * amount;
+        value += (next - value) * interpolate(amount, clip.interpolation);
         break;
       }
       before = key.at;
@@ -340,6 +349,7 @@ export function sliceClip(clip: Clip, from: number, length: number): Clip {
     scale: pose.scale,
     rotation: pose.rotation,
     opacity: pose.opacity,
+    masks: clip.masks?.map((mask) => sliceMask(mask, from, length)),
     transition:
       from === 0 && clip.transition && clip.transition.duration < length
         ? clip.transition
@@ -370,4 +380,12 @@ export function timecode(value: number, fps: number) {
     frames % fps,
   ];
   return fields.map((n) => String(n).padStart(2, "0")).join(":");
+}
+
+export function editRange(project: Project): EditRange | undefined {
+  if (project.rangeIn == null || project.rangeOut == null) return;
+  const duration = durationOf(project);
+  const start = clamp(project.rangeIn, 0, duration),
+    end = clamp(project.rangeOut, 0, duration);
+  return end - start >= 1 / project.fps - 0.0001 ? { start, end } : undefined;
 }

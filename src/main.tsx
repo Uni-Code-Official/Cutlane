@@ -15,6 +15,9 @@ import {
   FolderOpen,
   History,
   Layers,
+  Flag,
+  Repeat,
+  Brackets,
   PanelTopOpen,
   LoaderCircle,
   Magnet,
@@ -52,6 +55,8 @@ import {
   clamp,
   createTrack,
   durationOf,
+  editRange,
+  type Marker,
   cutPairs,
   keyChannels,
   transitionAt,
@@ -77,6 +82,13 @@ import {
 import { useLibraryDrag, type Payload, type DropTarget } from "./drag";
 import { CanvasMenu } from "./canvas-menu";
 import { Timeline, Wave } from "./timeline";
+import { MaskPanel } from "./mask-panel";
+import {
+  editGeometry,
+  toggleMaskKey,
+  type Geometry,
+  type Interpolation,
+} from "./mask";
 import { Viewer } from "./viewer";
 import "./styles.css";
 
@@ -103,7 +115,7 @@ const errorMessage = (error: unknown) =>
       : String(error);
 
 type HistoryState = { past: Project[]; current: Project; future: Project[] };
-type Panel = "Video" | "Color" | "Motion" | "Audio" | "Speed";
+type Panel = "Video" | "Color" | "Motion" | "Audio" | "Speed" | "Mask";
 type Dialog =
   | "settings"
   | "export"
@@ -111,6 +123,7 @@ type Dialog =
   | "canvas"
   | "shortcuts"
   | "track"
+  | "marker"
   | null;
 
 function IconButton({
@@ -149,6 +162,7 @@ function Inspector({
   time,
   toggleKey,
   kickTracking,
+  maskTools,
   tracking,
   trackError,
   openSettings,
@@ -162,6 +176,7 @@ function Inspector({
   time: number;
   toggleKey: (channel?: KeyChannel) => void;
   kickTracking: () => void;
+  maskTools?: ReactNode;
   tracking: boolean;
   trackError: string;
   openSettings: () => void;
@@ -276,7 +291,7 @@ function Inspector({
         ? ["Video", "Motion"]
         : track?.kind === "effect"
           ? ["Color"]
-          : ["Video", "Audio", "Speed", "Motion", "Color"];
+          : ["Video", "Mask", "Audio", "Speed", "Motion", "Color"];
   if (!sections.includes(tab)) tab = sections[0];
   return (
     <>
@@ -297,6 +312,7 @@ function Inspector({
         {locked ? <span>Locked</span> : null}
       </div>
       <fieldset disabled={locked} className="inspector-fields" key={clip.id}>
+        {tab === "Mask" && maskTools}
         {tab === "Video" && (
           <>
             <div className="section-label property-heading">
@@ -477,6 +493,22 @@ function Inspector({
         {tab === "Motion" && (
           <>
             <div className="section-label">Transform keyframes</div>
+            <label className="field">
+              <span>Interpolation</span>
+              <select
+                aria-label="Transform interpolation"
+                value={clip.interpolation ?? "linear"}
+                onChange={(e) =>
+                  patch({
+                    interpolation: e.currentTarget.value as Interpolation,
+                  })
+                }
+              >
+                <option value="linear">Linear</option>
+                <option value="smooth">Smooth</option>
+                <option value="hold">Hold</option>
+              </select>
+            </label>
             <button
               className="wide"
               disabled={relative < 0 || relative >= clip.length}
@@ -585,6 +617,12 @@ function App() {
     future: [],
   }));
   const project = history.current;
+  const [loopRange, setLoopRange] = useState(false);
+  const [useExportRange, setUseExportRange] = useState(false);
+  const [markerId, setMarkerId] = useState<string>();
+  const [activeMaskId, setActiveMaskId] = useState<string>();
+  const [maskGuides, setMaskGuides] = useState(true);
+  const [maskDraft, setMaskDraft] = useState<Partial<Geometry> | null>(null);
   const [selected, setSelected] = useState<string | null>(null);
   const [editTrackId, setEditTrackId] = useState<string | null>(null);
   const [transitionSelected, setTransitionSelected] = useState<string | null>(
@@ -622,11 +660,20 @@ function App() {
   const [trackMenu, setTrackMenu] = useState(false);
   const fileInput = useRef<HTMLInputElement>(null);
   const duration = useMemo(() => durationOf(project), [project]);
+  const range = useMemo(() => editRange(project), [project]);
+  const loopStart = loopRange ? range?.start : undefined;
+  const loopEnd = loopRange ? range?.end : undefined;
+  const editingMarker = project.markers?.find(
+    (marker) => marker.id === markerId,
+  );
   const editingTrack = project.tracks.find((track) => track.id === editTrackId);
   const clip = project.clips.find((c) => c.id === selected);
   const selectedAsset = project.assets.find(
     (a) => a.id === mediaSelected || (!mediaSelected && a.id === clip?.assetId),
   );
+  const mask =
+    clip?.masks?.find((item) => item.id === activeMaskId) ??
+    clip?.masks?.at(-1);
   const isLocked =
     !!clip && !!project.tracks.find((t) => t.id === clip.trackId)?.locked;
   const transitionClip = project.clips.find(
@@ -675,12 +722,120 @@ function App() {
     },
     [duration],
   );
+  function setInspectorPanel(next: Panel) {
+    setPanel(next);
+    setMaskDraft(null);
+    if (next === "Mask") {
+      setPlaying(false);
+      setSeeding(false);
+      if (clip && (time < clip.start || time >= endOf(clip))) seek(clip.start);
+    }
+  }
+  function moveMask(change: Partial<Geometry> | null, finished: boolean) {
+    if (finished && change && clip && mask && !isLocked) {
+      const at = roundTime(time - clip.start, project.fps);
+      patchSelected({
+        masks: clip.masks?.map((item) =>
+          item.id === mask.id ? editGeometry(item, at, change) : item,
+        ),
+      });
+    }
+    setMaskDraft(finished ? null : change);
+  }
+  const maskEdit =
+    clip &&
+    mask?.enabled &&
+    panel === "Mask" &&
+    maskGuides &&
+    !isLocked &&
+    !playing &&
+    time >= clip.start &&
+    time < endOf(clip)
+      ? (() => {
+          const edited = maskDraft
+            ? editGeometry(
+                mask,
+                roundTime(time - clip.start, project.fps),
+                maskDraft,
+              )
+            : mask;
+          return {
+            clip: {
+              ...clip,
+              masks: clip.masks?.map((item) =>
+                item.id === edited.id ? edited : item,
+              ),
+            },
+            mask: edited,
+            update: moveMask,
+          };
+        })()
+      : undefined;
+
+  function setRangePoint(point: "rangeIn" | "rangeOut") {
+    if (!duration) return;
+    const at = clamp(roundTime(time, project.fps), 0, duration);
+    commit((p) => {
+      const next = { ...p, [point]: at };
+      if (
+        next.rangeIn != null &&
+        next.rangeOut != null &&
+        next.rangeIn >= next.rangeOut
+      ) {
+        if (point === "rangeIn") delete next.rangeOut;
+        else delete next.rangeIn;
+      }
+      return next;
+    });
+  }
+  function clearRange() {
+    commit((p) => ({ ...p, rangeIn: undefined, rangeOut: undefined }));
+    setLoopRange(false);
+    setUseExportRange(false);
+  }
+  function addMarker() {
+    if (!duration) return;
+    const at = clamp(roundTime(time, project.fps), 0, duration);
+    const existing = project.markers?.find(
+      (marker) => Math.abs(marker.at - at) < 0.0001,
+    );
+    if (existing) {
+      openMarker(existing);
+      return;
+    }
+    const marker = {
+      id: uid(),
+      at,
+      name: `Marker ${(project.markers?.length ?? 0) + 1}`,
+      color: "#d8bc80",
+    };
+    commit((p) => ({
+      ...p,
+      markers: [...(p.markers ?? []), marker].sort((a, b) => a.at - b.at),
+    }));
+    openMarker(marker);
+  }
+  function openMarker(marker: Marker) {
+    setPlaying(false);
+    setMarkerId(marker.id);
+    setDialog("marker");
+  }
+  function jumpMarker(direction: number) {
+    const markers = project.markers ?? [];
+    const target =
+      direction < 0
+        ? [...markers].reverse().find((marker) => marker.at < time - 0.0001)
+        : markers.find((marker) => marker.at > time + 0.0001);
+    if (target) seek(target.at);
+  }
+
   function seek(next: number) {
     setPlaying(false);
     setPosition(next);
   }
   function setClipSelection(id: string | null) {
     setTransitionSelected(null);
+    setMaskDraft(null);
     setSelected(id);
     setSeeding(false);
     setTrackError("");
@@ -691,9 +846,13 @@ function App() {
     if (!playing) return;
     let frame = 0;
     let lastDraw = performance.now();
-    const recorded = lastDraw - position.current * 1000;
+    let recorded = lastDraw - position.current * 1000;
     function tick(now: number) {
-      const next = (now - recorded) / 1000;
+      let next = (now - recorded) / 1000;
+      if (loopStart !== undefined && loopEnd !== undefined && next >= loopEnd) {
+        next = loopStart + ((next - loopEnd) % (loopEnd - loopStart));
+        recorded = now - next * 1000;
+      }
       if (now - lastDraw >= 24 || next >= duration) {
         setPosition(next);
         lastDraw = now;
@@ -706,7 +865,7 @@ function App() {
     }
     frame = requestAnimationFrame(tick);
     return () => cancelAnimationFrame(frame);
-  }, [playing, duration, setPosition]);
+  }, [playing, duration, setPosition, loopStart, loopEnd]);
 
   useEffect(() => {
     if (time > duration) setPosition(duration);
@@ -769,6 +928,9 @@ function App() {
     setHistory({ past: [], current: p, future: [] });
     setProjectPath(path);
     setSaved(didSave ? p : undefined);
+    setLoopRange(false);
+    setUseExportRange(false);
+    setMaskDraft(null);
     setPlaying(false);
     position.current = 0;
     setTime(0);
@@ -1327,7 +1489,15 @@ function App() {
   }
   function togglePlay() {
     if (duration <= 0) return;
-    if (!playing && time >= duration - 0.001) {
+    if (
+      !playing &&
+      loopStart !== undefined &&
+      loopEnd !== undefined &&
+      (time < loopStart || time >= loopEnd)
+    ) {
+      position.current = loopStart;
+      setTime(loopStart);
+    } else if (!playing && time >= duration - 0.001) {
       position.current = 0;
       setTime(0);
     }
@@ -1395,6 +1565,7 @@ function App() {
       const id = await io.startExport(
         { ...project, width, height },
         exportQuality,
+        useExportRange ? range : undefined,
       );
       if (id) setDialog("jobs");
     });
@@ -1418,7 +1589,22 @@ function App() {
       if (dialog) return;
       if (event.altKey && key === "k") {
         event.preventDefault();
-        toggleKey();
+        if (event.shiftKey) {
+          if (
+            clip &&
+            mask &&
+            !isLocked &&
+            time >= clip.start &&
+            time < endOf(clip)
+          ) {
+            const at = roundTime(time - clip.start, project.fps);
+            patchSelected({
+              masks: clip.masks?.map((item) =>
+                item.id === mask.id ? toggleMaskKey(item, at) : item,
+              ),
+            });
+          }
+        } else toggleKey();
         return;
       }
       if (event.altKey && (key === "arrowleft" || key === "arrowright")) {
@@ -1429,7 +1615,9 @@ function App() {
       if (
         !event.ctrlKey &&
         !event.altKey &&
-        ["s", "q", "w", "home", "end", "f"].includes(key)
+        ["s", "q", "w", "home", "end", "f", "i", "o", "m", "[", "]"].includes(
+          key,
+        )
       ) {
         event.preventDefault();
         if (key === "s") setSnap((value) => !value);
@@ -1437,6 +1625,10 @@ function App() {
         if (key === "home" || key === "end")
           seek(key === "home" ? 0 : duration);
         if (key === "f") fitTimeline();
+        if (key === "i" || key === "o")
+          setRangePoint(key === "i" ? "rangeIn" : "rangeOut");
+        if (key === "m") addMarker();
+        if (key === "[" || key === "]") jumpMarker(key === "[" ? -1 : 1);
         return;
       }
       const mod = event.ctrlKey || event.metaKey;
@@ -1933,6 +2125,7 @@ function App() {
               fit={fit}
               sampleLook={sampleLook}
               selected={selected}
+              maskEdit={maskEdit}
               seeding={seeding}
               onSeed={(x, y) => void trackAt(x, y)}
             />
@@ -2079,10 +2272,29 @@ function App() {
               project={project}
               clip={clip}
               tab={panel}
-              setTab={setPanel}
+              setTab={setInspectorPanel}
               patch={patchSelected}
               time={time}
               toggleKey={toggleKey}
+              maskTools={
+                clip && (
+                  <MaskPanel
+                    masks={clip.masks ?? []}
+                    active={activeMaskId}
+                    select={setActiveMaskId}
+                    update={(masks) => patchSelected({ masks })}
+                    at={roundTime(time - clip.start, project.fps)}
+                    length={clip.length}
+                    fps={project.fps}
+                    seek={(at) => seek(clip.start + at)}
+                    guides={maskGuides}
+                    toggleGuides={() => {
+                      setMaskDraft(null);
+                      setMaskGuides((value) => !value);
+                    }}
+                  />
+                )
+              }
               kickTracking={() => {
                 setPlaying(false);
                 if (clip && (time < clip.start || time >= endOf(clip)))
@@ -2231,6 +2443,50 @@ function App() {
           >
             <ChevronRight />
           </IconButton>
+          <div className="range-tools">
+            <IconButton
+              label="Add marker (M)"
+              onClick={addMarker}
+              disabled={!duration}
+            >
+              <Flag />
+            </IconButton>
+            <button
+              type="button"
+              className={`tool-text ${project.rangeIn != null ? "on" : ""}`}
+              title="Set In (I)"
+              aria-label="Set In"
+              disabled={!duration}
+              onClick={() => setRangePoint("rangeIn")}
+            >
+              In
+            </button>
+            <button
+              type="button"
+              className={`tool-text ${project.rangeOut != null ? "on" : ""}`}
+              title="Set Out (O)"
+              aria-label="Set Out"
+              disabled={!duration}
+              onClick={() => setRangePoint("rangeOut")}
+            >
+              Out
+            </button>
+            <IconButton
+              label="Loop marked range"
+              active={loopRange && !!range}
+              disabled={!range}
+              onClick={() => setLoopRange((v) => !v)}
+            >
+              <Repeat />
+            </IconButton>
+            <IconButton
+              label="Clear marked range"
+              disabled={project.rangeIn == null && project.rangeOut == null}
+              onClick={clearRange}
+            >
+              <Brackets />
+            </IconButton>
+          </div>
           <div className="spacer" />
           <IconButton label="Fit timeline (F)" onClick={fitTimeline}>
             <PanelTopOpen />
@@ -2273,6 +2529,7 @@ function App() {
           select={setClipSelection}
           change={changeClip}
           reorderTrack={reorderTrack}
+          editMarker={openMarker}
           editTrack={(id) => {
             setEditTrackId(id);
             setDialog("track");
@@ -2355,7 +2612,9 @@ function App() {
                       ? "Keyboard shortcuts"
                       : dialog === "track"
                         ? "Track settings"
-                        : "Background jobs"
+                        : dialog === "marker"
+                          ? "Timeline marker"
+                          : "Background jobs"
             }
           >
             <header>
@@ -2370,14 +2629,73 @@ function App() {
                         ? "Keyboard shortcuts"
                         : dialog === "track"
                           ? "Track settings"
-                          : "Background jobs"}
+                          : dialog === "marker"
+                            ? "Timeline marker"
+                            : "Background jobs"}
               </h2>
               <IconButton label="Close dialog" onClick={() => setDialog(null)}>
                 <X />
               </IconButton>
             </header>
             <div className="modal-body">
-              {dialog === "track" && editingTrack ? (
+              {dialog === "marker" && editingMarker ? (
+                <form
+                  onSubmit={(event) => {
+                    event.preventDefault();
+                    const data = new FormData(event.currentTarget);
+                    const name = String(data.get("markerName") ?? "").trim();
+                    if (!name) return;
+                    const color = String(
+                      data.get("markerColor") ?? editingMarker.color,
+                    );
+                    commit((p) => ({
+                      ...p,
+                      markers: p.markers?.map((marker) =>
+                        marker.id === editingMarker.id
+                          ? { ...marker, name, color }
+                          : marker,
+                      ),
+                    }));
+                    setDialog(null);
+                  }}
+                >
+                  <label className="field">
+                    <span>Marker name</span>
+                    <input
+                      name="markerName"
+                      required
+                      maxLength={70}
+                      defaultValue={editingMarker.name}
+                    />
+                  </label>
+                  <label className="field">
+                    <span>Marker color</span>
+                    <input
+                      name="markerColor"
+                      type="color"
+                      defaultValue={editingMarker.color}
+                    />
+                  </label>
+                  <button type="submit" className="primary wide">
+                    Save marker
+                  </button>
+                  <button
+                    type="button"
+                    className="wide"
+                    onClick={() => {
+                      commit((p) => ({
+                        ...p,
+                        markers: p.markers?.filter(
+                          (marker) => marker.id !== editingMarker.id,
+                        ),
+                      }));
+                      setDialog(null);
+                    }}
+                  >
+                    Remove marker
+                  </button>
+                </form>
+              ) : dialog === "track" && editingTrack ? (
                 <form
                   onSubmit={(event) => {
                     event.preventDefault();
@@ -2482,6 +2800,10 @@ function App() {
                     ["Trim start / end to playhead", "Q / W"],
                     ["Timeline start / end", "Home / End"],
                     ["Fit timeline", "F"],
+                    ["Add marker", "M"],
+                    ["Previous / next marker", "[ / ]"],
+                    ["Set In / Out", "I / O"],
+                    ["Toggle mask keyframe", "Alt + Shift + K"],
                     ["Toggle snapping", "S"],
                     ["Undo / redo", "Ctrl + Z / Ctrl + Shift + Z"],
                     ["Open / save project", "Ctrl + O / Ctrl + S"],
@@ -2556,8 +2878,32 @@ function App() {
                 <>
                   <div className="export-details">
                     <span>Duration</span>
-                    <b>{timecode(duration, project.fps)}</b>
+                    <b>
+                      {timecode(
+                        useExportRange && range
+                          ? range.end - range.start
+                          : duration,
+                        project.fps,
+                      )}
+                    </b>
                   </div>
+                  {range && (
+                    <label className="field">
+                      <span>Range</span>
+                      <select
+                        aria-label="Export range"
+                        value={useExportRange ? "marked" : "full"}
+                        onChange={(event) =>
+                          setUseExportRange(
+                            event.currentTarget.value === "marked",
+                          )
+                        }
+                      >
+                        <option value="full">Full timeline</option>
+                        <option value="marked">Marked In / Out</option>
+                      </select>
+                    </label>
+                  )}
                   <label className="field">
                     <span>Resolution</span>
                     <select

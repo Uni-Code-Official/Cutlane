@@ -1,4 +1,6 @@
-use crate::media::{error_tail, export_project, quiet_cmd, str_error, Asset, Ffmpeg, Project};
+use crate::media::{
+    error_tail, export_project, quiet_cmd, str_error, Asset, ExportRange, Ffmpeg, Project,
+};
 use rfd::FileDialog;
 use serde::Serialize;
 use std::collections::HashMap;
@@ -242,8 +244,12 @@ pub async fn start_export(
     app: AppHandle,
     project: Project,
     quality: String,
+    range: Option<ExportRange>,
 ) -> Result<Option<String>> {
     project.validate()?;
+    if let Some(range) = range {
+        project.validate_range(range)?;
+    }
     if project.duration() == 0.0 {
         return Err("Place a clip on the timeline before exporting.".into());
     }
@@ -289,9 +295,15 @@ pub async fn start_export(
             );
         };
         publish("running", 0.0, None);
-        match export_project(&ffmpeg(&app), &project, &output, &quality, &stop, |p| {
-            publish("running", p, None)
-        }) {
+        match export_project(
+            &ffmpeg(&app),
+            &project,
+            &output,
+            &quality,
+            range,
+            &stop,
+            |p| publish("running", p, None),
+        ) {
             Ok(codec) => publish("done", 1.0, Some(format!("{} · {codec}", output.display()))),
             Err(error) if error == "Canceled" => publish("canceled", 0.0, None),
             Err(error) => publish("failed", 0.0, Some(error)),

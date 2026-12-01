@@ -129,6 +129,7 @@ fn top_track_and_wipe_render_in_export() {
         &project,
         &output,
         "fast",
+        None,
         &AtomicBool::new(false),
         |_| {},
     )
@@ -138,31 +139,103 @@ fn top_track_and_wipe_render_in_export() {
         (rendered.width, rendered.height, rendered.audio),
         (320, 240, true)
     );
-    let frame = |time: &str, path: &Path| {
-        let pixels = media::quiet_cmd(&tools.ffmpeg)
-            .args(["-v", "error", "-ss", time, "-i"])
-            .arg(path)
-            .args([
-                "-frames:v",
-                "1",
-                "-threads",
-                "1",
-                "-pix_fmt",
-                "rgb24",
-                "-f",
-                "rawvideo",
-                "pipe:1",
-            ])
-            .output()
-            .unwrap();
-        assert!(pixels.status.success());
-        pixels.stdout
-    };
-    let first = frame("0.4", &output);
+    let first = frame(&tools, "0.4", &output);
     let pixel = 3 * (120 * 320 + 40);
     assert!(first[pixel] > 215 && first[pixel + 2] < 28);
-    let wipe = frame("1.75", &output);
+    let wipe = frame(&tools, "1.75", &output);
     let left = 3 * (120 * 320 + 70);
     let right = 3 * (120 * 320 + 245);
     assert!(wipe[left + 2] > 195 && wipe[right] > 195);
+}
+
+fn frame(tools: &Ffmpeg, time: &str, path: &Path) -> Vec<u8> {
+    let pixels = media::quiet_cmd(&tools.ffmpeg)
+        .args(["-v", "error", "-ss", time, "-i"])
+        .arg(path)
+        .args([
+            "-frames:v",
+            "1",
+            "-threads",
+            "1",
+            "-pix_fmt",
+            "rgb24",
+            "-f",
+            "rawvideo",
+            "pipe:1",
+        ])
+        .output()
+        .unwrap();
+    assert!(pixels.status.success());
+    pixels.stdout
+}
+
+#[test]
+fn masks_animate_and_export_within_marked_range() {
+    let work = tempfile::tempdir().unwrap();
+    let tools = Ffmpeg::locate(None);
+    let make = |name: &str, filter: &str, video: bool| {
+        let path = work.path().join(name);
+        let mut cmd = media::quiet_cmd(&tools.ffmpeg);
+        cmd.args([
+            "-v", "error", "-y", "-f", "lavfi", "-i", filter, "-threads", "1",
+        ]);
+        cmd.args(if video {
+            ["-c:v", "mpeg4"]
+        } else {
+            ["-frames:v", "1"]
+        });
+        assert!(cmd.arg(&path).status().unwrap().success());
+        tools.probe(&path, name.into(), work.path()).unwrap()
+    };
+    let assets = [
+        make("front.mp4", "color=blue:s=320x240:d=3:r=24", true),
+        make("back.png", "color=red:s=320x240", false),
+    ];
+    fn mask(id: &str, shape: &str, op: &str, width: f64) -> Value {
+        json!({"id":id,"shape":shape,"operation":op,"enabled":true,"inverted":false,
+              "x":50,"y":50,"width":width,"height":50,"rotation":0,"feather":8,
+              "expansion":0,"rounding":0,"opacity":100,"keys":[]})
+    }
+    let mut circle = mask("circle", "circle", "intersect", 75.);
+    circle["interpolation"] = json!("smooth");
+    circle["keys"] = json!([
+      {"at":0,"x":50,"y":50,"width":75,"height":50,"rotation":0,"feather":8,"expansion":0,"rounding":0,"opacity":100},
+      {"at":2,"x":75,"y":50,"width":75,"height":50,"rotation":0,"feather":8,"expansion":0,"rounding":0,"opacity":100}
+    ]);
+    let mut square = mask("square", "square", "subtract", 18.);
+    square["rotation"] = json!(15);
+    let mut front = clip("masked", "front", "front.mp4", 0., 3.);
+    front["masks"] = json!([circle, square]);
+    let project: Project = serde_json::from_value(json!({
+        "version":1,"name":"Masks","width":320,"height":240,"fps":24,"assets":assets,
+        "tracks":[track("front","video"),track("back","video")],
+        "clips":[front,clip("background","back","back.png",0.,3.)],
+        "rangeIn":1,"rangeOut":2,"markers":[{"id":"m","name":"Edit","at":1,"color":"#D8BC80"}]
+    }))
+    .unwrap();
+    let roundtrip: Project =
+        serde_json::from_slice(&serde_json::to_vec(&project).unwrap()).unwrap();
+    assert_eq!(roundtrip.range_in, Some(1.));
+    assert_eq!(roundtrip.markers[0].name, "Edit");
+    assert_eq!(roundtrip.clips[0].masks.len(), 2);
+    let output = work.path().join("range.mp4");
+    export_project(
+        &tools,
+        &roundtrip,
+        &output,
+        "fast",
+        Some(media::ExportRange { start: 1., end: 2. }),
+        &AtomicBool::new(false),
+        |_| {},
+    )
+    .unwrap();
+    let rendered = tools.probe(&output, "result".into(), work.path()).unwrap();
+    assert!((rendered.duration - 1.).abs() < 0.06);
+    let pixels = frame(&tools, "0.125", &output);
+    let hole = (120 * 320 + 160) * 3;
+    let off = (120 * 320 + 25) * 3;
+    let inside = (120 * 320 + 225) * 3;
+    assert!(pixels[hole] > 205 && pixels[hole + 2] < 40);
+    assert!(pixels[off] > 205 && pixels[off + 2] < 40);
+    assert!(pixels[inside + 2] > 205 && pixels[inside] < 40);
 }

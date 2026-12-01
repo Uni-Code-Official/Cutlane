@@ -12,7 +12,11 @@ Cutlane supports pointer-based asset drops on Windows. Drag between rows or onto
 
 Select a clip for its properties. Press **Alt+K** or click a diamond to toggle keyframes. Use **Alt+Left / Alt+Right** to jump between them, **Q / W** to trim to the playhead, and **F** to fit the timeline. Double-click a track name to edit it.
 
-The [180-item feature audit](docs/editor-feature-audit.md) tracks the current workflows and remaining work.
+Select an image or video clip, then choose **Clip properties → Mask**. Pick a shape, drag the viewer handles to move or resize it, and use feather, expansion, opacity, inversion and mask combinations to refine the reveal. Press **Alt+Shift+K** to toggle a mask keyframe. Masks and keyframes carry through to MP4 export.
+
+Use **M** for a named timeline marker, **[ / ]** to jump between markers, or **I / O** to mark a range. Use the loop button to repeat it in preview. Select **Marked In / Out** in Export to render that section.
+
+The [204-item feature matrix](docs/editor-feature-matrix.md) tracks what is available, partial, or open.
 
 - **Import** a local video, image or audio file. Add it to the timeline with the plus button or drag it from the media bin to a matching track.
 - Drag to move a clip, use its edges to trim, or press **Ctrl+B** to split at the playhead. **Snap**, **Ripple**, track lock, mute, visibility, and undo/redo are available.

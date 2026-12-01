@@ -1,3 +1,5 @@
+import { previewMatte } from "./mask";
+import { MaskHandles, type MaskEdit } from "./mask-handles";
 import { useEffect, useMemo, useRef } from "react";
 import { mediaUrl } from "./desktop";
 import {
@@ -22,6 +24,7 @@ type Props = {
   fit: boolean;
   sampleLook?: string;
   selected?: string | null;
+  maskEdit?: MaskEdit;
   seeding: boolean;
   onSeed: (x: number, y: number) => void;
 };
@@ -37,8 +40,14 @@ function Stream({
   transition,
   audioTail,
   sampleLook,
+  width,
+  height,
+  quality,
 }: {
   clip: Clip;
+  width: number;
+  height: number;
+  quality: string;
   asset: Asset;
   offset: number;
   playing: boolean;
@@ -50,12 +59,23 @@ function Stream({
   sampleLook?: string;
 }) {
   const media = useRef<HTMLMediaElement | null>(null);
+  const previousOffset = useRef(offset);
   const pose = poseAt(clip, offset);
   const progress = transition ? clamp(offset / transition.duration, 0, 1) : 1;
   const alpha =
     opacityAt(clip, offset, transition?.kind === "dissolve") *
     (transition?.kind === "dissolve" ? progress : 1);
   const crop = clip.crop ?? 0;
+  const matte =
+    visible && clip.masks?.length
+      ? previewMatte(
+          clip.masks,
+          offset,
+          width,
+          height,
+          quality === "Full" ? 384 : playing ? 192 : 320,
+        )
+      : undefined;
   const url = mediaUrl((proxy && asset.proxy) || asset.path);
   const filters = [
     looks.find((look) => look.id === (sampleLook ?? clip.look))?.css,
@@ -96,7 +116,8 @@ function Stream({
   }
 
   useEffect(() => {
-    synchronize();
+    synchronize(offset + 0.012 < previousOffset.current);
+    previousOffset.current = offset;
   });
   const style = {
     transform: `translate(${pose.x}%, ${pose.y}%) rotate(${pose.rotation}deg) scale(${(pose.scale / 100) * (clip.flipX ? -1 : 1)},${(pose.scale / 100) * (clip.flipY ? -1 : 1)})`,
@@ -105,6 +126,8 @@ function Stream({
         ? `inset(${crop}% ${Math.max(crop, (1 - progress) * 100)}% ${crop}% ${crop}%)`
         : undefined,
     opacity: alpha,
+    maskImage: matte ? `url("${matte}")` : undefined,
+    maskSize: matte ? "100% 100%" : undefined,
     filter: filters || undefined,
     objectFit: clip.fit,
     visibility: visible ? ("visible" as const) : ("hidden" as const),
@@ -156,6 +179,7 @@ export function Viewer({
   fit,
   sampleLook,
   selected,
+  maskEdit,
   seeding,
   onSeed,
 }: Props) {
@@ -164,7 +188,8 @@ export function Viewer({
     () => new Map(project.clips.map((clip) => [clip.id, clip])),
     [project.clips],
   );
-  for (const clip of project.clips) {
+  for (const original of project.clips) {
+    const clip = maskEdit?.clip.id === original.id ? maskEdit.clip : original;
     if (clip.start > time || endOf(clip) <= time) continue;
     const entries = active.get(clip.trackId);
     if (entries) entries.push(clip);
@@ -248,6 +273,9 @@ export function Viewer({
             clip.transition ? byId.get(clip.transition.from) : undefined,
           )}
           audioTail={audioTails.get(clip.id)}
+          width={project.width}
+          height={project.height}
+          quality={quality}
           sampleLook={selected === clip.id ? sampleLook : undefined}
         />,
       );
@@ -273,6 +301,14 @@ export function Viewer({
         }}
       >
         {layers}
+        {maskEdit && (
+          <MaskHandles
+            {...maskEdit}
+            time={time}
+            width={project.width}
+            height={project.height}
+          />
+        )}
       </div>
     </div>
   );

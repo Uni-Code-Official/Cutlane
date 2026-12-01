@@ -22,6 +22,8 @@ import {
 import { mediaUrl } from "./desktop";
 import {
   clamp,
+  editRange,
+  type Marker,
   cutPairs,
   transitionAt,
   durationOf,
@@ -69,6 +71,7 @@ type Props = {
   toggleTrack: (id: string, key: "muted" | "locked" | "hidden") => void;
   reorderTrack: (id: string, direction: number) => void;
   editTrack: (id: string) => void;
+  editMarker: (marker: Marker) => void;
   selectTransition: (id: string) => void;
   libraryDragging: boolean;
   selectedTransition: string | null;
@@ -88,11 +91,13 @@ export function Timeline({
   toggleTrack,
   reorderTrack,
   editTrack,
+  editMarker,
   selectTransition,
   libraryDragging,
   selectedTransition,
   selectKey,
 }: Props) {
+  const range = useMemo(() => editRange(project), [project]);
   const scroller = useRef<HTMLDivElement>(null);
   const gesture = useRef<Gesture | null>(null);
   const [scroll, setScroll] = useState({ left: 0, width: 1500 });
@@ -203,7 +208,11 @@ export function Timeline({
     let guide: number | null = null;
     if (snap && !event.altKey) {
       const candidates = snapEdges
-        .concat(current, 0)
+        .concat(
+          current,
+          0,
+          (project.markers ?? []).map((marker) => marker.at),
+        )
         .filter((x) => Math.abs(x - before) > 0.0001);
       const edge =
         g.mode === "move" ? [nextTime, nextTime + original.length] : [nextTime];
@@ -385,6 +394,45 @@ export function Timeline({
                 seekOn(event);
             }}
           >
+            {range && (
+              <div
+                className="timeline-range"
+                style={{
+                  left: range.start * pps,
+                  width: (range.end - range.start) * pps,
+                }}
+              />
+            )}
+            {(["rangeIn", "rangeOut"] as const).map(
+              (point) =>
+                project[point] != null && (
+                  <i
+                    key={point}
+                    className="range-boundary"
+                    style={{ left: Math.min(project[point]!, duration) * pps }}
+                    title={point === "rangeIn" ? "Range In" : "Range Out"}
+                  />
+                ),
+            )}
+            {project.markers?.map((marker) => (
+              <button
+                type="button"
+                key={marker.id}
+                className="timeline-marker"
+                style={{ left: marker.at * pps, background: marker.color }}
+                title={`${marker.name} · double-click to edit`}
+                aria-label={`Marker: ${marker.name}`}
+                onPointerDown={(event) => event.stopPropagation()}
+                onClick={() => seek(marker.at)}
+                onDoubleClick={() => editMarker(marker)}
+                onKeyDown={(event) => {
+                  if (event.key === "F2") {
+                    event.stopPropagation();
+                    editMarker(marker);
+                  }
+                }}
+              />
+            ))}
             {ticks.map((t) => (
               <span key={t} style={{ left: t * pps }}>
                 {t >= 3600

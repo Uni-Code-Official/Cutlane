@@ -1,5 +1,7 @@
 # Cutlane editing feature audit and implementation order
 
+Current release status is tracked in the [feature matrix](editor-feature-matrix.md).
+
 The screenshots establish the current panel problem and the requested ratio-menu placement. CapCut's public documentation and current editor manuals establish comparable workflows. This is a Cutlane backlog, with features grouped in build order. A checklist entry represents a distinct behavior or acceptance criterion. The status is updated against the implementation.
 
 ## Cutlane 0.3 implementation status
@@ -212,3 +214,9 @@ The screenshots establish the current panel problem and the requested ratio-menu
 - Kdenlive documents track controls and position on the timeline, resolution and frame-rate project settings, and proxy workflows. [Kdenlive timeline](https://docs.kdenlive.org/en/user_interface/timeline.html) · [Kdenlive project settings](https://docs.kdenlive.org/en/project_and_asset_management/project_settings.html) · [Kdenlive proxies](https://docs.kdenlive.org/en/project_and_asset_management/project_settings/proxy_settings.html)
 - Adobe documents separate controls for keyframes, effects and playback shortcuts. Resolve's Edit documentation covers media organization, editing, audio, transitions and effects. [Premiere keyframes](https://helpx.adobe.com/premiere/desktop/add-video-effects/control-effects-and-transitions-using-keyframes/about-keyframes.html) · [Premiere shortcuts](https://helpx.adobe.com/uk/premiere/desktop/get-started/keyboard-shortcuts/default-keyboard-shortcuts.html) · [DaVinci Resolve Edit](https://www.blackmagicdesign.com/products/davinciresolve/edit)
 - Tauri documents the Windows conflict between its native drop handler and frontend HTML5 dragging. Cutlane uses pointer events for in-app dragging and preserves the native handler for Explorer imports. [Tauri WebView options](https://v2.tauri.app/reference/javascript/api/namespacewebview/)
+
+## Masking research
+
+- CapCut documents geometric mask presets and position, size, rotation, feather and inversion controls. [CapCut masking](https://www.capcut.com/tools/mask-video-online)
+- Premiere documents feather, opacity, expansion and mask combinations. Resolve explains shape windows and their tracking workflow. [Premiere mask refinement](https://helpx.adobe.com/premiere/desktop/add-video-effects/work-with-masks/refining-and-combining-masks.html) · [Resolve Color](https://www.blackmagicdesign.com/products/davinciresolve/color)
+- Kdenlive documents alpha shape masks, compositing and a separate rotoscoping workflow. [Kdenlive masking](https://docs.kdenlive.org/en/compositing/masking_and_tracking/masking.html)

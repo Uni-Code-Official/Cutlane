@@ -1,3 +1,6 @@
+#[path = "masks.rs"]
+mod masks;
+
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::ffi::OsStr;
@@ -73,6 +76,9 @@ pub struct Clip {
     pub fade_in: f64,
     pub fade_out: f64,
     pub keys: Vec<Key>,
+    pub interpolation: Option<String>,
+    #[serde(default)]
+    pub masks: Vec<masks::Mask>,
     pub transition: Option<CutTransition>,
     pub exposure: Option<f64>,
     pub contrast: Option<f64>,
@@ -87,6 +93,21 @@ pub struct Clip {
 }
 
 #[derive(Deserialize, Serialize)]
+pub struct Marker {
+    pub id: String,
+    pub at: f64,
+    pub name: String,
+    pub color: String,
+}
+
+#[derive(Clone, Copy, Deserialize)]
+pub struct ExportRange {
+    pub start: f64,
+    pub end: f64,
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct Project {
     pub version: u32,
     pub name: String,
@@ -96,6 +117,10 @@ pub struct Project {
     pub assets: Vec<Asset>,
     pub tracks: Vec<Track>,
     pub clips: Vec<Clip>,
+    #[serde(default)]
+    pub markers: Vec<Marker>,
+    pub range_in: Option<f64>,
+    pub range_out: Option<f64>,
 }
 
 impl Project {
@@ -104,6 +129,19 @@ impl Project {
             .iter()
             .map(|c| c.start + c.length)
             .fold(0.0, f64::max)
+    }
+
+    pub fn validate_range(&self, range: ExportRange) -> Result<()> {
+        let length = range.end - range.start;
+        if !range.start.is_finite()
+            || !range.end.is_finite()
+            || range.start < 0.0
+            || range.end > self.duration() + 0.0001
+            || length < 1.0 / self.fps as f64 - 0.0001
+        {
+            return Err("Set valid In and Out points before exporting a range.".into());
+        }
+        Ok(())
     }
 
     pub fn validate(&self) -> Result<()> {
@@ -446,8 +484,10 @@ fn motion(clip: &Clip, at: &str, base: f64, value: fn(&Key) -> Option<f64>) -> S
     let mut segments = vec![];
     for (next, to) in points.into_iter().skip(1) {
         if next > time {
-            let slope = (to - pos) / (next - time);
-            segments.push((next, format!("({pos}+({at}-{time})*({slope}))")));
+            segments.push((
+                next,
+                masks::segment(clip.interpolation.as_deref(), at, time, next, pos, to),
+            ));
         }
         time = next;
         pos = to;
@@ -467,7 +507,7 @@ pub struct Graph {
 }
 
 impl Graph {
-    pub fn build(project: &Project, work: &Path) -> Result<Self> {
+    pub fn build(project: &Project, work: &Path, range: Option<ExportRange>) -> Result<Self> {
         project.validate()?;
         let duration = project.duration();
         if duration <= 0.0 {
@@ -613,7 +653,11 @@ impl Graph {
                     let scale = motion(clip, "t", clip.scale.clamp(5.0, 400.0), |k| {
                         k.scale.map(|v| v.clamp(5.0, 400.0))
                     });
-                    edits.push(format!("scale=w='max(2,trunc(iw*({scale})/200)*2)':h='max(2,trunc(ih*({scale})/200)*2)':eval=frame"));
+                    let matte_graph = masks::graph(&clip.masks, w, h, fps, length);
+                    let scaled=format!("scale=w='max(2,trunc(iw*({scale})/200)*2)':h='max(2,trunc(ih*({scale})/200)*2)':eval=frame");
+                    if matte_graph.is_none() {
+                        edits.push(scaled.clone());
+                    }
                     edits.extend(
                         visual_filters(&clip.look, &clip.effects)
                             .into_iter()
@@ -632,13 +676,30 @@ impl Graph {
                     if temperature != 0.0 {
                         edits.push(format!("colorbalance=rs={temperature}:bs={}", -temperature));
                     }
+                    edits.push("format=rgba".into());
+                    let input_label = if let Some(matte) = matte_graph {
+                        if clip.fit != "cover" {
+                            edits.push(format!("pad={w}:{h}:(ow-iw)/2:(oh-ih)/2:color=black@0"));
+                        }
+                        graph.push(format!(
+                            "[{input}:v:0]{},split=2[orig{i}][getalpha{i}]",
+                            edits.join(",")
+                        ));
+                        graph.push(format!("[getalpha{i}]alphaextract,setsar=1[alpha{i}]"));
+                        graph.push(format!("{matte}[matte{i}]"));
+                        graph.push(format!("[alpha{i}][matte{i}]blend=all_mode=multiply:shortest=1[maskedalpha{i}]"));
+                        graph.push(format!("[orig{i}][maskedalpha{i}]alphamerge[masked{i}]"));
+                        edits = vec![scaled];
+                        format!("masked{i}")
+                    } else {
+                        format!("{input}:v:0")
+                    };
                     if clip.flip_x == Some(true) {
                         edits.push("hflip".into());
                     }
                     if clip.flip_y == Some(true) {
                         edits.push("vflip".into());
                     }
-                    edits.push("format=rgba".into());
                     if clip.rotation != 0.0 || clip.keys.iter().any(|key| key.rotation.is_some()) {
                         let angle = motion(clip, "t", clip.rotation, |key| key.rotation);
                         // Bound the canvas for animated angles without retaining transparent GPU-sized buffers.
@@ -689,7 +750,7 @@ impl Graph {
                         ));
                     }
                     edits.push(format!("setpts=PTS-STARTPTS+{start:.6}/TB"));
-                    graph.push(format!("[{input}:v:0]{}[vid{i}]", edits.join(",")));
+                    graph.push(format!("[{input_label}]{}[vid{i}]", edits.join(",")));
                     let x = motion(clip, &format!("(t-{start:.6})"), clip.x, |k| k.x);
                     let y = motion(clip, &format!("(t-{start:.6})"), clip.y, |k| k.y);
                     graph.push(format!("[{previous}][vid{i}]overlay=x='(W-w)/2+W*({x})/100':y='(H-h)/2+H*({y})/100':eof_action=pass:repeatlast=0:enable='{enable}'[stage{i}]"));
@@ -744,19 +805,30 @@ impl Graph {
                 }
             }
         }
-        graph.push(format!("[{previous}]format=yuv420p[vout]"));
+        let (video_trim, audio_trim, output_duration) = if let Some(range) = range {
+            project.validate_range(range)?;
+            let (start, end) = (range.start, range.end);
+            (
+                format!("trim=start={start:.6}:end={end:.6},setpts=PTS-STARTPTS,"),
+                format!(",atrim=start={start:.6}:end={end:.6},asetpts=PTS-STARTPTS"),
+                end - start,
+            )
+        } else {
+            (String::new(), String::new(), duration)
+        };
+        graph.push(format!("[{previous}]{video_trim}format=yuv420p[vout]"));
         if audio.is_empty() {
             graph.push(format!(
-                "anullsrc=r=48000:cl=stereo,atrim=duration={duration:.6}[aout]"
+                "anullsrc=r=48000:cl=stereo,atrim=duration={duration:.6}{audio_trim}[aout]"
             ));
         } else {
-            graph.push(format!("{}amix=inputs={}:duration=longest:normalize=0,alimiter=limit=.95:latency=1,apad,atrim=duration={duration:.6}[aout]",
-                audio.join(""),audio.len()));
+            graph.push(format!("{}amix=inputs={}:duration=longest:normalize=0,alimiter=limit=.95:latency=1,apad,atrim=duration={duration:.6}{audio_trim}[aout]",
+                audio.join(""), audio.len()));
         }
         Ok(Self {
             inputs,
             filters: graph.join(";\n"),
-            duration,
+            duration: output_duration,
         })
     }
 }
@@ -788,6 +860,7 @@ pub fn export_project(
     project: &Project,
     output: &Path,
     quality: &str,
+    range: Option<ExportRange>,
     stop: &std::sync::atomic::AtomicBool,
     report: impl Fn(f64),
 ) -> Result<String> {
@@ -806,7 +879,7 @@ pub fn export_project(
         return Err("Choose a different file name to preserve your source media.".into());
     }
     let work = tempfile::tempdir().map_err(str_error)?;
-    let graph = Graph::build(project, work.path())?;
+    let graph = Graph::build(project, work.path(), range)?;
     fs::write(work.path().join("timeline.ffgraph"), &graph.filters).map_err(str_error)?;
     let pending = tempfile::Builder::new()
         .suffix(".mp4")

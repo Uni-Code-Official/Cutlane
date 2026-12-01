@@ -1400,3 +1400,118 @@ p {
   height: 100%;
   background: #08090a;
 }
+
+.mask-panel .field {
+  margin-block: 2px;
+}
+.mask-shapes {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 6px;
+  margin-bottom: 8px;
+}
+.mask-shapes button {
+  min-height: 42px;
+  justify-content: flex-start;
+  padding-inline: 8px;
+  border-color: var(--edge);
+  background: #22262c;
+}
+.mask-shapes svg {
+  color: var(--gold);
+}
+.mask-actions {
+  display: flex;
+  gap: 4px;
+  flex-wrap: wrap;
+  margin: 5px 0;
+}
+.mask-actions button {
+  min-height: 24px;
+  padding: 3px 6px;
+  border-color: var(--edge);
+  color: var(--soft);
+}
+.mask-actions button.on {
+  color: var(--gold);
+}
+.mask-guide {
+  position: absolute;
+  inset: 0;
+  height: 100%;
+  width: 100%;
+  overflow: visible;
+  pointer-events: none;
+  z-index: 5;
+}
+.mask-outline {
+  fill: none;
+  stroke: #f2cc85;
+  stroke-width: 2;
+}
+.mask-outline > * {
+  vector-effect: non-scaling-stroke;
+  stroke-dasharray: 5 3;
+}
+.mask-handle {
+  pointer-events: all;
+  touch-action: none;
+  stroke: #20190d;
+  stroke-width: 1;
+  fill: #f0c77c;
+  vector-effect: non-scaling-stroke;
+}
+.mask-move {
+  cursor: move;
+}
+.mask-size {
+  cursor: nwse-resize;
+}
+.range-tools {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+}
+.range-tools button {
+  font-size: 11px;
+  padding-inline: 4px;
+}
+.timeline-range {
+  position: absolute;
+  inset-block: 2px;
+  background: #bea77928;
+  border: 1px solid #ccb07384;
+  pointer-events: none;
+}
+.range-boundary {
+  position: absolute;
+  inset-block: 0;
+  width: 2px;
+  background: #dfc486;
+  pointer-events: none;
+}
+.timeline-marker {
+  z-index: 2;
+  position: absolute;
+  bottom: 1px;
+  width: 9px;
+  min-height: 11px;
+  height: 11px;
+  padding: 0;
+  transform: translateX(-50%);
+  clip-path: polygon(0 0, 100% 0, 100% 59%, 50% 100%, 0 59%);
+}
+.timeline-marker:hover {
+  filter: brightness(1.35);
+}
+@media (max-width: 1100px) {
+  .range-tools .icon-button {
+    width: 22px;
+  }
+  .timeline-tools {
+    gap: 1px;
+  }
+  .timeline-tools .tool-text {
+    padding-inline: 4px;
+  }
+}

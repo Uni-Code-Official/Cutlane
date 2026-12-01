@@ -1,7 +1,7 @@
 import { convertFileSrc, invoke, isTauri } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { getCurrentWebview } from "@tauri-apps/api/webview";
-import type { Asset, Job, Project } from "./model";
+import type { Asset, EditRange, Job, Project } from "./model";
 
 export const desktop = isTauri();
 export const mediaUrl = (path?: string) =>
@@ -20,8 +20,11 @@ export const openProject = () =>
 export const backupProject = (project: Project) =>
   invoke<void>("backup_project", { project });
 export const recoverProject = () => invoke<Project | null>("recover_project");
-export const startExport = (project: Project, quality: string) =>
-  invoke<string | null>("start_export", { project, quality });
+export const startExport = (
+  project: Project,
+  quality: string,
+  range?: EditRange,
+) => invoke<string | null>("start_export", { project, quality, range });
 export const cancelJob = (id: string) => invoke<void>("cancel_job", { id });
 export const createProxy = (asset: Asset) =>
   invoke<Asset>("create_proxy", { asset });
