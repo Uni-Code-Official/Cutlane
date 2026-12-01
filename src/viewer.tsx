@@ -1,8 +1,11 @@
+import { activeGrades, GradeEffects } from "./grade";
+import { MoveDiagonal2 } from "lucide-react";
 import { maskAlphaAt, previewMatte } from "./mask";
 import { MaskHandles, type MaskEdit } from "./mask-handles";
 import {
   useEffect,
   useMemo,
+  useId,
   useRef,
   useState,
   type PointerEvent,
@@ -34,7 +37,8 @@ type Props = {
   onSeed: (x: number, y: number) => void;
   textDraft?: { id: string; value: string };
   onSelect: (id: string) => void;
-  onMove: (id: string, change: Pick<Clip, "x" | "y">) => void;
+  onMove: (id: string, change: Partial<Clip>) => void;
+  bypassGrade?: boolean;
 };
 
 function Stream({
@@ -53,6 +57,7 @@ function Stream({
   quality,
   hitKey,
   focused,
+  bypassGrade,
 }: {
   clip: Clip;
   width: number;
@@ -69,9 +74,19 @@ function Stream({
   sampleLook?: string;
   hitKey: string;
   focused: boolean;
+  bypassGrade?: boolean;
 }) {
   const media = useRef<HTMLMediaElement | null>(null);
   const previousOffset = useRef(offset);
+  const filterId = useId();
+  const grades = useMemo(
+    () => (bypassGrade ? [] : activeGrades(clip)),
+    [clip.grades, bypassGrade],
+  );
+  const [cors, setCors] = useState(true);
+  const gradeFilter = grades.length ? (
+    <GradeEffects grades={grades} id={filterId} />
+  ) : null;
   const pose = poseAt(clip, offset);
   const progress = transition ? clamp(offset / transition.duration, 0, 1) : 1;
   const alpha =
@@ -98,6 +113,7 @@ function Stream({
       ? `sepia(${Math.abs(clip.temperature) * 0.002}) hue-rotate(${clip.temperature < 0 ? 170 : 0}deg)`
       : undefined,
     ...clip.effects.map((id) => effects.find((fx) => fx.id === id)?.css),
+    grades.length ? `url("#${filterId}")` : undefined,
   ]
     .filter(Boolean)
     .join(" ");
@@ -146,14 +162,19 @@ function Stream({
   };
   if (asset.kind === "image")
     return visible ? (
-      <img
-        className={`viewer-layer ${focused ? "viewer-selected" : ""}`}
-        data-view-key={hitKey}
-        draggable={false}
-        src={url}
-        style={style}
-        alt=""
-      />
+      <>
+        {gradeFilter}
+        <img
+          className={`viewer-layer ${focused ? "viewer-selected" : ""}`}
+          data-view-key={hitKey}
+          draggable={false}
+          src={url}
+          crossOrigin={cors ? "anonymous" : undefined}
+          onError={() => setCors(false)}
+          style={style}
+          alt=""
+        />
+      </>
     ) : null;
   if (asset.kind === "audio")
     return audible ? (
@@ -168,20 +189,25 @@ function Stream({
     ) : null;
   if (!visible && !audible) return null;
   return (
-    <video
-      className={`viewer-layer ${focused ? "viewer-selected" : ""}`}
-      data-view-key={visible ? hitKey : undefined}
-      draggable={false}
-      src={url}
-      style={style}
-      muted={!audible}
-      playsInline
-      preload="auto"
-      ref={(element) => {
-        media.current = element;
-      }}
-      onLoadedMetadata={() => synchronize(true)}
-    />
+    <>
+      {gradeFilter}
+      <video
+        className={`viewer-layer ${focused ? "viewer-selected" : ""}`}
+        data-view-key={visible ? hitKey : undefined}
+        draggable={false}
+        src={url}
+        crossOrigin={cors ? "anonymous" : undefined}
+        onError={() => setCors(false)}
+        style={style}
+        muted={!audible}
+        playsInline
+        preload="auto"
+        ref={(element) => {
+          media.current = element;
+        }}
+        onLoadedMetadata={() => synchronize(true)}
+      />
+    </>
   );
 }
 
@@ -199,13 +225,19 @@ export function Viewer({
   textDraft,
   onSelect,
   onMove,
+  bypassGrade,
 }: Props) {
   const entries = useMemo(() => renderClips(project), [project]);
   const assets = useMemo(
     () => new Map(project.assets.map((asset) => [asset.id, asset])),
     [project.assets],
   );
-  const [draft, setDraft] = useState<{ key: string; x: number; y: number }>();
+  const [draft, setDraft] = useState<{
+    key: string;
+    x?: number;
+    y?: number;
+    fontSize?: number;
+  }>();
   const gesture = useRef<{
     key: string;
     id: string;
@@ -214,7 +246,8 @@ export function Viewer({
     y: number;
     bounds: DOMRect;
     pose: { x: number; y: number };
-    last?: Pick<Clip, "x" | "y">;
+    resize?: { x: number; y: number; radius: number; size: number };
+    last?: Partial<Clip>;
   } | null>(null);
   const visibleEntries = new Map(
     entries
@@ -232,6 +265,39 @@ export function Viewer({
       return;
     }
     if (maskEdit?.draw) return;
+    const handle =
+      event.target instanceof Element
+        ? event.target.closest("[data-title-resize]")
+        : null;
+    if (handle) {
+      const title = handle.closest<HTMLElement>("[data-view-key]");
+      const entry = title && visibleEntries.get(title.dataset.viewKey ?? "");
+      if (!entry || entry.track.locked || entry.groups.length) return;
+      const rect = title!.getBoundingClientRect();
+      const x = rect.left + rect.width / 2,
+        y = rect.top + rect.height / 2;
+      event.preventDefault();
+      event.currentTarget.setPointerCapture(event.pointerId);
+      gesture.current = {
+        key: entry.key,
+        id: entry.owner,
+        pointer: event.pointerId,
+        x: event.clientX,
+        y: event.clientY,
+        pose: entry.clip,
+        bounds,
+        resize: {
+          x,
+          y,
+          radius: Math.max(
+            1,
+            Math.hypot(event.clientX - x, event.clientY - y),
+          ),
+          size: entry.clip.fontSize,
+        },
+      };
+      return;
+    }
     for (const element of document.elementsFromPoint(
       event.clientX,
       event.clientY,
@@ -303,10 +369,23 @@ export function Viewer({
     const dx = event.clientX - g.x,
       dy = event.clientY - g.y;
     if (!g.last && Math.hypot(dx, dy) < 2) return;
-    g.last = {
-      x: clamp(g.pose.x + (dx * 100) / g.bounds.width, -150, 150),
-      y: clamp(g.pose.y + (dy * 100) / g.bounds.height, -150, 150),
-    };
+    g.last = g.resize
+      ? {
+          fontSize: clamp(
+            (g.resize.size *
+              Math.hypot(
+                event.clientX - g.resize.x,
+                event.clientY - g.resize.y,
+              )) /
+              g.resize.radius,
+            1,
+            30,
+          ),
+        }
+      : {
+          x: clamp(g.pose.x + (dx * 100) / g.bounds.width, -150, 150),
+          y: clamp(g.pose.y + (dy * 100) / g.bounds.height, -150, 150),
+        };
     setDraft({ key: g.key, ...g.last });
   }
 
@@ -333,85 +412,113 @@ export function Viewer({
         onPointerUp={(event) => finish(event, true)}
         onLostPointerCapture={(event) => finish(event, false)}
       >
-        {[...visibleEntries.values()].map(
-          ({ clip: original, track, owner, key, cut, audioTail }) => {
-            const offset = time - original.start;
-            const edited =
-              maskEdit?.clip.id === key ? maskEdit.clip : original;
-            const moving = draft?.key === key ? draft : undefined;
-            const clip = moving
-              ? {
-                  ...edited,
-                  x: moving.x,
-                  y: moving.y,
-                  keys: edited.keys.map(({ x: _x, y: _y, ...key }) => key),
-                }
-              : edited;
-            const focused = selected === owner && !maskEdit && !playing;
-            if (track.kind === "effect") {
-              if (track.hidden) return null;
-              const filter = [...clip.effects, clip.look]
-                .map(
-                  (id) =>
-                    effects.find((effect) => effect.id === id)?.css ??
-                    looks.find((look) => look.id === id)?.css,
-                )
-                .filter(Boolean)
-                .join(" ");
-              return filter ? (
-                <div
-                  className="viewer-effect"
-                  key={key}
-                  style={{ backdropFilter: filter }}
-                />
-              ) : null;
-            }
-            if (track.kind === "text") {
-              const content =
-                textDraft?.id === key ? textDraft.value : clip.text;
-              if (track.hidden || !content) return null;
-              const pose = poseAt(clip, offset);
+        {paintGroups(
+          [...visibleEntries.values()].map((entry) => ({
+            groups: entry.groups,
+            node: (() => {
+              const {
+                clip: original,
+                track,
+                owner,
+                key,
+                cut,
+                audioTail,
+              } = entry;
+              const offset = time - original.start;
+              const edited =
+                maskEdit?.clip.id === key ? maskEdit.clip : original;
+              const moving = draft?.key === key ? draft : undefined;
+              const clip = moving
+                ? {
+                    ...edited,
+                    x: moving.x ?? edited.x,
+                    y: moving.y ?? edited.y,
+                    fontSize: moving.fontSize ?? edited.fontSize,
+                    keys:
+                      moving.x == null
+                        ? edited.keys
+                        : edited.keys.map(({ x: _x, y: _y, ...key }) => key),
+                  }
+                : edited;
+              const focused = selected === owner && !maskEdit && !playing;
+              if (track.kind === "effect") {
+                if (track.hidden) return null;
+                const filter = [...clip.effects, clip.look]
+                  .map(
+                    (id) =>
+                      effects.find((effect) => effect.id === id)?.css ??
+                      looks.find((look) => look.id === id)?.css,
+                  )
+                  .filter(Boolean)
+                  .join(" ");
+                return filter ? (
+                  <div
+                    className="viewer-effect"
+                    key={key}
+                    style={{ backdropFilter: filter }}
+                  />
+                ) : null;
+              }
+              if (track.kind === "text") {
+                const content =
+                  textDraft?.id === key ? textDraft.value : clip.text;
+                if (track.hidden || !content) return null;
+                const pose = poseAt(clip, offset);
+                return (
+                  <div
+                    key={key}
+                    className={`viewer-title ${focused ? "viewer-selected" : ""}`}
+                    data-view-key={key}
+                    style={{
+                      left: `${50 + pose.x}%`,
+                      top: `${50 + pose.y}%`,
+                      color: clip.color,
+                      fontSize: `${clip.fontSize}cqh`,
+                      transform: `translate(-50%,-50%) rotate(${pose.rotation}deg) scale(${pose.scale / 100})`,
+                      opacity: opacityAt(clip, offset),
+                    }}
+                  >
+                    {content}
+                    {focused && !track.locked && owner === original.id && (
+                      <button
+                        type="button"
+                        className="title-resize"
+                        data-title-resize
+                        aria-label="Drag to resize title"
+                        title="Drag to resize title"
+                      >
+                        <MoveDiagonal2 size={12} />
+                      </button>
+                    )}
+                  </div>
+                );
+              }
+              const asset = assets.get(clip.assetId ?? "");
+              if (!asset) return null;
               return (
-                <div
+                <Stream
                   key={key}
-                  className={`viewer-title ${focused ? "viewer-selected" : ""}`}
-                  data-view-key={key}
-                  style={{
-                    left: `${50 + pose.x}%`,
-                    top: `${50 + pose.y}%`,
-                    color: clip.color,
-                    fontSize: `${clip.fontSize}cqh`,
-                    transform: `translate(-50%,-50%) rotate(${pose.rotation}deg) scale(${pose.scale / 100})`,
-                    opacity: opacityAt(clip, offset),
-                  }}
-                >
-                  {content}
-                </div>
+                  hitKey={key}
+                  focused={focused}
+                  clip={clip}
+                  bypassGrade={bypassGrade}
+                  asset={asset}
+                  offset={offset}
+                  playing={playing}
+                  visible={track.kind === "video" && !track.hidden}
+                  audible={!track.muted && asset.audio}
+                  proxy={quality !== "Full"}
+                  transition={cut}
+                  audioTail={audioTail}
+                  width={project.width}
+                  height={project.height}
+                  quality={quality}
+                  sampleLook={selected === owner ? sampleLook : undefined}
+                />
               );
-            }
-            const asset = assets.get(clip.assetId ?? "");
-            if (!asset) return null;
-            return (
-              <Stream
-                key={key}
-                hitKey={key}
-                focused={focused}
-                clip={clip}
-                asset={asset}
-                offset={offset}
-                playing={playing}
-                visible={track.kind === "video" && !track.hidden}
-                audible={!track.muted && asset.audio}
-                proxy={quality !== "Full"}
-                transition={cut}
-                audioTail={audioTail}
-                width={project.width}
-                height={project.height}
-                quality={quality}
-                sampleLook={selected === owner ? sampleLook : undefined}
-              />
-            );
-          },
+            })(),
+          })),
+          !!bypassGrade,
         )}
         {maskEdit && (
           <MaskHandles
@@ -425,4 +532,56 @@ export function Viewer({
       </div>
     </div>
   );
+}
+
+function GradeGroup({
+  clip,
+  bypass,
+  children,
+}: {
+  clip: Clip;
+  bypass: boolean;
+  children: React.ReactNode;
+}) {
+  const id = useId();
+  const grades = useMemo(
+    () => (bypass ? [] : activeGrades(clip)),
+    [clip.grades, bypass],
+  );
+  const filter = grades.length
+    ? `url("#${id}")`
+    : clip.compound?.tracks.some((track) => track.kind === "effect")
+      ? "opacity(1)"
+      : undefined;
+  return (
+    <div className="viewer-group" style={{ filter }}>
+      {!!grades.length && <GradeEffects grades={grades} id={id} />}
+      {children}
+    </div>
+  );
+}
+
+function paintGroups(
+  items: { groups: Clip[]; node: React.ReactNode }[],
+  bypass: boolean,
+  depth = 0,
+): React.ReactNode[] {
+  const result: React.ReactNode[] = [];
+  let i = 0;
+  while (i < items.length) {
+    const group = items[i].groups[depth];
+    if (!group) {
+      result.push(items[i++].node);
+      continue;
+    }
+    let end = i + 1;
+    while (end < items.length && items[end].groups[depth] === group) end++;
+    result.push(
+      <GradeGroup key={group.id} clip={group} bypass={bypass}>
+        {paintGroups(items.slice(i, end), bypass, depth + 1)}
+      </GradeGroup>,
+    );
+    i = end;
+  }
+  return result;
 }

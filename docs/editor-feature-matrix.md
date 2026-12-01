@@ -7,10 +7,10 @@ This matrix tracks 204 features and acceptance criteria from Cutlane's editor au
 | 1. Media import and organization | 18 | 2 | 4 |
 | 2. Tracks, layers and timeline editing | 34 | 4 | 8 |
 | 3. Clip properties, canvas and viewer | 26 | 4 | 10 |
-| 4. Keyframes, transitions and effects | 26 | 5 | 9 |
-| 5. Editor completeness, export and performance | 7 | 9 | 14 |
+| 4. Keyframes, transitions and effects | 26 | 8 | 6 |
+| 5. Editor completeness, export and performance | 7 | 10 | 13 |
 | 6. Masking and editing workflow details | 21 | 1 | 2 |
-| **Total** | **132** | **25** | **47** |
+| **Total** | **132** | **29** | **43** |
 
 ## 1. Media import and organization
 
@@ -77,7 +77,7 @@ This matrix tracks 204 features and acceptance criteria from Cutlane's editor au
 | 054 | Toggle thumbnails or waveforms on dense timelines. | Open |  |
 | 055 | Add box and multi-selection. | Partial | Ctrl/Shift-click selects multiple clips. Box selection is open. |
 | 056 | Add linked audio/video selections. | Open |  |
-| 057 | Group and ungroup clips. | Available | Create or break apart an audio/visual compound clip from the clip context menu. |
+| 057 | Group and ungroup clips. | Available | Create, open, rename, grade or break apart audio/visual compounds. |
 | 058 | Lift a range without closing the gap. | Partial | Delete and trim work on clips. Marked-range lift is open. |
 | 059 | Extract a range and close the gap. | Open |  |
 | 060 | Add slip and slide tools. | Open |  |
@@ -155,7 +155,7 @@ This matrix tracks 204 features and acceptance criteria from Cutlane's editor au
 | 122 | Add an editable Bezier curve and easing presets. | Partial | Smooth/Hold/Linear presets exist. Curve editing is open. |
 | 123 | Add keyframe copy, paste and multi-selection. | Open |  |
 | 124 | Add an in/out animation preset library. | Open |  |
-| 125 | Support speed curves and ramp handles. | Open |  |
+| 125 | Support speed curves and ramp handles. | Partial | Master and RGB curves are available. HSL curves are open. |
 | 126 | Drag a transition preset onto a shared cut. | Available |  |
 | 127 | Support video to video transitions. | Available |  |
 | 128 | Support video to image and image to video transitions. | Available |  |
@@ -178,8 +178,8 @@ This matrix tracks 204 features and acceptance criteria from Cutlane's editor au
 | 145 | Add effect amount where the effect supports it. | Open |  |
 | 146 | Add clip-level color correction. | Available |  |
 | 147 | Add temperature, tint and exposure controls. | Partial | Temperature and exposure exist. Tint is open. |
-| 148 | Add HSL channels and curves. | Open |  |
-| 149 | Add LUT import and scopes. | Open |  |
+| 148 | Add HSL channels and curves. | Partial | Master and RGB curves are available. HSL curves are open. |
+| 149 | Add LUT import and scopes. | Partial | Waveform, parade, histogram and vectorscope sample the selected source. LUT import is open. |
 | 150 | Save reusable effect presets. | Open |  |
 
 ## 5. Editor completeness, export and performance
@@ -215,7 +215,7 @@ This matrix tracks 204 features and acceptance criteria from Cutlane's editor au
 | 177 | Keep an installer and portable Windows build in CI. | Available |  |
 | 178 | Exercise a real edited project during Windows CI. | Available |  |
 | 179 | Add subject tracking review, re-seed and confidence gaps. | Partial | The Windows build includes the local runtime. Confidence review and guided reseeding are open. |
-| 180 | Add professional interchange and optional multi-sequence projects. | Open |  |
+| 180 | Add professional interchange and optional multi-sequence projects. | Partial | Independent timelines and nested compounds save in one project. Interchange is open. |
 
 ## 6. Masking and editing workflow details
 

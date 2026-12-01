@@ -334,3 +334,76 @@ fn trimmed_compound_exports_custom_mask_and_layer_effect_order() {
     assert!(samples[20_000..35_000].iter().any(|amp| *amp > 1000));
     assert!(samples[55_000..65_000].iter().all(|amp| *amp < 20));
 }
+
+#[test]
+fn compound_grade_is_isolated_and_still_export_uses_the_active_sequence() {
+    let work = tempfile::tempdir().unwrap();
+    let tools = Ffmpeg::locate(None);
+    let make = |name: &str, color: &str| {
+        let path = work.path().join(name);
+        let status = media::quiet_cmd(&tools.ffmpeg)
+            .args([
+                "-v",
+                "error",
+                "-y",
+                "-f",
+                "lavfi",
+                "-i",
+                &format!("color={color}:s=320x240"),
+                "-frames:v",
+                "1",
+                "-threads",
+                "1",
+            ])
+            .arg(&path)
+            .status()
+            .unwrap();
+        assert!(status.success());
+        tools.probe(&path, name.into(), work.path()).unwrap()
+    };
+    let red = make("red.png", "red");
+    let blue = make("blue.png", "blue");
+    let hidden_title = clip("animated title", "titles", "", 0.0, 1.0);
+    let mut title = hidden_title;
+    title["text"] = json!("Hello");
+    title["scale"] = json!(80);
+    title["x"] = json!(160);
+    title["keys"] = json!([{"at":0.5,"scale":100,"opacity":100}]);
+    let mut actor = clip("actor", "inside", "blue.png", 0.0, 1.0);
+    actor["scale"] = json!(45);
+    let mut group = clip("compound", "group", "", 0.0, 1.0);
+    group["compound"] = json!({"duration":1,"tracks":[track("inside","video")],"clips":[actor],"markers":[{"id":"m","at":0,"name":"Beat","color":"#CCCCCC"}]});
+    group["grades"] = json!([{
+        "id":"desaturate","enabled":true,"lift":[0,0,0],"gamma":[1,1,1],"gain":[1,1,1],"exposure":0,"saturation":0,"hue":11,
+        "curves":{"all":[[0.25,0.3]],"red":[],"green":[],"blue":[]}
+    }]);
+    let original = json!({
+        "version":1,"name":"Grading","width":320,"height":240,"fps":24,"assets":[red,blue],
+        "tracks":[track("titles","text"),track("group","video"),track("plate","video")],
+        "clips":[title,group,clip("background","plate","red.png",0.0,1.0)],
+        "sequences":[{"id":"cut2","name":"Second cut","tracks":[track("video","video")],"clips":[clip("alternate","video","blue.png",0.0,1.0)]}]
+    });
+    let project: Project = serde_json::from_value(original).unwrap();
+    let reopened: Project = serde_json::from_slice(&serde_json::to_vec(&project).unwrap()).unwrap();
+    assert_eq!(reopened.sequences[0].name, "Second cut");
+    assert_eq!(
+        reopened.clips[1].compound.as_ref().unwrap().markers[0].name,
+        "Beat"
+    );
+    let still = work.path().join("grade.png");
+    media::export_still(&tools, &reopened, &still, 0.5).unwrap();
+    let rgb = frame(&tools, "0", &still);
+    let center = (120 * 320 + 160) * 3;
+    let side = (120 * 320 + 30) * 3;
+    assert!(
+        rgb[center] > 15
+            && rgb[center].abs_diff(rgb[center + 1]) < 10
+            && rgb[center].abs_diff(rgb[center + 2]) < 10,
+        "compound center was {:?}",
+        &rgb[center..center + 3]
+    );
+    assert!(
+        rgb[side] > 210 && rgb[side + 1] < 30 && rgb[side + 2] < 30,
+        "grade spilled onto a lower layer"
+    );
+}

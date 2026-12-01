@@ -6,6 +6,16 @@ Cutlane is a local Windows video editor for smaller PCs. The workspace includes 
 
 Open the latest successful [Build Windows editor run](https://github.com/motionedits246-max/Cutlane/actions/workflows/build-windows.yml). Download **Cutlane-Windows-x64-Setup** to install, or **Cutlane-Windows-x64-EXE** for the portable package. Extract all files and keep the `media-tools` and `tracking` folders beside the portable executable.
 
+## Home and workspaces
+
+Cutlane opens Home with recent projects, the latest recovery draft and entry points for photo editing, object tracking and motion graphics. The photo editor uses the active timeline for framing, masks, rotation and color. Save PNG renders the current frame from the active timeline. Motion title templates include scale and lower-third reveals.
+
+Use **+** on the timeline tab strip to add an independent timeline. Double-click a compound clip to edit its contents. The **Compound clips** manager lists placements across the project and can rename or open them. MP4 and PNG export use the active timeline. Project files keep all timelines and share imported media and canvas settings.
+
+Use **Ctrl+C**, **Ctrl+V**, **Ctrl+D** and **Ctrl+A** for timeline copy, paste, duplicate and select all. **Ctrl+G** creates a compound. The keyboard icon opens editable bindings. Use trackpad pinch or **Ctrl+wheel** over the timeline to zoom, and two-finger scrolling to pan. The **+** at the seam between adjacent clips opens the transition picker.
+
+The **Color** workspace supports serial grades on individual visual clips and compounds. It includes lift, gamma and gain wheels and RGB values, exposure, contrast, temperature, tint, saturation, hue, linked and per-channel curves, a preview bypass and four source scopes. Scopes sample source media available to the viewer.
+
 ## Editing
 
 Cutlane supports pointer-based asset drops on Windows. Drag between rows or onto the new-track area to make a layer. The highest visual track renders in front. Drop a Cross Dissolve or Wipe Right on the cut between two adjacent video or image clips. Drag an effect to create a timed layer that affects the tracks below it, or select a visual clip and click the effect to attach it to that clip. Drag a text preset onto a title track, type in the inspector and move the text directly in the viewer. The Ratio button beneath the viewer opens aspect presets, a resolution row and custom dimensions.
@@ -27,7 +37,7 @@ The [204-item feature matrix](docs/editor-feature-matrix.md) tracks what is avai
 
 ## Tracking
 
-Windows installers and portable builds include the OpenCV tracking runtime. In the Motion tab, choose **Track person**, then select the person in the viewer. Tracking runs locally and creates editable framing keyframes. For a source checkout, install the requirements into the Python environment used by Cutlane.
+Windows installers and portable builds include the OpenCV tracking runtime. In the Motion tab, choose **Track person**, then select the person in the viewer. Use **Track object** for a textured point on any visible object. Tracking runs locally and creates editable framing keyframes. For a source checkout, install the requirements into the Python environment used by Cutlane.
 
 ```powershell
 python -m pip install -r tracking/requirements.txt

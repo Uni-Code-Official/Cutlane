@@ -19,6 +19,22 @@ export const textPresets = [
     y: 37,
   },
   {
+    id: "pop",
+    label: "Scale reveal",
+    sample: "Title reveal",
+    color: "#f3d7a6",
+    size: 9,
+    y: 0,
+  },
+  {
+    id: "slide",
+    label: "Lower third",
+    sample: "Lower third",
+    color: "#dbf3ed",
+    size: 6,
+    y: 34,
+  },
+  {
     id: "card",
     label: "Title card",
     sample: "Chapter 01",
@@ -56,12 +72,13 @@ export function Presets({
   const [category, setCategory] = useState("All");
   const categories =
     kind === "text"
-      ? ["All", "Titles", "Captions"]
+      ? ["All", "Titles", "Captions", "Motion"]
       : ["All", "Between clips", "Fades"];
   const cards = kind === "text" ? textPresets : transitionPresets;
   return (
     <div className="preset-browser">
       <nav
+        className="preset-categories"
         aria-label={
           kind === "text" ? "Text categories" : "Transition categories"
         }
@@ -83,8 +100,15 @@ export function Presets({
           )
           .filter((card) => {
             if (category === "All") return true;
-            if (kind === "text")
-              return (card.id === "caption") === (category === "Captions");
+            if (kind === "text") {
+              if (category === "Motion")
+                return card.id === "pop" || card.id === "slide";
+              if (category === "Captions")
+                return card.id === "caption" || card.id === "slide";
+              return (
+                card.id === "title" || card.id === "card" || card.id === "pop"
+              );
+            }
             return (
               (card.id === "dissolve" || card.id === "wipe") ===
               (category === "Between clips")
@@ -95,6 +119,7 @@ export function Presets({
               className="preset-tile"
               key={card.id}
               title={card.label}
+              aria-label={card.label}
               onPointerDown={(event) => pointer(event, card.id, card.label)}
               onClick={() => choose(card.id)}
             >

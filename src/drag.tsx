@@ -47,12 +47,24 @@ export function useLibraryDrag(
       if (!under?.closest(".timeline-scroll")) return null;
       if (item.kind === "effect" && item.look)
         return under.closest<HTMLElement>("[data-visual-clip]");
-      if (item.kind === "transition")
-        return under.closest<HTMLElement>(
-          item.id === "dissolve" || item.id === "wipe"
-            ? "[data-join]"
-            : "[data-visual-clip]",
-        );
+      if (item.kind === "transition") {
+        if (item.id !== "dissolve" && item.id !== "wipe")
+          return under.closest<HTMLElement>("[data-visual-clip]");
+        const direct = under.closest<HTMLElement>("[data-join]");
+        if (direct) return direct;
+        const lane = under.closest("[data-lane]");
+        let nearest: HTMLElement | null = null;
+        let distance = 26;
+        lane?.querySelectorAll<HTMLElement>("[data-join]").forEach((join) => {
+          const rect = join.getBoundingClientRect();
+          const gap = Math.abs(rect.left + rect.width / 2 - x);
+          if (gap < distance) {
+            distance = gap;
+            nearest = join;
+          }
+        });
+        return nearest;
+      }
       return under.closest<HTMLElement>("[data-insert-track], [data-lane]");
     }
     function move(event: globalThis.PointerEvent) {

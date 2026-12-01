@@ -15,6 +15,7 @@ import {
   Layers,
 } from "lucide-react";
 import {
+  useEffect,
   useMemo,
   useRef,
   useState,
@@ -69,6 +70,8 @@ type Props = {
   current: number;
   selected: ReadonlySet<string>;
   pps: number;
+  setPps: (next: number) => void;
+  openCompound: (id: string) => void;
   snap: boolean;
   seek: (time: number) => void;
   select: (id: string | null, extend?: boolean) => void;
@@ -91,6 +94,8 @@ export function Timeline({
   current,
   selected,
   pps,
+  setPps,
+  openCompound,
   snap,
   seek,
   select,
@@ -108,6 +113,31 @@ export function Timeline({
 }: Props) {
   const range = useMemo(() => editRange(project), [project]);
   const scroller = useRef<HTMLDivElement>(null);
+  const nextScroll = useRef<number | null>(null);
+  useEffect(() => {
+    const element = scroller.current;
+    if (!element) return;
+    if (nextScroll.current !== null) {
+      element.scrollLeft = nextScroll.current;
+      nextScroll.current = null;
+    }
+    function wheel(event: WheelEvent) {
+      if (!element || (!event.ctrlKey && !event.metaKey)) return;
+      event.preventDefault();
+      const anchor = Math.max(
+        0,
+        event.clientX - element.getBoundingClientRect().left - 132,
+      );
+      const baseScroll = nextScroll.current ?? element.scrollLeft;
+      const delta = event.deltaY * (event.deltaMode === 1 ? 16 : 1);
+      const next = clamp(pps * Math.exp(-delta * 0.012), 0.15, 260);
+      if (next === pps) return;
+      nextScroll.current = ((anchor + baseScroll) / pps) * next - anchor;
+      setPps(next);
+    }
+    element.addEventListener("wheel", wheel, { passive: false });
+    return () => element.removeEventListener("wheel", wheel);
+  }, [pps, setPps]);
   const gesture = useRef<Gesture | null>(null);
   const [scroll, setScroll] = useState({ left: 0, width: 1500 });
   const [ghost, setGhost] = useState<{
@@ -268,8 +298,9 @@ export function Timeline({
     let preview: Clip;
     if (g.mode === "move") {
       const hit = document.elementFromPoint(event.clientX, event.clientY);
-      g.before = hit?.closest<HTMLElement>("[data-insert-track]")?.dataset
-        .insertTrack;
+      g.before = hit?.closest<HTMLElement>(
+        "[data-insert-track]",
+      )?.dataset.insertTrack;
       const under = hit?.closest<HTMLElement>("[data-lane]");
       const target = under?.dataset.lane
         ? tracks.get(under.dataset.lane)
@@ -395,6 +426,9 @@ export function Timeline({
             const bounds = event.currentTarget.getBoundingClientRect();
             context(clip.id, bounds.left + 12, bounds.bottom);
           }
+        }}
+        onDoubleClick={() => {
+          if (clip.compound && !floating) openCompound(clip.id);
         }}
         onContextMenu={(event) => {
           if (floating) return;
@@ -542,7 +576,13 @@ export function Timeline({
                 data-insert-track={track.id}
                 title="Drop here to create a track above"
               />
-              <div className="track-head">
+              <div
+                className="track-head"
+                onContextMenu={(event) => {
+                  event.preventDefault();
+                  editTrack(track.id);
+                }}
+              >
                 <ICON size={14} />
                 <span
                   title={`Double-click to edit ${track.name}`}
@@ -626,7 +666,11 @@ export function Timeline({
                           pps,
                       }}
                     >
-                      <Workflow size={12} />
+                      {transition ? (
+                        <Workflow size={12} />
+                      ) : (
+                        <span aria-hidden="true">+</span>
+                      )}
                     </button>
                   );
                 })}

@@ -15,8 +15,8 @@ export const mediaUrl = (path?: string) =>
 export const localMedia = () => invoke<Asset[]>("import_media");
 export const saveProject = (project: Project, path: string | null) =>
   invoke<string | null>("save_project", { project, path });
-export const openProject = () =>
-  invoke<{ project: Project; path: string } | null>("open_project");
+export const openProject = (path?: string) =>
+  invoke<{ project: Project; path: string } | null>("open_project", { path });
 export const backupProject = (project: Project) =>
   invoke<void>("backup_project", { project });
 export const recoverProject = () => invoke<Project | null>("recover_project");
@@ -33,6 +33,7 @@ export const trackPerson = (
   start: number,
   length: number,
   seed?: [number, number],
+  object = false,
 ) =>
   invoke<{ at: number; x: number; y: number; confidence: number }[]>(
     "track_person",
@@ -51,3 +52,6 @@ export const watchFileDrops = (fn: (paths: string[]) => void) =>
   });
 export const watchImportErrors = (fn: (errors: string[]) => void) =>
   listen<string[]>("cutlane-import-errors", ({ payload }) => fn(payload));
+
+export const saveStill = (project: Project, at: number) =>
+  invoke<string | null>("save_still", { project, at });

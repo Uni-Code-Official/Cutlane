@@ -1,3 +1,4 @@
+import type { Grade } from "./grade";
 import {
   interpolate,
   sliceMask,
@@ -8,7 +9,12 @@ import {
 export type Kind = "video" | "audio" | "image";
 export type TrackKind = "text" | "effect" | "video" | "audio";
 export type Tab =
-  "Media" | "Text" | "Audio" | "Transitions" | "Effects" | "Filters";
+  | "Media"
+  | "Text"
+  | "Audio"
+  | "Transitions"
+  | "Effects"
+  | "Filters";
 
 export type Asset = {
   id: string;
@@ -59,6 +65,7 @@ export type Clip = {
   trackId: string;
   assetId?: string;
   compound?: Compound;
+  grades?: Grade[];
   label: string;
   start: number;
   source: number;
@@ -91,11 +98,15 @@ export type Clip = {
   fontSize: number;
 };
 
-export type Compound = {
+export type TimelineContent = {
   tracks: Track[];
   clips: Clip[];
-  duration: number;
+  markers?: Marker[];
+  rangeIn?: number | null;
+  rangeOut?: number | null;
 };
+export type Compound = TimelineContent & { duration: number };
+export type Sequence = TimelineContent & { id: string; name: string };
 
 export function requiredSourceDuration(clips: Clip[], id: string): number {
   return clips.reduce((duration, clip) => {
@@ -119,6 +130,7 @@ export type RenderClip = {
   key: string;
   cut?: CutTransition;
   audioTail?: number;
+  groups: Clip[];
 };
 
 export function renderClips(project: Project): RenderClip[] {
@@ -131,7 +143,7 @@ export function renderClips(project: Project): RenderClip[] {
     end: number,
     hidden: boolean,
     muted: boolean,
-    path: string[] = [],
+    groups: Clip[] = [],
   ) {
     const byId = new Map(clips.map((clip) => [clip.id, clip]));
     const byTrack = new Map<string, Clip[]>();
@@ -170,7 +182,7 @@ export function renderClips(project: Project): RenderClip[] {
             to,
             track.hidden,
             track.muted,
-            [...path, original.id],
+            [...groups, original],
           );
         } else {
           layers.push({
@@ -178,8 +190,9 @@ export function renderClips(project: Project): RenderClip[] {
             track,
             from,
             to,
-            owner: path[0] ?? original.id,
-            key: [...path, original.id].join("/"),
+            owner: groups[0]?.id ?? original.id,
+            key: [...groups.map((item) => item.id), original.id].join("/"),
+            groups,
             cut: cuts.get(original.id),
             audioTail: tails.get(original.id),
           });
@@ -200,6 +213,7 @@ export type Project = {
   height: number;
   fps: number;
   assets: Asset[];
+  sequences?: Sequence[];
   tracks: Track[];
   clips: Clip[];
   markers?: Marker[];
@@ -216,7 +230,7 @@ export type Job = {
 
 export const uid = () => crypto.randomUUID();
 export const endOf = (clip: Clip) => clip.start + clip.length;
-export const durationOf = (project: Project) =>
+export const durationOf = (project: Pick<Project, "clips">) =>
   project.clips.reduce((latest, clip) => Math.max(latest, endOf(clip)), 0);
 export const clamp = (value: number, low: number, high: number) =>
   Math.max(low, Math.min(high, value));

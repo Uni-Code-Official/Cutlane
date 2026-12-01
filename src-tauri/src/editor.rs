@@ -181,16 +181,18 @@ pub async fn recover_project(app: AppHandle) -> Result<Option<Project>> {
 }
 
 #[tauri::command]
-pub async fn open_project(app: AppHandle) -> Result<Option<Loaded>> {
+pub async fn open_project(app: AppHandle, path: Option<PathBuf>) -> Result<Option<Loaded>> {
     worker(move || {
-        let Some(file) = FileDialog::new()
-            .add_filter("Cutlane project", &["cutlane"])
-            .pick_file()
-        else {
+        let picked = path.or_else(|| {
+            FileDialog::new()
+                .add_filter("Cutlane project", &["cutlane"])
+                .pick_file()
+        });
+        let Some(path) = picked else {
             return Ok(None);
         };
-        let path = file;
-        let project = read_project(&app, &path)?;
+        let project = read_project(&app, &path)
+            .map_err(|error| format!("Could not open project. {error}"))?;
         Ok(Some(Loaded { path, project }))
     })
     .await
@@ -338,6 +340,7 @@ pub async fn track_person(
     start: f64,
     length: f64,
     seed: Option<[f64; 2]>,
+    object: Option<bool>,
 ) -> Result<Vec<Point>> {
     worker(move || {
         if asset.kind != "video" || !(0.1..=120.0).contains(&length) || start < 0.0 {
@@ -371,6 +374,10 @@ pub async fn track_person(
         if let Some([x, y]) = seed {
             command.arg(x.to_string()).arg(y.to_string());
         }
+        if object == Some(true) {
+            if seed.is_none() { return Err("Choose an object in the preview.".into()); }
+            command.arg("--object");
+        }
         let output = command.output().map_err(|_| {
             "Could not launch tracking Python. Reinstall Cutlane or check CUTLANE_PYTHON.".to_string()
         })?;
@@ -383,9 +390,27 @@ pub async fn track_person(
         }
         let points = serde_json::from_slice::<Vec<Point>>(&output.stdout).map_err(str_error)?;
         if points.is_empty() {
-            return Err("No person was tracked in this range.".into());
+            return Err("No reliable track was found in this range. Choose a well-lit, textured target.".into());
         }
         Ok(points)
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn save_still(app: AppHandle, project: Project, at: f64) -> Result<Option<PathBuf>> {
+    worker(move || {
+        let name = format!("{}.png", safe_name(&project.name));
+        let Some(file) = FileDialog::new()
+            .add_filter("PNG image", &["png"])
+            .set_file_name(name)
+            .save_file()
+        else {
+            return Ok(None);
+        };
+        let output = file.with_extension("png");
+        crate::media::export_still(&ffmpeg(&app), &project, &output, at)?;
+        Ok(Some(output))
     })
     .await
 }

@@ -1,6 +1,9 @@
 #[path = "masks.rs"]
 mod masks;
 
+#[path = "grading.rs"]
+mod grading;
+
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::ffi::OsStr;
@@ -61,6 +64,8 @@ pub struct Clip {
     pub asset_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub compound: Option<Compound>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub grades: Vec<grading::Grade>,
     pub label: String,
     pub start: f64,
     pub source: f64,
@@ -95,10 +100,35 @@ pub struct Clip {
 }
 
 #[derive(Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct Compound {
     pub tracks: Vec<Track>,
     pub clips: Vec<Clip>,
     pub duration: f64,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub markers: Vec<Marker>,
+    pub range_in: Option<f64>,
+    pub range_out: Option<f64>,
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Sequence {
+    pub id: String,
+    pub name: String,
+    pub tracks: Vec<Track>,
+    pub clips: Vec<Clip>,
+    #[serde(default)]
+    pub markers: Vec<Marker>,
+    pub range_in: Option<f64>,
+    pub range_out: Option<f64>,
+}
+
+#[derive(Clone, Copy)]
+struct RenderGroup<'a> {
+    clip: &'a Clip,
+    from: f64,
+    to: f64,
 }
 
 struct RenderLayer<'a> {
@@ -111,6 +141,7 @@ struct RenderLayer<'a> {
     hidden: bool,
     transition: Option<CutTransition>,
     audio_tail: f64,
+    groups: Vec<RenderGroup<'a>>,
 }
 
 fn render_layers<'a>(
@@ -121,6 +152,7 @@ fn render_layers<'a>(
     hidden: bool,
     muted: bool,
     layers: &mut Vec<RenderLayer<'a>>,
+    groups: &mut Vec<RenderGroup<'a>>,
 ) {
     let by_id: HashMap<_, _> = clips.iter().map(|clip| (clip.id.as_str(), clip)).collect();
     let mut by_track: HashMap<&str, Vec<&Clip>> = HashMap::new();
@@ -158,6 +190,11 @@ fn render_layers<'a>(
                 continue;
             }
             if let Some(compound) = &clip.compound {
+                let isolate = clip.grades.iter().any(|item| item.enabled)
+                    || compound.tracks.iter().any(|track| track.kind == "effect");
+                if isolate {
+                    groups.push(RenderGroup { clip, from, to });
+                }
                 render_layers(
                     &compound.tracks,
                     &compound.clips,
@@ -166,7 +203,11 @@ fn render_layers<'a>(
                     hidden,
                     muted,
                     layers,
+                    groups,
                 );
+                if isolate {
+                    groups.pop();
+                }
             } else {
                 layers.push(RenderLayer {
                     track,
@@ -178,6 +219,7 @@ fn render_layers<'a>(
                     hidden,
                     transition: cuts.get(clip.id.as_str()).map(|cut| (*cut).clone()),
                     audio_tail: tails.get(clip.id.as_str()).copied().unwrap_or_default(),
+                    groups: groups.clone(),
                 });
             }
         }
@@ -226,6 +268,8 @@ pub struct Project {
     pub height: u32,
     pub fps: u32,
     pub assets: Vec<Asset>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub sequences: Vec<Sequence>,
     pub tracks: Vec<Track>,
     pub clips: Vec<Clip>,
     #[serde(default)]
@@ -265,7 +309,11 @@ impl Project {
         {
             return Err("Unsupported Cutlane project settings.".into());
         }
-        validate_clips(&self.clips)
+        validate_clips(&self.clips)?;
+        for sequence in &self.sequences {
+            validate_clips(&sequence.clips)?;
+        }
+        Ok(())
     }
 }
 
@@ -607,6 +655,35 @@ fn motion(clip: &Clip, at: &str, base: f64, value: fn(&Key) -> Option<f64>) -> S
         })
 }
 
+fn close_groups(
+    graph: &mut Vec<String>,
+    previous: &mut String,
+    groups: &mut Vec<(RenderGroup<'_>, String)>,
+    keep: usize,
+    next: usize,
+) {
+    while groups.len() > keep {
+        let (group, parent) = groups.pop().expect("open compound group");
+        let depth = groups.len();
+        let mut source = previous.clone();
+        let filters = grading::filters(&group.clip.grades);
+        if !filters.is_empty() {
+            let tag = format!("group_grade_{next}_{depth}");
+            graph.push(format!("[{source}]{}[{tag}]", filters.join(",")));
+            source = tag;
+        }
+        let tag = format!("group_out_{next}_{depth}");
+        let (from, to) = (group.from, group.to);
+        let format = if groups.is_empty() {
+            ""
+        } else {
+            ":format=auto"
+        };
+        graph.push(format!("[{parent}][{source}]overlay=eof_action=pass:repeatlast=0{format}:enable='gte(t,{from:.6})*lt(t,{to:.6})'[{tag}]"));
+        *previous = tag;
+    }
+}
+
 pub struct Graph {
     pub inputs: Vec<(PathBuf, bool)>,
     pub filters: String,
@@ -637,7 +714,9 @@ impl Graph {
             false,
             false,
             &mut layers,
+            &mut Vec::new(),
         );
+        let mut groups: Vec<(RenderGroup<'_>, String)> = Vec::new();
         for (i, layer) in layers.into_iter().enumerate() {
             let RenderLayer {
                 track,
@@ -649,7 +728,21 @@ impl Graph {
                 muted,
                 transition,
                 audio_tail,
+                groups: target_groups,
             } = layer;
+            let prefix = groups
+                .iter()
+                .zip(&target_groups)
+                .take_while(|((open, _), target)| std::ptr::eq(open.clip, target.clip))
+                .count();
+            close_groups(&mut graph, &mut previous, &mut groups, prefix, i);
+            for (depth, &group) in target_groups.iter().enumerate().skip(prefix) {
+                let tag = format!("group_{i}_{depth}");
+                graph.push(format!(
+                    "color=c=black@0:s={w}x{h}:r={fps}:d={duration:.6},format=rgba[{tag}]"
+                ));
+                groups.push((group, std::mem::replace(&mut previous, tag)));
+            }
             let (length, source, rate) = (clip.length, clip.source, clip.rate);
             let enable = format!("gte(t,{from:.6})*lt(t,{to:.6})");
             if track.kind == "text" && !hidden {
@@ -660,7 +753,22 @@ impl Graph {
                 let textfile = format!("title{i}.txt");
                 fs::write(work.join(&textfile), text).map_err(str_error)?;
                 provide_font(work)?;
-                let fontsize = (h as f64 * clip.font_size.clamp(1.0, 30.0) / 100.0).round();
+                let fontbase = h as f64 * clip.font_size.clamp(1.0, 30.0) / 100.0;
+                let clock = format!("(t-({start:.6}))");
+                let text_scale = motion(clip, &clock, clip.scale, |key| key.scale);
+                let opacity = motion(clip, &clock, clip.opacity, |key| key.opacity);
+                let fade_in = if clip.fade_in > 0.0 {
+                    format!("min(1,{clock}/{:.6})", clip.fade_in)
+                } else {
+                    "1".into()
+                };
+                let fade_out = if clip.fade_out > 0.0 {
+                    format!("min(1,({length:.6}-{clock})/{:.6})", clip.fade_out)
+                } else {
+                    "1".into()
+                };
+                let alpha =
+                    format!("clip(({opacity})/100,0,1)*clip(min({fade_in},{fade_out}),0,1)");
                 let color = clip.color.trim_start_matches('#');
                 let color = if color.len() == 6 && color.bytes().all(|b| b.is_ascii_hexdigit()) {
                     color
@@ -669,17 +777,17 @@ impl Graph {
                 };
                 let x = motion(
                     clip,
-                    &format!("(t-{start:.6})"),
-                    clip.x.clamp(-100.0, 100.0),
+                    &format!("(t-({start:.6}))"),
+                    clip.x.clamp(-150.0, 150.0),
                     |k| k.x,
                 );
                 let y = motion(
                     clip,
-                    &format!("(t-{start:.6})"),
-                    clip.y.clamp(-100.0, 100.0),
+                    &format!("(t-({start:.6}))"),
+                    clip.y.clamp(-150.0, 150.0),
                     |k| k.y,
                 );
-                graph.push(format!("[{previous}]drawtext=textfile={textfile}:fontfile=font.ttf:expansion=none:fontsize={fontsize}:fontcolor=0x{color}@{:.4}:x='(w-tw)/2+w*({x})/100':y='(h-th)/2+h*({y})/100':enable='{enable}'[stage{i}]", clip.opacity.clamp(0.0,100.0)/100.0));
+                graph.push(format!("[{previous}]drawtext=textfile={textfile}:fontfile=font.ttf:expansion=none:fontsize='max(1,{fontbase}*({text_scale})/100)':fontcolor=0x{color}:alpha='{alpha}':x='(w-tw)/2+w*({x})/100':y='(h-th)/2+h*({y})/100':enable='{enable}'[stage{i}]"));
                 previous = format!("stage{i}");
                 continue;
             }
@@ -740,6 +848,7 @@ impl Graph {
                     edits.push(scaled.clone());
                 }
                 edits.extend(visual_filters(&clip.look, &clip.effects));
+                edits.extend(grading::filters(&clip.grades));
                 let exposure = clip.exposure.unwrap_or(0.0).clamp(-100.0, 100.0) * 0.0025;
                 let contrast = 1.0 + clip.contrast.unwrap_or(0.0).clamp(-100.0, 100.0) * 0.008;
                 let saturation = 1.0 + clip.saturation.unwrap_or(0.0).clamp(-100.0, 100.0) * 0.01;
@@ -827,9 +936,14 @@ impl Graph {
                 }
                 edits.push(format!("setpts=PTS-STARTPTS+{start:.6}/TB"));
                 graph.push(format!("[{input_label}]{}[vid{i}]", edits.join(",")));
-                let x = motion(clip, &format!("(t-{start:.6})"), clip.x, |k| k.x);
-                let y = motion(clip, &format!("(t-{start:.6})"), clip.y, |k| k.y);
-                graph.push(format!("[{previous}][vid{i}]overlay=x='(W-w)/2+W*({x})/100':y='(H-h)/2+H*({y})/100':eof_action=pass:repeatlast=0:enable='{enable}'[stage{i}]"));
+                let x = motion(clip, &format!("(t-({start:.6}))"), clip.x, |k| k.x);
+                let y = motion(clip, &format!("(t-({start:.6}))"), clip.y, |k| k.y);
+                let format = if groups.is_empty() {
+                    ""
+                } else {
+                    ":format=auto"
+                };
+                graph.push(format!("[{previous}][vid{i}]overlay=x='(W-w)/2+W*({x})/100':y='(H-h)/2+H*({y})/100':eof_action=pass:repeatlast=0{format}:enable='{enable}'[stage{i}]"));
                 previous = format!("stage{i}");
             }
 
@@ -885,6 +999,7 @@ impl Graph {
                 audio.push(format!("[aud{i}]"));
             }
         }
+        close_groups(&mut graph, &mut previous, &mut groups, 0, usize::MAX);
         let (video_trim, audio_trim, output_duration) = if let Some(range) = range {
             project.validate_range(range)?;
             let (start, end) = (range.start, range.end);
@@ -1077,4 +1192,80 @@ pub fn export_project(
         last_error = error_tail(&fs::read(work.path().join("render.log")).unwrap_or_default());
     }
     Err(last_error)
+}
+
+pub fn export_still(tools: &Ffmpeg, project: &Project, output: &Path, at: f64) -> Result<()> {
+    project.validate()?;
+    if !at.is_finite() || project.duration() <= 0.0 {
+        return Err("Place an image or video on the timeline before exporting a frame.".into());
+    }
+    if project.assets.iter().any(|asset| {
+        asset.path == output
+            || fs::canonicalize(&asset.path)
+                .ok()
+                .zip(fs::canonicalize(output).ok())
+                .is_some_and(|(a, b)| a == b)
+    }) {
+        return Err("Choose a different file name to preserve your source media.".into());
+    }
+    let folder = output.parent().ok_or("Choose an output directory.")?;
+    let frame = 1.0 / project.fps as f64;
+    let start = (at / frame).floor().max(0.0) * frame;
+    let start = start.min((project.duration() - frame).max(0.0));
+    let end = (start + frame).min(project.duration());
+    let work = tempfile::tempdir().map_err(str_error)?;
+    let graph = Graph::build(project, work.path(), Some(ExportRange { start, end }))?;
+    fs::write(
+        work.path().join("still.ffgraph"),
+        format!("{};[aout]anullsink", graph.filters),
+    )
+    .map_err(str_error)?;
+    let pending = tempfile::Builder::new()
+        .suffix(".png")
+        .tempfile_in(folder)
+        .map_err(str_error)?
+        .into_temp_path();
+    let pending_path: &Path = pending.as_ref();
+    let mut command = quiet_cmd(&tools.ffmpeg);
+    command.args([
+        "-nostdin",
+        "-y",
+        "-v",
+        "error",
+        "-filter_complex_threads",
+        "2",
+    ]);
+    for (path, image) in &graph.inputs {
+        if *image {
+            command.args(["-loop", "1", "-framerate", &project.fps.to_string()]);
+        }
+        command.args(["-threads", "2", "-i"]).arg(path);
+    }
+    let result = command
+        .args([
+            "-filter_complex_script",
+            "still.ffgraph",
+            "-map",
+            "[vout]",
+            "-frames:v",
+            "1",
+            "-c:v",
+            "png",
+            "-threads",
+            "1",
+            "-update",
+            "1",
+        ])
+        .arg(pending_path)
+        .current_dir(work.path())
+        .output()
+        .map_err(missing_tool)?;
+    if !result.status.success() {
+        return Err(error_tail(&result.stderr));
+    }
+    if fs::metadata(pending_path).map_err(str_error)?.len() == 0 {
+        return Err("No visible frame was rendered at the playhead.".into());
+    }
+    pending.persist(output).map_err(str_error)?;
+    Ok(())
 }
