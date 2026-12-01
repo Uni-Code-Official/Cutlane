@@ -536,8 +536,9 @@ pub fn set_codec_options(cmd: &mut Command, codec: &str, quality: &str) {
 
 // The Windows package ships the LGPL FFmpeg build, which includes lutyuv.
 fn grade(brightness: f64, contrast: f64, saturation: f64) -> String {
-    let luma = format!("(val-128)*{contrast}+128+{brightness}*255");
-    let chroma = format!("(val-128)*{saturation}+128");
+    let center = "floor((minval+maxval+1)/2)";
+    let luma = format!("(val-{center})*{contrast}+{center}+{brightness}*(maxval-minval)");
+    let chroma = format!("(val-{center})*{saturation}+{center}");
     format!("lutyuv=y='{luma}':u='{chroma}':v='{chroma}'")
 }
 
