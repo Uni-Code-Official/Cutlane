@@ -1911,7 +1911,11 @@ function App() {
     const x = recipe.x ?? 0;
     const y = recipe.y ?? 0;
     const motion = recipe.motion;
-    const entrance: Partial<Clip> = motion === "scale"
+    const [initial, ...frames] = recipe.keys ?? [];
+    const entrance: Partial<Clip> = initial?.at === 0
+      ? { x: initial.x ?? x, y: initial.y ?? y, scale: initial.scale ?? 100, opacity: initial.opacity ?? 100,
+          rotation: initial.rotation ?? 0, keys: frames }
+      : motion === "scale"
       ? { scale: 5, keys: [{ at: 0.5, scale: 100 }] }
       : motion === "slide"
         ? { x: -95, keys: [{ at: 0.55, x }] }
@@ -1924,7 +1928,7 @@ function App() {
               : {};
     placeOverlay("text", at, {
       label: entry.name, text: recipe.sample, color: recipe.color, fontSize: recipe.size,
-      x, y, length: recipe.duration, textBox: recipe.box, textOutline: recipe.outline,
+      x, y, length: recipe.duration, textBox: recipe.box, textOutline: recipe.outline, textVisual: recipe.visual,
       interpolation: motion === "crawl" || motion === "roll" ? "linear" : "smooth",
       ...entrance,
     }, target, before);

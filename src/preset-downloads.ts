@@ -1,13 +1,16 @@
 import { invoke } from "@tauri-apps/api/core";
 import { useEffect, useRef, useState } from "react";
+import presetCuts from "./preset-cuts.json";
+import presetEffects from "./preset-effects.json";
 import { desktop } from "./desktop";
-import { effects, looks } from "./model";
+import { effects, looks, type Key } from "./model";
+import { validTextKeys, validTextVisual, type TextVisual } from "./preset-text";
 
-export const release = "https://github.com/motionedits246-max/Cutlane/releases/download/presets-v2/";
+export const release = "https://github.com/motionedits246-max/Cutlane/releases/download/presets-v3/";
 export type PresetKind = "text" | "transition" | "animation" | "effect" | "filter";
 const kinds: PresetKind[] = ["text", "transition", "animation", "effect", "filter"];
 export const cuts = ["dissolve", "wipe", "wipe-left", "wipe-down", "wipe-up", "diagonal", "iris", "box", "barn"] as const;
-export type CutKind = (typeof cuts)[number];
+export type CutKind = (typeof cuts)[number] | keyof typeof presetCuts;
 export type Recipe = {
   duration: number;
   operation?: string;
@@ -16,6 +19,8 @@ export type Recipe = {
   y?: number;
   color?: string;
   sample?: string;
+  visual?: TextVisual;
+  keys?: Key[];
   outline?: boolean;
   box?: boolean;
   motion?: "scale" | "slide" | "rise" | "drop" | "crawl" | "roll";
@@ -34,9 +39,9 @@ export type Preset = {
 };
 type Atlas = { file: string; columns: number; rows: number; frames: number };
 export type Catalog = { version: 2; entries: Preset[]; atlases: Partial<Record<PresetKind, Atlas>> };
-export type PresetStatus = "ready" | "loading" | "download" | "planned";
+export type PresetStatus = "ready" | "loading" | "download" | "unavailable";
 
-const catalogKey = "cutlane.catalog.v2";
+const catalogKey = "cutlane.catalog.v3";
 const recipesKey = "cutlane.recipes.v2";
 const safeFile = /^(?:catalog\.json|recipe-[0-9a-f]{64}\.json|atlas-[0-9a-f]{64}\.webp)$/;
 const safeEntryId = /^[a-z0-9][a-z0-9-]{0,37}$/;
@@ -116,6 +121,8 @@ function validRecipe(kind: PresetKind, value: unknown): value is Recipe {
     return bounded(recipe.size, 1, 30) && bounded(recipe.y, -100, 100)
       && (recipe.x === undefined || bounded(recipe.x, -100, 100))
       && /^#[0-9a-f]{6}$/i.test(recipe.color ?? "") && shortText(recipe.sample, 200)
+      && (recipe.visual === undefined || validTextVisual(recipe.visual))
+      && (recipe.keys === undefined || validTextKeys(recipe.keys, recipe.duration))
       && (recipe.outline === undefined || typeof recipe.outline === "boolean")
       && (recipe.box === undefined || typeof recipe.box === "boolean")
       && (recipe.motion === undefined || ["scale", "slide", "rise", "drop", "crawl", "roll"].includes(recipe.motion));
@@ -124,7 +131,9 @@ function validRecipe(kind: PresetKind, value: unknown): value is Recipe {
       && typeof recipe.enter === "boolean" && typeof recipe.exit === "boolean"
       && (recipe.enter || recipe.exit);
   if (kind === "transition")
-    return recipe.operation === "remove" || cuts.some((kind) => kind === recipe.operation);
+    return recipe.operation === "remove" || cuts.some((kind) => kind === recipe.operation)
+      || (typeof recipe.operation === "string" && Object.hasOwn(presetCuts, recipe.operation));
+  if (kind === "effect" && typeof recipe.operation === "string" && Object.hasOwn(presetEffects, recipe.operation)) return true;
   return (kind === "effect" ? effects : looks).some((item) => item.id === recipe.operation);
 }
 
@@ -132,7 +141,8 @@ async function atlasBlob(file: string) {
   let cache: Cache | undefined;
   try { cache = await caches.open("cutlane-previews-v2"); } catch { /* Cache is optional. */ }
   const request = new Request(release + file);
-  const cached = await cache?.match(request).catch(() => undefined);
+  const cached = await cache?.match(request).catch(() => undefined)
+    ?? await cache?.match(release.replace("presets-v3/", "presets-v2/") + file).catch(() => undefined);
   if (cached) return cached.blob();
   const blob = new Blob([await bytes(file)], { type: "image/webp" });
   void cache?.put(request, new Response(blob)).catch(() => {});
@@ -141,7 +151,7 @@ async function atlasBlob(file: string) {
 
 export function usePresetDownloads() {
   const [catalog, setCatalog] = useState<Catalog | undefined>(() => {
-    try { return parseCatalog(load(catalogKey)); } catch { return undefined; }
+    try { return parseCatalog(load(catalogKey) ?? load("cutlane.catalog.v2")); } catch { return undefined; }
   });
   const [ready, setReady] = useState<Record<string, Recipe>>(() => load(recipesKey) ?? {});
   const [pending, setPending] = useState<string[]>([]);
@@ -224,7 +234,7 @@ export function usePresetDownloads() {
   }
   function state(kind: PresetKind, id: string): PresetStatus {
     const file = find(kind, id)?.package;
-    return !file ? "planned" : recipe(kind, id) ? "ready" : pending.includes(file) ? "loading" : "download";
+    return !file ? "unavailable" : recipe(kind, id) ? "ready" : pending.includes(file) ? "loading" : "download";
   }
   function preview(entry: Preset) {
     const atlas = catalog?.atlases[entry.kind];

@@ -2,7 +2,7 @@ use crate::media::{quiet_cmd, str_error};
 use std::{env, fs, path::PathBuf};
 use tauri::ipc::Response;
 
-const RELEASE: &str = "https://github.com/motionedits246-max/Cutlane/releases/download/presets-v2/";
+const RELEASE: &str = "https://github.com/motionedits246-max/Cutlane/releases/download/presets-v3/";
 
 fn limit(file: &str) -> Option<u64> {
     if file == "catalog.json" {

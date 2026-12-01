@@ -4,6 +4,13 @@ mod masks;
 #[path = "grading.rs"]
 mod grading;
 
+#[path = "library_cuts.rs"]
+mod library_cuts;
+use library_cuts::LibraryCut;
+
+#[path = "library_text.rs"]
+mod library_text;
+
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::ffi::OsStr;
@@ -160,6 +167,8 @@ pub struct Clip {
     pub text: Option<String>,
     pub text_box: Option<bool>,
     pub text_outline: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    text_visual: Option<library_text::Visual>,
     pub color: String,
     pub font_size: f64,
 }
@@ -206,6 +215,7 @@ struct RenderLayer<'a> {
     hidden: bool,
     transition: Option<CutTransition>,
     audio_tail: f64,
+    outgoing_cut: Option<CutTransition>,
     head_hold: f64,
     tail_hold: f64,
     groups: Vec<RenderGroup<'a>>,
@@ -224,6 +234,7 @@ fn render_layers<'a>(
     let by_id: HashMap<_, _> = clips.iter().map(|clip| (clip.id.as_str(), clip)).collect();
     let mut by_track: HashMap<&str, Vec<&Clip>> = HashMap::new();
     let mut cuts = HashMap::new();
+    let mut outgoing_cuts = HashMap::new();
     let mut tails: HashMap<&str, f64> = HashMap::new();
     let mut holds: HashMap<&str, f64> = HashMap::new();
     for clip in clips {
@@ -239,6 +250,7 @@ fn render_layers<'a>(
                 })
         }) {
             cuts.insert(clip.id.as_str(), cut);
+            outgoing_cuts.insert(cut.from.as_str(), cut);
             let (map, length) = if cut.centered() {
                 (&mut holds, cut.duration / 2.0)
             } else {
@@ -297,6 +309,7 @@ fn render_layers<'a>(
                     transition: cut.cloned(),
                     head_hold,
                     tail_hold,
+                    outgoing_cut: outgoing_cuts.get(clip.id.as_str()).map(|cut| (**cut).clone()),
                     audio_tail: tails.get(clip.id.as_str()).copied().unwrap_or_default(),
                     groups: groups.clone(),
                 });
@@ -671,6 +684,19 @@ fn grade(brightness: f64, contrast: f64, saturation: f64) -> String {
     format!("lutyuv=y='{luma}':u='{chroma}':v='{chroma}'")
 }
 
+#[derive(Deserialize)]
+struct LibraryEffect {
+    filters: Vec<String>,
+}
+
+fn library_effects() -> &'static HashMap<String, LibraryEffect> {
+    static EFFECTS: std::sync::OnceLock<HashMap<String, LibraryEffect>> = std::sync::OnceLock::new();
+    EFFECTS.get_or_init(|| {
+        serde_json::from_str(include_str!("../../src/preset-effects.json"))
+            .expect("compiled preset effects")
+    })
+}
+
 fn visual_filters(look: &str, effects: &[String]) -> Vec<String> {
     let mut filters = match look {
         "blue" => vec!["hue=h=12:s=1.22".into(), grade(0.0, 1.12, 1.0)],
@@ -687,6 +713,10 @@ fn visual_filters(look: &str, effects: &[String]) -> Vec<String> {
         _ => vec![],
     };
     for effect in effects {
+        if let Some(record) = library_effects().get(effect) {
+            filters.extend(record.filters.iter().cloned());
+            continue;
+        }
         let filter = match effect.as_str() {
             "glow" => grade(0.035, 1.0, 1.16),
             "blur" => "gblur=sigma=4".into(),
@@ -731,6 +761,14 @@ fn visual_filters(look: &str, effects: &[String]) -> Vec<String> {
         filters.push(filter);
     }
     filters
+}
+
+fn slide_position(x: &mut String, y: &mut String, at: f64, duration: f64, direction: (f64, f64), smooth: bool, outgoing: bool) {
+    let linear = format!("clip((t-({at:.6}))/{duration:.6},0,1)");
+    let progress = if smooth { library_cuts::smooth(&linear) } else { linear };
+    let shifted = if outgoing { format!("-({progress})") } else { format!("1-({progress})") };
+    x.push_str(&format!("+100*({})*({shifted})", direction.0));
+    y.push_str(&format!("+100*({})*({shifted})", direction.1));
 }
 
 fn motion(clip: &Clip, at: &str, base: f64, value: fn(&Key) -> Option<f64>) -> String {
@@ -836,6 +874,7 @@ impl Graph {
                 muted,
                 transition,
                 audio_tail,
+                outgoing_cut,
                 head_hold,
                 tail_hold,
                 groups: target_groups,
@@ -860,46 +899,83 @@ impl Graph {
                 if text.is_empty() {
                     continue;
                 }
-                let textfile = format!("title{i}.txt");
-                fs::write(work.join(&textfile), text).map_err(str_error)?;
-                provide_font(work)?;
+                let default = library_text::Visual::default();
+                let visual = clip.text_visual.as_ref().unwrap_or(&default);
+                let font = provide_font(work, visual.font.as_deref() == Some("mono"))?;
                 let fontbase = h as f64 * clip.font_size.clamp(1.0, 30.0) / 100.0;
                 let clock = format!("(t-({start:.6}))");
                 let text_scale = motion(clip, &clock, clip.scale, |key| key.scale);
                 let opacity = motion(clip, &clock, clip.opacity, |key| key.opacity);
                 let fade_in = if clip.fade_in > 0.0 {
                     format!("min(1,{clock}/{:.6})", clip.fade_in)
-                } else {
-                    "1".into()
-                };
+                } else { "1".into() };
                 let fade_out = if clip.fade_out > 0.0 {
                     format!("min(1,({length:.6}-{clock})/{:.6})", clip.fade_out)
+                } else { "1".into() };
+                let alpha = format!("clip(({opacity})/100,0,1)*clip(min({fade_in},{fade_out}),0,1)");
+                let color = library_text::hex(&clip.color).unwrap_or("FFFFFF");
+                let x = motion(clip, &clock, clip.x.clamp(-150.0, 150.0), |k| k.x);
+                let y = motion(clip, &clock, clip.y.clamp(-150.0, 150.0), |k| k.y);
+                if let Some(plate) = visual.plate.as_deref().and_then(library_text::hex) {
+                    let next = format!("title_plate{i}");
+                    graph.push(format!("[{previous}]drawbox=c=0x{plate}:t=fill:enable='{enable}'[{next}]"));
+                    previous = next;
+                }
+                let rotating = clip.rotation != 0.0 || clip.keys.iter().any(|key| key.rotation.is_some());
+                let source = if rotating {
+                    let label = format!("title_layer{i}");
+                    graph.push(format!("color=c=black@0:s={w}x{h}:r={fps}:d={duration:.6},format=rgba[{label}]"));
+                    label
                 } else {
-                    "1".into()
+                    previous.clone()
                 };
-                let alpha =
-                    format!("clip(({opacity})/100,0,1)*clip(min({fade_in},{fade_out}),0,1)");
-                let color = clip.color.trim_start_matches('#');
-                let color = if color.len() == 6 && color.bytes().all(|b| b.is_ascii_hexdigit()) {
-                    color
+                let left = if visual.reveal.is_some() { "w*.2" } else { "(w-tw)/2" };
+                let mut x = if rotating { left.to_owned() } else { format!("{left}+w*({x})/100") };
+                if let Some(period) = visual.scroll_period.filter(|value| (1.0..=30.0).contains(value)) {
+                    x.push_str(&format!("+w*(1.1-2.2*mod(max(0,{clock}),{period})/{period})"));
+                }
+                let y_offset = if rotating { "0".to_owned() } else { format!("h*({y})/100") };
+                let box_color = visual.box_color.as_deref().and_then(library_text::hex)
+                    .map_or_else(|| "black@0.72".into(), |hex| format!("0x{hex}"));
+                let alignment = if visual.align.as_deref() == Some("left") || visual.reveal.is_some() { "L" } else { "C" };
+                let counter = library_text::counter_content(text, visual, &clock);
+                let expansion = if counter.is_some() { "normal" } else { "none" };
+                let mut draws = Vec::new();
+                for (step, (prefix, from, until)) in library_text::steps(counter.as_deref().unwrap_or(text), visual).into_iter().enumerate() {
+                    let mut active = format!("{enable}*gte({clock},{from:.6})");
+                    if let Some(until) = until {
+                        active.push_str(&format!("*lt({clock},{until:.6})"));
+                    }
+                    let mut lines = vec![(prefix, 1.0, 0.0)];
+                    if let Some((large, small)) = prefix.split_once('\n').filter(|_| visual.layout.as_deref() == Some("headline")) {
+                        lines = vec![(large, 1.0, -0.29), (small, 0.55, 0.49)];
+                    }
+                    for (line, (part, size, down)) in lines.into_iter().enumerate() {
+                        let textfile = format!("title{i}_{step}_{line}.txt");
+                        fs::write(work.join(&textfile), part).map_err(str_error)?;
+                        let baseline = fontbase * down;
+                        let passes = library_text::draw_passes(visual.style.as_deref(), color, fontbase * size);
+                        for (pass, (fill, style, dx, dy)) in passes.iter().enumerate() {
+                            let box_style = if clip.text_box == Some(true) && pass == 0 {
+                                format!(":box=1:boxcolor={box_color}:boxborderw={}", (fontbase * 0.11).round().max(1.0))
+                            } else { String::new() };
+                            let outline = if clip.text_outline == Some(true) && visual.style.is_none() { ":borderw=2:bordercolor=black" } else { "" };
+                            draws.push(format!("drawtext=textfile={textfile}:fontfile={font}:expansion={expansion}:text_align={alignment}:fontsize='max(1,{fontbase}*{size}*({text_scale})/100)':fontcolor={fill}{box_style}{outline}{style}:alpha='{alpha}':x='{x}+({dx})':y='(h-th)/2+{y_offset}+({baseline})+({dy})':enable='{active}'"));
+                        }
+                    }
+                }
+                if draws.is_empty() {
+                    continue;
+                }
+                if rotating {
+                    let angle = motion(clip, &clock, clip.rotation, |key| key.rotation);
+                    draws.push(format!("rotate=angle='({angle})*PI/180':c=none"));
+                    graph.push(format!("[{source}]{}[title_rotated{i}]", draws.join(",")));
+                    let x = motion(clip, &clock, clip.x.clamp(-150.0, 150.0), |k| k.x);
+                    graph.push(format!("[{previous}][title_rotated{i}]overlay=x='W*({x})/100':y='H*({y})/100':format=auto:enable='{enable}'[stage{i}]"));
                 } else {
-                    "FFFFFF"
-                };
-                let x = motion(
-                    clip,
-                    &format!("(t-({start:.6}))"),
-                    clip.x.clamp(-150.0, 150.0),
-                    |k| k.x,
-                );
-                let y = motion(
-                    clip,
-                    &format!("(t-({start:.6}))"),
-                    clip.y.clamp(-150.0, 150.0),
-                    |k| k.y,
-                );
-                let box_style = if clip.text_box == Some(true) { ":box=1:boxcolor=black@0.72:boxborderw=8" } else { "" };
-                let outline = if clip.text_outline == Some(true) { ":borderw=2:bordercolor=black" } else { "" };
-                graph.push(format!("[{previous}]drawtext=textfile={textfile}:fontfile=font.ttf:expansion=none:fontsize='max(1,{fontbase}*({text_scale})/100)':fontcolor=0x{color}{box_style}{outline}:alpha='{alpha}':x='(w-tw)/2+w*({x})/100':y='(h-th)/2+h*({y})/100':enable='{enable}'[stage{i}]"));
+                    graph.push(format!("[{source}]{}[stage{i}]", draws.join(",")));
+                }
                 previous = format!("stage{i}");
                 continue;
             }
@@ -909,7 +985,8 @@ impl Graph {
                     .enumerate()
                 {
                     let tag = format!("effect{i}_{effect_index}");
-                    graph.push(format!("[{previous}]{filter}:enable='{enable}'[{tag}]"));
+                    let separator = if filter.contains('=') { ':' } else { '=' };
+                    graph.push(format!("[{previous}]{filter}{separator}enable='{enable}'[{tag}]"));
                     previous = tag;
                 }
                 continue;
@@ -1074,10 +1151,32 @@ impl Graph {
                     }
                 }
                 let visual_start = start - head_hold;
+                let library_cut = transition.as_ref().and_then(|cut| library_cuts::lookup(&cut.kind).map(|look| (cut, look)));
+                if let Some((cut, look)) = library_cut {
+                    if let Some(filter) = library_cuts::alpha(look, cut.duration) {
+                        edits.push(filter);
+                    }
+                    if let LibraryCut::Dip { color, hold } = look {
+                        let duration = cut.duration;
+                        let fade = duration * (1.0 - hold) / 2.0;
+                        graph.push(format!("color=c=0x{color}:s={w}x{h}:r={fps}:d={duration:.6},format=rgba,fade=t=in:st=0:d={fade:.6}:alpha=1,setpts=PTS+({visual_start:.6})/TB[dip{i}]"));
+                        graph.push(format!("[{previous}][dip{i}]overlay=eof_action=pass:repeatlast=0:enable='{enable}'[dip_stage{i}]"));
+                        previous = format!("dip_stage{i}");
+                    }
+                }
                 edits.push(format!("setpts=PTS-STARTPTS+({visual_start:.6})/TB"));
                 graph.push(format!("[{input_label}]{}[vid{i}]", edits.join(",")));
-                let x = motion(clip, &format!("(t-({start:.6}))"), clip.x, |k| k.x);
-                let y = motion(clip, &format!("(t-({start:.6}))"), clip.y, |k| k.y);
+                let mut x = motion(clip, &format!("(t-({start:.6}))"), clip.x, |k| k.x);
+                let mut y = motion(clip, &format!("(t-({start:.6}))"), clip.y, |k| k.y);
+                if let Some((cut, LibraryCut::Slide { x: dx, y: dy, smooth, .. })) = library_cut {
+                    slide_position(&mut x, &mut y, visual_start, cut.duration, (*dx, *dy), *smooth, false);
+                }
+                if let Some(cut) = outgoing_cut.as_ref() {
+                    if let Some(LibraryCut::Slide { x: dx, y: dy, push: true, smooth }) = library_cuts::lookup(&cut.kind) {
+                        let cut_start = start + length - cut.duration * if cut.centered() { 0.5 } else { 1.0 };
+                        slide_position(&mut x, &mut y, cut_start, cut.duration, (*dx, *dy), *smooth, true);
+                    }
+                }
                 let format = if groups.is_empty() {
                     ""
                 } else {
@@ -1168,23 +1267,24 @@ impl Graph {
     }
 }
 
-fn provide_font(work: &Path) -> Result<()> {
-    let target = work.join("font.ttf");
+fn provide_font(work: &Path, mono: bool) -> Result<&'static str> {
+    let file = if mono { "font-mono.ttf" } else { "font.ttf" };
+    let target = work.join(file);
     if target.is_file() {
-        return Ok(());
+        return Ok(file);
     }
     let windows = std::env::var_os("WINDIR")
         .map(PathBuf::from)
         .unwrap_or_else(|| PathBuf::from("C:/Windows"))
         .join("Fonts");
     for font in [
-        windows.join("segoeui.ttf"),
+        windows.join(if mono { "consola.ttf" } else { "segoeui.ttf" }),
         windows.join("arial.ttf"),
-        PathBuf::from("/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf"),
+        PathBuf::from(if mono { "/usr/share/fonts/truetype/dejavu/DejaVuSansMono.ttf" } else { "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf" }),
     ] {
         if font.is_file() {
             fs::copy(font, &target).map_err(str_error)?;
-            return Ok(());
+            return Ok(file);
         }
     }
     Err("A compatible system font is required to export titles.".into())

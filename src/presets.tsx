@@ -1,12 +1,14 @@
 import { Check, CloudOff, Download, LoaderCircle, Plus, RefreshCw } from "lucide-react";
-import { memo, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type PointerEvent } from "react";
+import { useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type PointerEvent } from "react";
 import type { Preset, PresetKind, PresetLibrary } from "./preset-downloads";
+import presetCuts from "./preset-cuts.json";
 import { Select } from "./select";
 
 export const transitionNames: Record<string, string> = {
   dissolve: "Cross Dissolve", wipe: "Wipe Right", "wipe-left": "Wipe Left",
   "wipe-down": "Wipe Down", "wipe-up": "Wipe Up", diagonal: "Diagonal Wipe",
   iris: "Iris Open", box: "Box Wipe", barn: "Center Wipe",
+  ...Object.fromEntries(Object.entries(presetCuts).map(([id, cut]) => [id, cut.name])),
 };
 
 export function PresetPreview({ preview }: { preview: ReturnType<PresetLibrary["preview"]> }) {
@@ -28,22 +30,6 @@ export function PresetPreview({ preview }: { preview: ReturnType<PresetLibrary["
   />;
 }
 
-const PlannedPresets = memo(function PlannedPresets({ entries }: { entries: Preset[] }) {
-  return (
-    <section className="catalog-planned" aria-label="Planned presets">
-      <h3>Planned presets</h3>
-      <ul>
-        {entries.map((entry) => (
-          <li key={entry.id} title={entry.description}>
-            <span>{entry.name}</span>
-            <small>{entry.category}</small>
-          </li>
-        ))}
-      </ul>
-    </section>
-  );
-});
-
 export function Presets({
   kind, query, library, pointer, choose, selected, targeted, resetFilter, sample,
 }: {
@@ -58,29 +44,21 @@ export function Presets({
   sample: (id?: string) => void;
 }) {
   const [category, setCategory] = useState("");
-  const [availableOnly, setAvailableOnly] = useState(false);
   const results = useRef<HTMLDivElement>(null);
-  const entries = useMemo(() => library.catalog?.entries.filter((entry) => entry.kind === kind) ?? [],
+  const entries = useMemo(() => library.catalog?.entries.filter((entry) => entry.kind === kind && !!entry.package) ?? [],
     [library.catalog, kind]);
   const categories = useMemo(() => [...new Set(entries.map((entry) => entry.category))], [entries]);
   const categoryFilter = categories.includes(category) ? category : "";
   const search = query.trim().toLowerCase();
-  const { available, planned } = useMemo(() => {
-    const available: Preset[] = [];
-    const planned: Preset[] = [];
-    for (const entry of entries) {
-      if (categoryFilter && entry.category !== categoryFilter) continue;
-      if (!`${entry.id} ${entry.name} ${entry.category}`.toLowerCase().includes(search)) continue;
-      if (entry.package) available.push(entry);
-      else if (!availableOnly) planned.push(entry);
-    }
-    return { available, planned };
-  }, [entries, categoryFilter, search, availableOnly]);
+  const available = useMemo(() => entries.filter((entry) =>
+    (!categoryFilter || entry.category === categoryFilter) &&
+    `${entry.id} ${entry.name} ${entry.category}`.toLowerCase().includes(search),
+  ), [entries, categoryFilter, search]);
   const showOriginal = kind === "filter" && !search && !categoryFilter;
 
   useLayoutEffect(() => {
     if (results.current) results.current.scrollTop = 0;
-  }, [categoryFilter, search, availableOnly]);
+  }, [categoryFilter, search]);
 
   return (
     <div className="catalog-library">
@@ -91,11 +69,6 @@ export function Presets({
             {categories.map((label) => <option key={label}>{label}</option>)}
           </Select>
         )}
-        {entries.some((entry) => !entry.package) && (
-          <button aria-pressed={availableOnly} onClick={() => setAvailableOnly(!availableOnly)}>
-            Available only
-          </button>
-        )}
         <button className="catalog-refresh" title="Refresh library" aria-label="Refresh library"
           disabled={library.status === "loading"} onClick={() => void library.refresh()}>
           <RefreshCw size={13} className={library.status === "loading" ? "spin" : ""} />
@@ -103,7 +76,7 @@ export function Presets({
       </div>
       {library.catalog && (
         <p className="catalog-count" role="status">
-          {available.length} available{!availableOnly && planned.length > 0 && ` · ${planned.length} planned`}
+          {available.length} {available.length === 1 ? "preset" : "presets"}
         </p>
       )}
       <div className="catalog-results" ref={results} role="region" aria-label="Preset results">
@@ -129,7 +102,7 @@ export function Presets({
               return (
                 <button type="button" className={`catalog-card${isSelected ? " selected" : ""}`}
                   key={entry.id} aria-label={label} aria-pressed={kind === "effect" ? isSelected : undefined}
-                  aria-disabled={status === "loading" || status === "planned"}
+                  aria-disabled={status === "loading" || status === "unavailable"}
                   title={entry.description ?? label}
                   onPointerDown={(event) => { if (status === "ready") pointer(event, entry); }}
                   onMouseEnter={() => { if (kind === "filter" && status === "ready") sample(entry.id); }}
@@ -147,9 +120,8 @@ export function Presets({
             })}
           </div>
         )}
-        {planned.length > 0 && <PlannedPresets entries={planned} />}
-        {library.catalog && !available.length && !planned.length && !showOriginal && (
-          <p className="catalog-message">{availableOnly ? "No downloadable presets match." : "No matching presets."}</p>
+        {library.catalog && !available.length && !showOriginal && (
+          <p className="catalog-message">No matching presets.</p>
         )}
       </div>
     </div>

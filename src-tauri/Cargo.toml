@@ -1,6 +1,6 @@
 [package]
 name = "cutlane"
-version = "0.9.1"
+version = "0.9.2"
 edition = "2021"
 description = "Windows-first desktop video editor"
 

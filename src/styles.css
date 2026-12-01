@@ -3219,28 +3219,6 @@ button.home-create:is(:hover, :focus-visible):not(:disabled) {
   background: #b2e3d8;
   color: #152c2a;
 }
-.catalog-planned h3 { margin: 4px 0 7px; color: #c6cdd6; font-size: 11px; }
-.catalog-planned ul {
-  display: grid;
-  margin: 0;
-  padding: 0 7px;
-  border: 1px solid #343c47;
-  border-radius: 6px;
-  list-style: none;
-}
-.catalog-planned li {
-  display: grid;
-  grid-template-columns: minmax(0, 1.3fr) minmax(0, 1fr);
-  gap: 8px;
-  align-items: center;
-  min-height: 29px;
-  padding-block: 5px;
-  color: #d3dbe4;
-  font-size: 11px;
-  overflow-wrap: anywhere;
-}
-.catalog-planned li + li { border-top: 1px solid #2a3038; }
-.catalog-planned small { color: #aab5c2; text-align: right; font-size: 10px; }
 @media (prefers-reduced-motion: no-preference) {
   .catalog-card:is(:hover, :focus-visible) .motion-preview {
     animation: catalog-play 1.1s steps(var(--atlas-steps), end) infinite alternate;
@@ -3284,3 +3262,6 @@ button.home-create:is(:hover, :focus-visible):not(:disabled) {
 
 .workspace.with-plugin-toolbar { grid-template-rows: auto minmax(0, 1fr); }
 .plugin-toolbar-dock { grid-column: 1 / -1; max-height: 130px; overflow: auto; }
+
+.viewer-text-overlay { display: contents; }
+.viewer-title-detail { display: block; margin-top: .12em; font-size: .55em; }

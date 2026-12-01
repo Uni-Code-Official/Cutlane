@@ -1,3 +1,4 @@
+import type { TextVisual } from "./preset-text";
 import type { CutKind } from "./preset-downloads";
 import type { ChromaKey } from "./chroma";
 import type { Grade } from "./grade";
@@ -107,6 +108,7 @@ export type Clip = {
   text?: string;
   textBox?: boolean;
   textOutline?: boolean;
+  textVisual?: TextVisual;
   color: string;
   fontSize: number;
 };
@@ -143,6 +145,7 @@ export type RenderClip = {
   key: string;
   cut?: CutTransition;
   audioTail?: number;
+  outgoingCut?: CutTransition;
   groups: Clip[];
 };
 
@@ -161,6 +164,7 @@ export function renderClips(project: Project): RenderClip[] {
     const byId = new Map(clips.map((clip) => [clip.id, clip]));
     const byTrack = new Map<string, Clip[]>();
     const cuts = new Map<string, CutTransition>();
+    const outgoingCuts = new Map<string, CutTransition>();
     const tails = new Map<string, number>();
     const holds = new Map<string, number>();
     for (const clip of clips) {
@@ -170,6 +174,7 @@ export function renderClips(project: Project): RenderClip[] {
       const cut = transitionAt(clip, byId.get(clip.transition?.from ?? ""));
       if (cut) {
         cuts.set(clip.id, cut);
+        outgoingCuts.set(cut.from, cut);
         const map = cut.centered ? holds : tails;
         const length = cut.centered ? cut.duration / 2 : cut.duration;
         map.set(cut.from, Math.max(map.get(cut.from) ?? 0, length));
@@ -213,6 +218,7 @@ export function renderClips(project: Project): RenderClip[] {
             groups,
             cut,
             audioTail: tails.get(original.id),
+            outgoingCut: outgoingCuts.get(original.id),
           });
         }
       }

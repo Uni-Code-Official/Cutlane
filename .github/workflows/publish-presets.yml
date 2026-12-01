@@ -6,6 +6,8 @@ on:
     paths:
       - 'preset-packs/v2/**'
       - 'scripts/build-presets.py'
+      - 'src/preset-effects.json'
+      - 'src/preset-cuts.json'
       - '.github/workflows/publish-presets.yml'
   workflow_dispatch:
 
@@ -13,7 +15,7 @@ permissions:
   contents: write
 
 concurrency:
-  group: cutlane-presets-v2
+  group: cutlane-presets-v3
   cancel-in-progress: false
 
 jobs:
@@ -37,10 +39,10 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          tag=presets-v2
+          tag=presets-v3
           if ! gh release view "$tag" >/dev/null 2>&1; then
-            gh release create "$tag" --target "$GITHUB_SHA" --title 'Cutlane Presets v2' --latest=false \
-              --notes 'Runtime preset catalog, preview images, and individually downloadable recipes for Cutlane 0.9 and later.'
+            gh release create "$tag" --target "$GITHUB_SHA" --title 'Cutlane Presets v3' --latest=false \
+              --notes 'Runtime preset catalog, preview images, and individually downloadable recipes for Cutlane 0.9.2 and later.'
           fi
           gh release view "$tag" --json assets --jq '.assets[].name' > "$RUNNER_TEMP/cutlane-assets"
           assets=()

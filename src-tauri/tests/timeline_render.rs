@@ -536,3 +536,62 @@ fn preset_shape_and_caption_styles_render_with_lgpl_ffmpeg() {
     assert!(middle[center + 2] > 170 && middle[corner] > 170,
         "The iris should reveal the incoming blue clip from the center");
 }
+
+#[test]
+fn library_titles_and_centered_cuts_render_to_video() {
+    let work = tempfile::tempdir().unwrap();
+    let tools = Ffmpeg::locate(None);
+    let assets: Vec<_> = ["red", "blue"].iter().map(|color| {
+        let path = work.path().join(format!("{color}.png"));
+        assert!(media::quiet_cmd(&tools.ffmpeg)
+            .args(["-v", "error", "-f", "lavfi", "-i", &format!("color={color}:s=320x240"),
+                "-frames:v", "1", "-threads", "1"])
+            .arg(&path).status().unwrap().success());
+        tools.probe(&path, color.to_string(), work.path()).unwrap()
+    }).collect();
+    let pixel = |image: &[u8], x: usize, y: usize| {
+        use std::convert::TryFrom;
+        <[u8; 3]>::try_from(&image[3 * (320 * y + x)..][..3]).unwrap()
+    };
+    for kind in ["t020", "t041", "t062", "t068", "t076"] {
+        let a = clip("a", "visual", "red", 0., 1.);
+        let mut b = clip("b", "visual", "blue", 1., 1.);
+        b["transition"] = json!({"from":"a","kind":kind,"duration":0.8,"centered":true});
+        let mut title = clip("title", "text", "unused", 0., 2.);
+        title["assetId"] = Value::Null;
+        title["text"] = json!("Reveal title");
+        title["y"] = json!(31);
+        title["rotation"] = json!(-14);
+        title["textVisual"] = json!({"reveal":"characters","revealTime":0.5,"style":"neon"});
+        let mut timer = clip("counter", "text2", "unused", 0., 2.);
+        timer["assetId"] = Value::Null;
+        timer["y"] = json!(-35);
+        timer["text"] = json!("5");
+        timer["textVisual"] = json!({"count":"countdown","font":"mono"});
+        let project: Project = serde_json::from_value(json!({
+            "version":1,"name":"Cutlane library","width":320,"height":240,"fps":30,
+            "assets":assets, "tracks":[track("text2","text"),track("text","text"),track("visual","video")],
+            "clips":[a,b,title,timer]
+        })).unwrap();
+        let output = work.path().join(format!("{kind}.mp4"));
+        export_project(&tools,&project,&output,"fast",None,&AtomicBool::new(false), |_| {}).unwrap();
+        let before = frame(&tools,"0.32",&output);
+        let after = frame(&tools,"1.57",&output);
+        assert!(pixel(&before, 157, 90)[0] > 200);
+        assert!(pixel(&after, 157, 90)[2] > 200);
+        let during = frame(&tools,"0.99",&output);
+        if kind == "t020" {
+            assert!(pixel(&during, 157, 90).iter().all(|channel| *channel < 30));
+        } else {
+            let mut colors = [0,0];
+            for x in (32..288).step_by(16) {
+                for y in (67..154).step_by(11) {
+                    let [r, _, b] = pixel(&during, x, y);
+                    colors[0] += usize::from(r > 200);
+                    colors[1] += usize::from(b > 200);
+                }
+            }
+            assert!(colors.iter().all(|count| *count > 0), "{kind} {colors:?}");
+        }
+    }
+}
