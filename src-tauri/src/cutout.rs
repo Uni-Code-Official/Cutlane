@@ -36,7 +36,11 @@ pub fn worker_mode() -> Option<i32> {
 
 #[cfg(windows)]
 fn verified(path: &Path, hash: &str) -> bool {
-    fs::read(path).is_ok_and(|bytes| format!("{:x}", Sha256::digest(bytes)) == hash)
+    fs::read(path).is_ok_and(|bytes| {
+        let digest = Sha256::digest(bytes);
+        let encoded: String = digest.iter().map(|byte| format!("{byte:02x}")).collect();
+        encoded == hash
+    })
 }
 
 #[cfg(windows)]
