@@ -45,3 +45,43 @@ export function paintChroma(
   }
   ctx.putImageData(frame, 0, 0);
 }
+
+export function sampleFrameColor(
+  media: HTMLImageElement | HTMLVideoElement,
+  viewer: HTMLElement,
+  clientX: number,
+  clientY: number,
+): string | undefined {
+  if (media instanceof HTMLVideoElement && (media.seeking || media.readyState < 2)) return;
+  const [sourceWidth, sourceHeight] = media instanceof HTMLVideoElement
+    ? [media.videoWidth, media.videoHeight]
+    : [media.naturalWidth, media.naturalHeight];
+  const style = getComputedStyle(media);
+  const width = parseFloat(style.width);
+  const height = parseFloat(style.height);
+  if (!sourceWidth || !sourceHeight || !width || !height) return;
+
+  // Undo the CSS translation, rotation, scale and flip before mapping object-fit.
+  const bounds = viewer.getBoundingClientRect();
+  const x = clientX - bounds.left - viewer.clientLeft - width / 2;
+  const y = clientY - bounds.top - viewer.clientTop - height / 2;
+  const transform = new DOMMatrix(style.transform === "none" ? undefined : style.transform);
+  const local = transform.inverse().transformPoint(new DOMPoint(x, y));
+  const fit = style.objectFit === "cover" ? Math.max : Math.min;
+  const scale = fit(width / sourceWidth, height / sourceHeight);
+  const u = Math.floor(sourceWidth / 2 + local.x / scale);
+  const v = Math.floor(sourceHeight / 2 + local.y / scale);
+  if (
+    !Number.isFinite(u) || !Number.isFinite(v) ||
+    Math.abs(local.x) >= width / 2 || Math.abs(local.y) >= height / 2 ||
+    u < 0 || v < 0 || u >= sourceWidth || v >= sourceHeight
+  ) return;
+
+  const canvas = document.createElement("canvas");
+  canvas.width = canvas.height = 1;
+  const ctx = canvas.getContext("2d", { willReadFrequently: true });
+  if (!ctx) return;
+  ctx.drawImage(media, u, v, 1, 1, 0, 0, 1, 1);
+  const [red, green, blue, alpha] = ctx.getImageData(0, 0, 1, 1).data;
+  if (alpha) return "#" + [red, green, blue].map((value) => value.toString(16).padStart(2, "0")).join("");
+}

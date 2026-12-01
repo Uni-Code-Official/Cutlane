@@ -1,6 +1,6 @@
-import { paintChroma } from "./chroma";
+import { paintChroma, sampleFrameColor } from "./chroma";
 import { activeGrades, GradeEffects } from "./grade";
-import { MoveDiagonal2 } from "lucide-react";
+import { MoveDiagonal2, Pipette } from "lucide-react";
 import { maskAlphaAt, previewMatte } from "./mask";
 import { MaskHandles, type MaskEdit } from "./mask-handles";
 import {
@@ -39,6 +39,7 @@ type Props = {
   onSelect: (id: string) => void;
   onMove: (id: string, change: Partial<Clip>) => void;
   bypassGrade?: boolean;
+  colorPicker?: { clipId: string; choose: (color: string) => void; cancel: () => void };
 };
 
 function Stream({
@@ -57,6 +58,7 @@ function Stream({
   quality,
   hitKey,
   focused,
+  sampling,
   bypassGrade,
 }: {
   clip: Clip;
@@ -74,12 +76,13 @@ function Stream({
   sampleLook?: string;
   hitKey: string;
   focused: boolean;
+  sampling: boolean;
   bypassGrade?: boolean;
 }) {
   const media = useRef<HTMLMediaElement | null>(null);
   const image = useRef<HTMLImageElement>(null);
   const keyedSurface = useRef<HTMLCanvasElement>(null);
-  const key = visible ? clip.chromaKey : undefined;
+  const key = visible && !sampling ? clip.chromaKey : undefined;
   const previewSize = playing && quality !== "Full" ? 540 : 960;
   const [chromaReady, setChromaReady] = useState(false);
   const previousOffset = useRef(offset);
@@ -111,7 +114,7 @@ function Stream({
   const bottom = transition?.kind === "wipe-down" ? Math.max(crop, wipe) : crop;
   const left = transition?.kind === "wipe-left" ? Math.max(crop, wipe) : crop;
   const matte =
-    visible && clip.masks?.length
+    visible && !sampling && clip.masks?.length
       ? previewMatte(
           clip.masks,
           local,
@@ -120,7 +123,7 @@ function Stream({
           quality === "Full" ? 384 : playing ? 192 : 320,
         )
       : undefined;
-  const url = mediaUrl((proxy && !key && !asset.alphaVideo && asset.proxy) || asset.path);
+  const url = mediaUrl((proxy && !sampling && !key && !asset.alphaVideo && asset.proxy) || asset.path);
   const filters = [
     looks.find((look) => look.id === (sampleLook ?? clip.look))?.css,
     clip.exposure ? `brightness(${1 + clip.exposure * 0.005})` : undefined,
@@ -206,13 +209,13 @@ function Stream({
 
   const style = {
     transform: `translate(${pose.x}%, ${pose.y}%) rotate(${pose.rotation}deg) scale(${(scale / 100) * (clip.flipX ? -1 : 1)},${(scale / 100) * (clip.flipY ? -1 : 1)})`,
-    clipPath: top || right || bottom || left
+    clipPath: !sampling && (top || right || bottom || left)
       ? `inset(${top}% ${right}% ${bottom}% ${left}%)`
       : undefined,
-    opacity: alpha,
+    opacity: sampling ? 1 : alpha,
     maskImage: matte ? `url("${matte}")` : undefined,
     maskSize: matte ? "100% 100%" : undefined,
-    filter: filters || undefined,
+    filter: !sampling && filters ? filters : undefined,
     objectFit: clip.fit,
     visibility: visible ? ("visible" as const) : ("hidden" as const),
   };
@@ -234,6 +237,7 @@ function Stream({
         <img
           className={`viewer-layer ${focused ? "viewer-selected" : ""}`}
           data-view-key={visibleKey ? undefined : hitKey}
+          data-chroma-source={sampling || undefined}
           ref={image}
           draggable={false}
           src={url}
@@ -263,6 +267,7 @@ function Stream({
       <video
         className={`viewer-layer ${focused ? "viewer-selected" : ""}`}
         data-view-key={visible && !visibleKey ? hitKey : undefined}
+        data-chroma-source={sampling || undefined}
         draggable={false}
         src={url}
         crossOrigin={cors ? "anonymous" : undefined}
@@ -294,6 +299,7 @@ export function Viewer({
   onSelect,
   onMove,
   bypassGrade,
+  colorPicker,
 }: Props) {
   const entries = useMemo(() => renderClips(project), [project]);
   const assets = useMemo(
@@ -306,6 +312,11 @@ export function Viewer({
     y?: number;
     fontSize?: number;
   }>();
+  const [sampleError, setSampleError] = useState("");
+  const picking = !!colorPicker;
+  useEffect(() => {
+    if (picking) setSampleError("");
+  }, [picking]);
   const gesture = useRef<{
     key: string;
     id: string;
@@ -319,12 +330,26 @@ export function Viewer({
   } | null>(null);
   const visibleEntries = new Map(
     entries
-      .filter((entry) => time >= entry.from && time < entry.to)
+      .filter((entry) => time >= entry.from && time < entry.to &&
+        (!colorPicker || entry.clip.id === colorPicker.clipId))
       .map((entry) => [entry.key, entry]),
   );
 
   function startMove(event: PointerEvent<HTMLDivElement>) {
     if (event.button !== 0) return;
+    if (colorPicker) {
+      event.preventDefault();
+      const viewer = event.currentTarget;
+      const source = viewer.querySelector<HTMLImageElement | HTMLVideoElement>("[data-chroma-source]");
+      try {
+        const color = source && sampleFrameColor(source, viewer, event.clientX, event.clientY);
+        if (color) colorPicker.choose(color);
+        else setSampleError("Click inside the visible clip once the frame loads.");
+      } catch {
+        setSampleError("Could not read this frame. Try another frame or use the color picker.");
+      }
+      return;
+    }
     const bounds = event.currentTarget.getBoundingClientRect();
     const x = (event.clientX - bounds.left) / bounds.width;
     const y = (event.clientY - bounds.top) / bounds.height;
@@ -464,7 +489,7 @@ export function Viewer({
   return (
     <div className={`viewer-stage ${fit ? "" : "viewer-fill"}`}>
       <div
-        className={`viewer-canvas ${draft ? "moving" : ""}`}
+        className={`viewer-canvas ${draft ? "moving" : ""} ${picking ? "picking-chroma" : ""}`}
         style={{
           aspectRatio: `${project.width} / ${project.height}`,
           width: fit
@@ -564,8 +589,9 @@ export function Viewer({
                   key={key}
                   hitKey={key}
                   focused={focused}
+                  sampling={picking}
                   clip={clip}
-                  bypassGrade={bypassGrade}
+                  bypassGrade={picking || bypassGrade}
                   asset={asset}
                   offset={offset}
                   playing={playing}
@@ -584,7 +610,14 @@ export function Viewer({
           })),
           !!bypassGrade,
         )}
-        {maskEdit && (
+        {colorPicker && (
+          <div className="chroma-picker-guide">
+            <div role="status"><Pipette size={14} /> {sampleError || "Click a color in the preview"}</div>
+            <button type="button" onPointerDown={(event) => event.stopPropagation()}
+              onClick={colorPicker.cancel} title="Cancel color picking (Esc)">Cancel</button>
+          </div>
+        )}
+        {maskEdit && !picking && (
           <MaskHandles
             {...maskEdit}
             key={maskEdit.mask.id}

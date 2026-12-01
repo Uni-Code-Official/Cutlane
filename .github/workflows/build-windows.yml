@@ -121,8 +121,9 @@ jobs:
         run: |
           $payload = Get-ChildItem -Path 'src-tauri/target/x86_64-pc-windows-msvc/release/bundle/nsis/*-setup.exe' -File
           New-Item -ItemType Directory -Path 'windows-setup' | Out-Null
-          ./scripts/Build-Installer.ps1 -Payload $payload.FullName -Output 'windows-setup/Cutlane-0.8.1-x64-setup.exe'
-          ./scripts/Test-Installer.ps1 -Installer 'windows-setup/Cutlane-0.8.1-x64-setup.exe' -Screenshot 'Cutlane-Setup.png'
+          $setup = Join-Path 'windows-setup' $payload.Name
+          ./scripts/Build-Installer.ps1 -Payload $payload.FullName -Output $setup
+          ./scripts/Test-Installer.ps1 -Installer $setup -Screenshot 'Cutlane-Setup.png'
 
       - name: Upload installer preview
         uses: actions/upload-artifact@v7

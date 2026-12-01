@@ -1,13 +1,8 @@
 import { Eraser, Pipette, RotateCcw, ScanLine } from "lucide-react";
-import { useState } from "react";
 import { defaultChroma } from "./chroma";
 import type { Asset, Clip, Job } from "./model";
 
-const eyedropper = (globalThis as typeof globalThis & {
-  EyeDropper?: new () => { open: () => Promise<{ sRGBHex: string }> };
-}).EyeDropper;
-
-export function CutoutPanel({ clip, asset, job, ready, desktop, start, restore, patch, jobs }: {
+export function CutoutPanel({ clip, asset, job, ready, desktop, start, restore, patch, jobs, pickingColor, toggleColorPicker }: {
   clip: Clip;
   asset: Asset;
   job?: Job;
@@ -17,8 +12,9 @@ export function CutoutPanel({ clip, asset, job, ready, desktop, start, restore, 
   restore: () => void;
   patch: (change: Partial<Clip>) => void;
   jobs: () => void;
+  pickingColor: boolean;
+  toggleColorPicker: () => void;
 }) {
-  const [startError, setStartError] = useState("");
   const key = clip.chromaKey ?? defaultChroma;
   const running = job?.state === "running";
   const original = !!asset.originalAssetId;
@@ -57,21 +53,16 @@ export function CutoutPanel({ clip, asset, job, ready, desktop, start, restore, 
             <div className="chroma-pick">
               <input id={`key-color-${clip.id}`} type="color" value={key.color}
                 onChange={(event) => patch({ chromaKey: { ...key, color: event.currentTarget.value } })} />
-              {eyedropper && (
-                <button className="icon-button" type="button" aria-label="Sample color from screen"
-                  onClick={async () => {
-                    try {
-                      setStartError("");
-                      const color = await new eyedropper().open();
-                      patch({ chromaKey: { ...key, color: color.sRGBHex } });
-                    } catch (error) {
-                      if (!(error instanceof DOMException && error.name === "AbortError"))
-                        setStartError("Could not sample a color. Use the color picker.");
-                    }
-                  }}>
-                  <Pipette size={15} />
-                </button>
-              )}
+              <button
+                className={`icon-button ${pickingColor ? "on" : ""}`}
+                type="button"
+                title={pickingColor ? "Cancel color picking (Esc)" : "Pick color from preview"}
+                aria-label={pickingColor ? "Cancel color picking" : "Pick color from preview"}
+                aria-pressed={pickingColor}
+                onClick={toggleColorPicker}
+              >
+                <Pipette size={15} />
+              </button>
             </div>
           </div>
           {(["tolerance", "feather"] as const).map((id) => (
@@ -82,7 +73,6 @@ export function CutoutPanel({ clip, asset, job, ready, desktop, start, restore, 
                 onChange={(event) => patch({ chromaKey: { ...key, [id]: +event.currentTarget.value } })} />
             </label>
           ))}
-          {startError && <p className="error" role="status">{startError}</p>}
         </>
       )}
     </div>

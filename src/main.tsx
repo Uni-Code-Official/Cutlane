@@ -847,6 +847,7 @@ function App() {
   const [fit, setFit] = useState(true);
   const [dialog, setDialog] = useState<Dialog>(null);
   const [jobs, setJobs] = useState<Job[]>([]);
+  const [colorPickClip, setColorPickClip] = useState<string | null>(null);
   const [cutoutForClip, setCutoutForClip] = useState<Record<string, string>>({});
   const cutoutRequests = useRef(new Map<string, { clip: string; asset: string; address: TimelineAddress; epoch: number }>());
   const projectEpoch = useRef(0);
@@ -880,6 +881,12 @@ function App() {
     clip?.masks?.at(-1);
   const isLocked =
     !!clip && !!project.tracks.find((t) => t.id === clip.trackId)?.locked;
+  const pickingChroma = !!clip?.chromaKey && colorPickClip === clip.id && panel === "Cutout" &&
+    !home && mode === "Edit" && !dialog && !playing && !isLocked &&
+    time >= clip.start && time < endOf(clip);
+  useEffect(() => {
+    if (colorPickClip && !pickingChroma) setColorPickClip(null);
+  }, [pickingChroma, colorPickClip]);
   const transitionClip = project.clips.find(
     (item) =>
       item.id === transitionSelected &&
@@ -2506,6 +2513,28 @@ function App() {
     }
     setPlaying(!playing);
   }
+  function togglePreviewColorPicker() {
+    if (pickingChroma) {
+      setColorPickClip(null);
+      return;
+    }
+    if (!clip?.chromaKey || isLocked) return;
+    if (project.tracks.find((track) => track.id === clip.trackId)?.hidden) {
+      setNotice("Show the clip's track to sample a color in the preview.");
+      return;
+    }
+    transitionPreviewEnd.current = null;
+    setPlaying(false);
+    if (time < clip.start || time >= endOf(clip)) seek(clip.start);
+    setColorPickClip(clip.id);
+  }
+
+  function choosePreviewColor(color: string) {
+    if (!pickingChroma || !clip?.chromaKey) return;
+    patchClip(clip.id, { chromaKey: { ...clip.chromaKey, color } }, false);
+    setColorPickClip(null);
+  }
+
   function startBackgroundRemoval(item: Clip, asset: Asset) {
     if (!io.desktop || activeJob || isLocked) return;
     const id = uid();
@@ -2559,6 +2588,11 @@ function App() {
   useEffect(() => {
     function keydown(event: KeyboardEvent) {
       if (event.defaultPrevented) return;
+      if (event.key === "Escape" && pickingChroma) {
+        event.preventDefault();
+        setColorPickClip(null);
+        return;
+      }
       if (event.key === "Escape" && dialog) {
         setDialog(null);
         return;
@@ -3307,6 +3341,11 @@ function App() {
                   maskEdit={maskEdit}
                   bypassGrade={bypassGrade && mode === "Color"}
                   textDraft={textDraft}
+                  colorPicker={pickingChroma ? {
+                    clipId: clip.id,
+                    choose: choosePreviewColor,
+                    cancel: () => setColorPickClip(null),
+                  } : undefined}
                   onSelect={(id) => {
                     setPlaying(false);
                     if (id !== selected || selectedIds.size > 1)
@@ -3508,6 +3547,8 @@ function App() {
                       clip={clip} asset={asset}
                       job={jobs.find((job) => job.id === cutoutForClip[clip.id])}
                       ready={!activeJob} desktop={io.desktop}
+                      pickingColor={pickingChroma}
+                      toggleColorPicker={togglePreviewColorPicker}
                       start={() => startBackgroundRemoval(clip, asset)}
                       restore={() => {
                         if (project.assets.some((item) => item.id === asset.originalAssetId))

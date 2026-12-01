@@ -3112,3 +3112,37 @@ button.home-create:is(:hover, :focus-visible):not(:disabled) {
   min-width: 104px;
   max-width: 143px;
 }
+
+.viewer-canvas.picking-chroma,
+.viewer-canvas.picking-chroma [data-view-key] { cursor: crosshair; }
+.chroma-picker-guide {
+  position: absolute;
+  z-index: 4;
+  right: 8px;
+  bottom: 8px;
+  left: 8px;
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  align-items: center;
+  gap: 5px;
+  pointer-events: none;
+}
+.chroma-picker-guide > div,
+.chroma-picker-guide > button {
+  border: 1px solid #659b8d;
+  border-radius: 6px;
+  background: #172629f2;
+  color: #d6f6ed;
+  font-size: 11px;
+}
+.chroma-picker-guide > div {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  padding: 6px 8px;
+}
+.chroma-picker-guide > button {
+  min-height: 26px;
+  pointer-events: auto;
+}
