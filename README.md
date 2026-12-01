@@ -8,7 +8,7 @@ Open the latest successful [Build Windows editor run](https://github.com/motione
 
 ## Home and workspaces
 
-Cutlane opens Home with recent projects, the latest recovery draft and entry points for photo editing, object tracking and motion graphics. The photo editor uses the active timeline for framing, masks, rotation and color. Save PNG renders the current frame from the active timeline. Motion title templates include scale and lower-third reveals.
+Cutlane opens Home with shortcuts for creating and opening projects, tools, and a searchable Recent Projects grid. Select the recovery draft card in Recent Projects to restore it. The photo editor uses the active timeline for framing, masks, rotation and color. Save PNG renders the current frame from the active timeline. Motion title templates include scale and lower-third reveals.
 
 Use **+** on the timeline tab strip to add an independent timeline. Double-click a compound clip to edit its contents. The **Compound clips** manager lists placements across the project and can rename or open them. MP4 and PNG export use the active timeline. Project files keep all timelines and share imported media and canvas settings.
 

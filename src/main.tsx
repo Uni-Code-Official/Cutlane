@@ -1,4 +1,10 @@
-import { Dashboard, recentProjects, type Recent } from "./dashboard";
+import {
+  Dashboard,
+  projectCover,
+  recentProjects,
+  type HomeTool,
+  type Recent,
+} from "./dashboard";
 import { ColorWorkspace } from "./grade";
 import { EditorRecovery } from "./recovery";
 import {
@@ -224,6 +230,12 @@ function dragPreview(item: Payload, project: Project) {
       </div>
       <small>{item.label}</small>
     </>
+  );
+}
+
+function homeCover(p: Project) {
+  return io.mediaUrl(
+    p.assets.find((asset) => asset.kind !== "audio" && asset.poster)?.poster,
   );
 }
 
@@ -1390,15 +1402,43 @@ function App() {
     backupQueue.current = result;
     return result;
   }
-  function remember(path: string, name: string) {
-    setRecent((items) => {
-      const next = [
-        { path, name, at: Date.now() },
-        ...items.filter((item) => item.path !== path),
-      ].slice(0, 12);
-      localStorage.setItem("cutlane.recent", JSON.stringify(next));
-      return next;
-    });
+  function remember(path: string, value: Project) {
+    const at = Date.now();
+    function storeRecent(items: Recent[]) {
+      try {
+        localStorage.setItem("cutlane.recent", JSON.stringify(items));
+      } catch {
+        // Keep the recent list available in this session if storage is full.
+      }
+      return items;
+    }
+    setRecent((items) =>
+      storeRecent(
+        [
+          {
+            path,
+            name: value.name,
+            at,
+            cover: items.find((item) => item.path === path)?.cover,
+          },
+          ...items.filter((item) => item.path !== path),
+        ].slice(0, 12),
+      ),
+    );
+    const source = homeCover(value);
+    if (source)
+      void projectCover(source).then((cover) => {
+        if (cover)
+          setRecent((items) =>
+            storeRecent(
+              items.map((item) =>
+                item.path === path && item.at === at
+                  ? { ...item, cover }
+                  : item,
+              ),
+            ),
+          );
+      });
   }
   const dirty =
     rootProject !== saved &&
@@ -1426,11 +1466,13 @@ function App() {
       setRecover(snapshot);
     });
   }
-  function launchTool(tool: "Photo" | "Tracking" | "Motion") {
+  function launchTool(tool: HomeTool) {
     setHome(false);
-    setMode(tool === "Photo" ? "Photo" : "Edit");
+    setMode(tool === "Photo" || tool === "Color" ? tool : "Edit");
     setTrackingEntry(tool === "Tracking");
-    setPanel(tool === "Tracking" ? "Motion" : "Video");
+    setPanel(
+      tool === "Tracking" ? "Motion" : tool === "Color" ? "Color" : "Video",
+    );
     setTab(tool === "Motion" ? "Text" : "Media");
     setQuery("");
   }
@@ -1467,7 +1509,7 @@ function App() {
     setMode("Edit");
     setTrackingEntry(false);
     setDialog(null);
-    if (path && didSave) remember(path, p.name);
+    if (path && didSave) remember(path, p);
     setAddress(mainTimeline);
     setWorkspaceTabs([mainTimeline]);
     clipboard.current = undefined;
@@ -1514,7 +1556,7 @@ function App() {
       if (result) {
         setProjectPath(result);
         setSaved(rootProject);
-        remember(result, rootProject.name);
+        remember(result, rootProject);
       }
     });
   }
@@ -2732,7 +2774,11 @@ function App() {
       {home ? (
         <Dashboard
           recent={recent}
-          recover={recover?.name}
+          recover={
+            recover
+              ? { name: recover.name, cover: homeCover(recover) }
+              : undefined
+          }
           resume={dirty || saved ? rootProject.name : undefined}
           notice={notice}
           busy={busy}
@@ -2896,6 +2942,22 @@ function App() {
               {mode === "Color" ? (
                 <div className="color-sidebar">
                   <h2>Color</h2>
+                  {!project.clips.some((item) =>
+                    project.tracks.some(
+                      (track) =>
+                        track.id === item.trackId && track.kind === "video",
+                    ),
+                  ) && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setMode("Edit");
+                        setPanel("Video");
+                      }}
+                    >
+                      <Film size={14} /> Add footage in Edit
+                    </button>
+                  )}
                   <div className="color-clip-list" aria-label="Color targets">
                     {project.clips
                       .filter((item) =>
