@@ -141,7 +141,7 @@ struct Setup {
     HINSTANCE instance;
     HWND window{}, location{}, install{}, browse{}, shortcut{}, close{};
     HICON icon{};
-    HFONT regular{}, button{}, hero{}, subtitle{}, small{};
+    HFONT regular{}, button{}, hero{}, subtitle{}, smallFont{};
     HBRUSH editBrush{};
     IStream* imageStream{};
     std::unique_ptr<Gdiplus::Image> artwork;
@@ -157,7 +157,7 @@ struct Setup {
     ~Setup() {
         artwork.reset();
         if (imageStream) imageStream->Release();
-        for (HFONT font : {regular, button, hero, subtitle, small}) if (font) DeleteObject(font);
+        for (HFONT font : {regular, button, hero, subtitle, smallFont}) if (font) DeleteObject(font);
         if (editBrush) DeleteObject(editBrush);
         if (icon) DestroyIcon(icon);
     }
@@ -225,7 +225,7 @@ struct Setup {
         int length = (770 * progress.load()) / 100;
         if (length) fill(dc, rect(17, 437, std::max(3, length), 8), mint, 8);
         fill(dc, rect(17, 459, 770, 1), RGB(45, 54, 63));
-        label(dc, L"Install location", rect(18, 469, 220, 19), small, muted);
+        label(dc, L"Install location", rect(18, 469, 220, 19), smallFont, muted);
         fill(dc, rect(17, 493, 514, 34), line, 8);
         fill(dc, rect(18, 494, 512, 32), field, 7);
     }
@@ -266,7 +266,7 @@ struct Setup {
                 SelectObject(dc, old);
                 DeleteObject(pen);
             }
-            label(dc, L"Create a desktop shortcut", rect(25, 0, 240, 24), small, color);
+            label(dc, L"Create a desktop shortcut", rect(25, 0, 240, 24), smallFont, color);
         } else {
             fill(dc, box, !disabled && hot ?
                 (item.CtlID == closeId ? RGB(119, 49, 47) : RGB(44, 53, 61)) : chrome);
@@ -406,7 +406,7 @@ LRESULT CALLBACK dispatch(HWND window, UINT msg, WPARAM w, LPARAM l) {
         state->button = state->font(14, FW_SEMIBOLD);
         state->hero = state->font(69, FW_BOLD);
         state->subtitle = state->font(17, FW_SEMIBOLD);
-        state->small = state->font(13, FW_NORMAL);
+        state->smallFont = state->font(13, FW_NORMAL);
         state->editBrush = CreateSolidBrush(field);
         state->icon = static_cast<HICON>(LoadImageW(state->instance, MAKEINTRESOURCEW(1), IMAGE_ICON,
                                     state->px(24), state->px(24), LR_DEFAULTCOLOR));
