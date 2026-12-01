@@ -540,6 +540,8 @@ Function .onInstSuccess
 FunctionEnd
 
 Function un.onInit
+  ReadEnvStr $CutlaneProgress "CUTLANE_SETUP_PROGRESS"
+  !insertmacro CutlaneReport 15
   !insertmacro SetContext
 
   !if "${INSTALLMODE}" == "both"
@@ -580,6 +582,7 @@ Section Uninstall
 
   !insertmacro CheckIfAppIsRunning "$INSTDIR\${MAINBINARYNAME}.exe" "${PRODUCTNAME}"
 
+  !insertmacro CutlaneReport 30
   ; Delete the app directory and its content from disk
   ; Copy main executable
   Delete "$INSTDIR\${MAINBINARYNAME}.exe"
@@ -610,6 +613,7 @@ Section Uninstall
   {{/each}}
 
 
+  !insertmacro CutlaneReport 85
   ; Delete uninstaller
   Delete "$INSTDIR\uninstall.exe"
 
@@ -686,6 +690,7 @@ Section Uninstall
     !insertmacro NSIS_HOOK_POSTUNINSTALL
   !endif
 
+  !insertmacro CutlaneReport 98
   ; Auto close if passive mode or updating
   ${If} $PassiveMode = 1
   ${OrIf} $UpdateMode = 1

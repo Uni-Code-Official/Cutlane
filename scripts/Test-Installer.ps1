@@ -30,26 +30,51 @@ public static class CutlaneSetupTest {
 }
 '@
 
-$installTo = Join-Path $env:RUNNER_TEMP ('Cutlane setup test ' + [guid]::NewGuid().ToString('N'))
-$app = Start-Process -FilePath (Resolve-Path -LiteralPath $Installer).Path -PassThru
-$rootWindow = [IntPtr]::Zero
-try {
+function Open-Setup {
+    $process = Start-Process -FilePath (Resolve-Path -LiteralPath $Installer).Path -PassThru
     $deadline = [DateTime]::UtcNow.AddSeconds(25)
     do {
-        if ($app.HasExited) { throw "The setup window closed early with code $($app.ExitCode)." }
-        $rootWindow = [CutlaneSetupTest]::FindWindow('CutlaneSetup', 'Cutlane Setup')
-        if ($rootWindow -ne [IntPtr]::Zero) {
-            $install = [CutlaneSetupTest]::GetDlgItem($rootWindow, 103)
-            $location = [CutlaneSetupTest]::GetDlgItem($rootWindow, 101)
-            if ($install -ne [IntPtr]::Zero -and $location -ne [IntPtr]::Zero) { break }
+        if ($process.HasExited) { throw "The setup window closed early with code $($process.ExitCode)." }
+        $window = [CutlaneSetupTest]::FindWindow('CutlaneSetup', 'Cutlane Setup')
+        if ($window -ne [IntPtr]::Zero) {
+            $button = [CutlaneSetupTest]::GetDlgItem($window, 103)
+            $location = [CutlaneSetupTest]::GetDlgItem($window, 101)
+            if ($button -ne [IntPtr]::Zero -and $location -ne [IntPtr]::Zero) {
+                return [pscustomobject]@{ Process = $process; Window = $window; Button = $button; Location = $location }
+            }
         }
         Start-Sleep -Milliseconds 150
     } while ([DateTime]::UtcNow -lt $deadline)
-    if (-not $install -or -not $location) { throw 'The Cutlane setup window did not open.' }
+    throw 'The Cutlane setup window did not open.'
+}
 
-    [CutlaneSetupTest]::SendMessage($location, 0xC, [IntPtr]::Zero, $installTo) | Out-Null
+function Wait-SetupButton($setup, [string] $expected) {
+    $deadline = [DateTime]::UtcNow.AddMinutes(3)
+    do {
+        if ($setup.Process.HasExited) { throw "Setup exited unexpectedly with code $($setup.Process.ExitCode)." }
+        $caption = [System.Text.StringBuilder]::new(40)
+        [CutlaneSetupTest]::SendMessage($setup.Button, 0xD, [IntPtr]40, $caption) | Out-Null
+        if ($caption.ToString() -eq $expected) { return }
+        if ($caption.ToString() -eq 'Try again') { throw "Setup reported an error while waiting for '$expected'." }
+        Start-Sleep -Milliseconds 200
+    } while ([DateTime]::UtcNow -lt $deadline)
+    throw "Setup did not show '$expected'."
+}
+
+function Invoke-SetupCommand($setup, [int] $id) {
+    if (-not [CutlaneSetupTest]::PostMessage($setup.Window, 0x111, [IntPtr]$id, [IntPtr]::Zero)) {
+        throw "Could not send installer command $id."
+    }
+}
+
+function Close-Setup($setup) {
+    [CutlaneSetupTest]::PostMessage($setup.Window, 0x10, [IntPtr]::Zero, [IntPtr]::Zero) | Out-Null
+    if (-not $setup.Process.WaitForExit(10000)) { throw 'The setup window did not close.' }
+}
+
+function Save-SetupPreview($setup, [string] $path) {
     $bounds = New-Object CutlaneSetupTest+Rect
-    if (-not [CutlaneSetupTest]::GetWindowRect($rootWindow, [ref]$bounds)) {
+    if (-not [CutlaneSetupTest]::GetWindowRect($setup.Window, [ref]$bounds)) {
         throw 'Cannot read the setup window bounds.'
     }
     $bitmap = [System.Drawing.Bitmap]::new(($bounds.Right - $bounds.Left), ($bounds.Bottom - $bounds.Top))
@@ -58,28 +83,24 @@ try {
         try {
             $dc = $graphics.GetHdc()
             try {
-                if (-not [CutlaneSetupTest]::PrintWindow($rootWindow, $dc, 2)) {
+                if (-not [CutlaneSetupTest]::PrintWindow($setup.Window, $dc, 2)) {
                     throw 'Could not capture the installer window.'
                 }
             } finally { $graphics.ReleaseHdc($dc) }
         } finally { $graphics.Dispose() }
-        $bitmap.Save([System.IO.Path]::GetFullPath($Screenshot), [System.Drawing.Imaging.ImageFormat]::Png)
+        $bitmap.Save([System.IO.Path]::GetFullPath($path), [System.Drawing.Imaging.ImageFormat]::Png)
     } finally { $bitmap.Dispose() }
+}
 
-    # Use the same window commands as clicking the shortcut option and the Install button.
-    [CutlaneSetupTest]::PostMessage($rootWindow, 0x111, [IntPtr]104, [IntPtr]::Zero) | Out-Null
-    [CutlaneSetupTest]::PostMessage($rootWindow, 0x111, [IntPtr]103, $install) | Out-Null
-    $deadline = [DateTime]::UtcNow.AddMinutes(3)
-    do {
-        if ($app.HasExited) { throw "Setup exited unexpectedly with code $($app.ExitCode)." }
-        $caption = [System.Text.StringBuilder]::new(40)
-        [CutlaneSetupTest]::SendMessage($install, 0xD, [IntPtr]40, $caption) | Out-Null
-        $current = $caption.ToString()
-        if ($current -eq 'Open Cutlane') { break }
-        if ($current -eq 'Try again') { throw 'The setup window reported an installation failure.' }
-        Start-Sleep -Milliseconds 400
-    } while ([DateTime]::UtcNow -lt $deadline)
-    if ($current -ne 'Open Cutlane') { throw 'The setup did not complete.' }
+$installTo = Join-Path $env:RUNNER_TEMP ('Cutlane setup test ' + [guid]::NewGuid().ToString('N'))
+$setup = Open-Setup
+try {
+    Wait-SetupButton $setup 'Install Cutlane'
+    [CutlaneSetupTest]::SendMessage($setup.Location, 0xC, [IntPtr]::Zero, $installTo) | Out-Null
+    Save-SetupPreview $setup $Screenshot
+    Invoke-SetupCommand $setup 104
+    Invoke-SetupCommand $setup 103
+    Wait-SetupButton $setup 'Open Cutlane'
     foreach ($relative in @('cutlane.exe', 'uninstall.exe', 'media-tools/ffmpeg.exe', 'media-tools/avcodec-62.dll')) {
         if (-not (Test-Path -LiteralPath (Join-Path $installTo $relative) -PathType Leaf)) {
             throw "Installer did not write $relative to the requested location."
@@ -89,15 +110,45 @@ try {
     if (Test-Path -LiteralPath (Join-Path $desktop 'Cutlane.lnk')) {
         throw 'The setup ignored the desktop shortcut option.'
     }
-    [CutlaneSetupTest]::PostMessage($rootWindow, 0x10, [IntPtr]::Zero, [IntPtr]::Zero) | Out-Null
-    if (-not $app.WaitForExit(10000)) { throw 'The setup window did not close.' }
-    $uninstall = Start-Process -FilePath (Join-Path $installTo 'uninstall.exe') -ArgumentList '/S' -PassThru -Wait
-    if ($uninstall.ExitCode -ne 0 -or (Test-Path -LiteralPath (Join-Path $installTo 'cutlane.exe'))) {
-        throw 'The test installation could not be uninstalled.'
+    Close-Setup $setup
+
+    $appData = Join-Path $env:APPDATA 'app.cutlane.editor'
+    New-Item -ItemType Directory -Force -Path $appData | Out-Null
+    $data = Join-Path $appData 'installer-smoke-draft.txt'
+    Set-Content -LiteralPath $data -Value 'Keep this data.'
+    $probe = Join-Path $installTo 'media-tools/ffprobe.exe'
+    Remove-Item -LiteralPath $probe
+    $setup = Open-Setup
+    Wait-SetupButton $setup 'Repair Cutlane'
+    $maintenancePreview = Join-Path (Split-Path -Parent ([System.IO.Path]::GetFullPath($Screenshot))) 'Cutlane-Maintenance.png'
+    Save-SetupPreview $setup $maintenancePreview
+    Invoke-SetupCommand $setup 103
+    Wait-SetupButton $setup 'Open Cutlane'
+    if (-not (Test-Path -LiteralPath $probe)) { throw 'Repair did not restore FFprobe.' }
+    if (-not (Test-Path -LiteralPath $data)) { throw 'Repair removed existing app data.' }
+    Close-Setup $setup
+
+    $setup = Open-Setup
+    Wait-SetupButton $setup 'Repair Cutlane'
+    Invoke-SetupCommand $setup 102
+    Wait-SetupButton $setup 'Uninstall Cutlane'
+    Invoke-SetupCommand $setup 102
+    Wait-SetupButton $setup 'Repair Cutlane'
+    if (-not (Test-Path -LiteralPath (Join-Path $installTo 'cutlane.exe'))) {
+        throw 'Keeping Cutlane unexpectedly removed the app.'
     }
-    Write-Host 'Verified the custom setup window, install folder with spaces, shortcut option, payload and uninstaller.'
+    Invoke-SetupCommand $setup 102
+    Wait-SetupButton $setup 'Uninstall Cutlane'
+    Invoke-SetupCommand $setup 103
+    Wait-SetupButton $setup 'Close setup'
+    if ((Test-Path -LiteralPath (Join-Path $installTo 'cutlane.exe')) -or
+        -not (Test-Path -LiteralPath $data)) {
+        throw 'Uninstall did not remove the app and preserve its data.'
+    }
+    Close-Setup $setup
+    Write-Host 'Verified install with a custom path, shortcut choice, repair, canceling removal, and uninstall that preserves app data.'
 } finally {
-    if (-not $app.HasExited -and $rootWindow -ne [IntPtr]::Zero) {
-        [CutlaneSetupTest]::PostMessage($rootWindow, 0x10, [IntPtr]::Zero, [IntPtr]::Zero) | Out-Null
+    if (-not $setup.Process.HasExited) {
+        [CutlaneSetupTest]::PostMessage($setup.Window, 0x10, [IntPtr]::Zero, [IntPtr]::Zero) | Out-Null
     }
 }

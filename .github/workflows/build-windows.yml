@@ -128,7 +128,9 @@ jobs:
         uses: actions/upload-artifact@v7
         with:
           name: Cutlane-Setup-Preview
-          path: Cutlane-Setup.png
+          path: |
+            Cutlane-Setup.png
+            Cutlane-Maintenance.png
           if-no-files-found: error
           retention-days: 14
 

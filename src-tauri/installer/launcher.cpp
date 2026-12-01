@@ -46,7 +46,7 @@ HGLOBAL resource(HINSTANCE instance, int id, DWORD& size) {
     return found ? LoadResource(instance, found) : nullptr;
 }
 
-std::wstring defaultFolder() {
+std::wstring registeredFolder() {
     wchar_t path[32768]{};
     DWORD bytes = sizeof(path);
     if (RegGetValueW(HKEY_CURRENT_USER, L"Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\Cutlane",
@@ -56,6 +56,11 @@ std::wstring defaultFolder() {
             folder = folder.substr(1, folder.size() - 2);
         if (!folder.empty()) return folder;
     }
+    return L"";
+}
+
+std::wstring defaultFolder() {
+    wchar_t path[MAX_PATH]{};
     if (GetEnvironmentVariableW(L"LOCALAPPDATA", path, ARRAYSIZE(path)))
         return std::wstring(path) + L"\\Cutlane";
     return L"";
@@ -79,16 +84,20 @@ struct WorkingFolder {
 };
 
 DWORD runPayload(HINSTANCE instance, std::wstring arguments, bool shortcut,
-                 const std::filesystem::path& location, std::atomic<int>& progress) {
+                 const std::filesystem::path& location, std::atomic<int>& progress, bool remove = false) {
     try {
         WorkingFolder folder;
         if (folder.path.empty()) return ERROR_CANNOT_MAKE;
         auto payload = folder.path / L"setup.exe";
         auto events = folder.path / L"progress.txt";
-        DWORD size{};
-        auto data = static_cast<const BYTE*>(LockResource(resource(instance, 100, size)));
-        if (!data || !size) return ERROR_RESOURCE_DATA_NOT_FOUND;
-        {
+        if (remove) {
+            if (!CopyFileW((location / L"uninstall.exe").c_str(), payload.c_str(), TRUE))
+                return GetLastError();
+            progress = 8;
+        } else {
+            DWORD size{};
+            auto data = static_cast<const BYTE*>(LockResource(resource(instance, 100, size)));
+            if (!data || !size) return ERROR_RESOURCE_DATA_NOT_FOUND;
             Handle file{CreateFileW(payload.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_NEW,
                                     FILE_ATTRIBUTE_NORMAL, nullptr)};
             if (file.value == INVALID_HANDLE_VALUE) return GetLastError();
@@ -106,8 +115,9 @@ DWORD runPayload(HINSTANCE instance, std::wstring arguments, bool shortcut,
             return GetLastError();
 
         std::wstring command = L"\"" + payload.wstring() + L"\" " + arguments;
-        // NSIS treats the final, unquoted /D= argument as the whole remaining path.
-        if (!location.empty()) command += L" /D=" + location.wstring();
+        // NSIS reads the rest of the command line as the final install or uninstall path.
+        // The uninstaller is already in a temp folder, so _?= keeps it in this process.
+        if (!location.empty()) command += (remove ? L" _?=" : L" /D=") + location.wstring();
         STARTUPINFOW startup{sizeof(startup)};
         PROCESS_INFORMATION process{};
         BOOL created = CreateProcessW(payload.c_str(), command.data(), nullptr, nullptr, FALSE,
@@ -150,6 +160,9 @@ struct Setup {
     int dpi = 96;
     Stage stage = Stage::ready;
     bool desktopShortcut = true;
+    bool maintenance = false;
+    bool confirmRemoval = false;
+    bool canUninstall = false;
     std::filesystem::path target;
     std::wstring message = L"Ready to install";
 
@@ -225,7 +238,8 @@ struct Setup {
         int length = (770 * progress.load()) / 100;
         if (length) fill(dc, rect(17, 437, std::max(3, length), 8), mint, 8);
         fill(dc, rect(17, 459, 770, 1), RGB(45, 54, 63));
-        label(dc, L"Install location", rect(18, 469, 220, 19), smallFont, muted);
+        label(dc, maintenance ? L"Installed location" : L"Install location",
+              rect(18, 469, 220, 19), smallFont, muted);
         fill(dc, rect(17, 493, 514, 34), line, 8);
         fill(dc, rect(18, 494, 512, 32), field, 7);
     }
@@ -243,7 +257,9 @@ struct Setup {
         if (item.CtlID == installId || item.CtlID == browseId) {
             bool primary = item.CtlID == installId;
             COLORREF surface = primary && !disabled
-                ? (pressed ? RGB(236, 191, 115) : hot ? RGB(255, 231, 183) : gold)
+                ? (confirmRemoval
+                    ? (hot ? RGB(255, 184, 170) : RGB(255, 159, 146))
+                    : pressed ? RGB(236, 191, 115) : hot ? RGB(255, 231, 183) : gold)
                 : (hot && !disabled ? RGB(47, 58, 66) : field);
             fill(dc, box, base);
             fill(dc, box, primary ? surface : line, 9);
@@ -308,9 +324,32 @@ struct Setup {
         dialog->Release();
     }
 
+    void secondaryAction() {
+        if (stage == Stage::installing || stage == Stage::complete) return;
+        if (!maintenance) {
+            chooseFolder();
+            return;
+        }
+        if (!canUninstall) return;
+        confirmRemoval = !confirmRemoval;
+        stage = Stage::ready;
+        message = confirmRemoval
+            ? L"Remove Cutlane from this PC? Projects and drafts will be kept."
+            : L"Cutlane is already installed. Choose Repair or Uninstall.";
+        SetWindowTextW(browse, confirmRemoval ? L"Keep" : L"Uninstall");
+        SetWindowTextW(install, confirmRemoval ? L"Uninstall Cutlane" : L"Repair Cutlane");
+        EnableWindow(shortcut, !confirmRemoval);
+        if (confirmRemoval) SetFocus(browse);
+        redraw();
+    }
+
     void start() {
         if (stage == Stage::installing) return;
         if (stage == Stage::complete) {
+            if (confirmRemoval) {
+                DestroyWindow(window);
+                return;
+            }
             if (reinterpret_cast<INT_PTR>(ShellExecuteW(window, L"open", (target / L"cutlane.exe").c_str(),
                     nullptr, target.c_str(), SW_SHOWNORMAL)) > 32) DestroyWindow(window);
             else {
@@ -333,18 +372,18 @@ struct Setup {
         stage = Stage::installing;
         progress = 0;
         shownProgress = -1;
-        message = L"Preparing installation";
+        message = confirmRemoval ? L"Preparing to uninstall Cutlane" : L"Preparing installation";
         EnableWindow(location, FALSE);
         EnableWindow(browse, FALSE);
         EnableWindow(shortcut, FALSE);
         EnableWindow(install, FALSE);
         EnableWindow(close, FALSE);
-        SetWindowTextW(install, L"Installing…");
+        SetWindowTextW(install, confirmRemoval ? L"Uninstalling…" : maintenance ? L"Repairing…" : L"Installing…");
         SetTimer(window, progressTimer, 70, nullptr);
         redraw();
         try {
             std::thread([this] {
-                DWORD code = runPayload(instance, L"/S", desktopShortcut, target, progress);
+                DWORD code = runPayload(instance, L"/S", desktopShortcut, target, progress, confirmRemoval);
                 PostMessageW(window, finishedMessage, code, 0);
             }).detach();
         } catch (const std::exception&) {
@@ -355,14 +394,18 @@ struct Setup {
     void finish(DWORD code) {
         KillTimer(window, progressTimer);
         stage = code ? Stage::failed : Stage::complete;
-        message = !code ? L"Cutlane is installed"
-            : L"Installation failed (code " + std::to_wstring(code) + L"). Check the location and try again.";
+        if (!code) message = confirmRemoval ? L"Cutlane has been uninstalled. Projects and drafts were kept."
+            : maintenance ? L"Cutlane has been repaired" : L"Cutlane is installed";
+        else {
+            const wchar_t* action = confirmRemoval ? L"Uninstall" : maintenance ? L"Repair" : L"Installation";
+            message = std::wstring(action) + L" failed (code " + std::to_wstring(code) + L"). Check the location and try again.";
+        }
         EnableWindow(close, TRUE);
         EnableWindow(install, TRUE);
-        EnableWindow(location, code != 0);
-        EnableWindow(browse, code != 0);
-        EnableWindow(shortcut, code != 0);
-        SetWindowTextW(install, code ? L"Try again" : L"Open Cutlane");
+        EnableWindow(location, code && !maintenance);
+        EnableWindow(browse, code && (!maintenance || canUninstall));
+        EnableWindow(shortcut, code && !confirmRemoval);
+        SetWindowTextW(install, code ? L"Try again" : confirmRemoval ? L"Close setup" : L"Open Cutlane");
         SetFocus(install);
         redraw();
     }
@@ -416,15 +459,33 @@ LRESULT CALLBACK dispatch(HWND window, UINT msg, WPARAM w, LPARAM l) {
             state->imageStream = SHCreateMemStream(image, bytes);
             if (state->imageStream) state->artwork.reset(Gdiplus::Image::FromStream(state->imageStream));
         }
-        state->location = create(L"EDIT", defaultFolder().c_str(), locationId,
-                                 ES_AUTOHSCROLL | WS_TABSTOP, 27, 502, 494, 18);
+        const auto installed = registeredFolder();
+        if (!installed.empty()) {
+            std::filesystem::path existing(installed);
+            std::error_code error;
+            state->canUninstall = std::filesystem::is_regular_file(existing / L"uninstall.exe", error);
+            state->maintenance = state->canUninstall || std::filesystem::is_regular_file(existing / L"cutlane.exe", error);
+        }
+        if (state->maintenance) {
+            state->message = state->canUninstall ? L"Cutlane is already installed. Choose Repair or Uninstall."
+                : L"Cutlane is already installed. Repair it to restore the uninstaller.";
+            wchar_t desktop[MAX_PATH]{};
+            if (SUCCEEDED(SHGetFolderPathW(nullptr, CSIDL_DESKTOPDIRECTORY, nullptr, SHGFP_TYPE_CURRENT, desktop))) {
+                std::error_code error;
+                state->desktopShortcut = std::filesystem::is_regular_file(std::filesystem::path(desktop) / L"Cutlane.lnk", error);
+            }
+        }
+        const auto destination = state->maintenance ? installed : defaultFolder();
+        state->location = create(L"EDIT", destination.c_str(), locationId,
+            ES_AUTOHSCROLL | WS_TABSTOP | (state->maintenance ? ES_READONLY : 0), 27, 502, 494, 18);
         SendMessageW(state->location, WM_SETFONT, WPARAM(state->regular), 0);
         SendMessageW(state->location, EM_SETLIMITTEXT, MAX_PATH - 25, 0);
-        state->browse = control(L"Browse…", browseId, 540, 492, 94, 36);
-        state->install = control(L"Install Cutlane", installId, 644, 492, 144, 36);
+        state->browse = control(state->maintenance ? L"Uninstall" : L"Browse…", browseId, 540, 492, 94, 36);
+        state->install = control(state->maintenance ? L"Repair Cutlane" : L"Install Cutlane", installId, 644, 492, 144, 36);
         state->shortcut = control(L"Create a desktop shortcut", shortcutId, 17, 534, 252, 24);
         control(L"Minimize", minimizeId, windowWidth - 80, 0, 40, 37);
         state->close = control(L"Close", closeId, windowWidth - 40, 0, 40, 37);
+        EnableWindow(state->browse, !state->maintenance || state->canUninstall);
         return 0;
     }
     case WM_DRAWITEM:
@@ -466,7 +527,7 @@ LRESULT CALLBACK dispatch(HWND window, UINT msg, WPARAM w, LPARAM l) {
     case WM_COMMAND:
         if (HIWORD(w) != BN_CLICKED) break;
         switch (LOWORD(w)) {
-        case browseId: state->chooseFolder(); return 0;
+        case browseId: state->secondaryAction(); return 0;
         case installId: state->start(); return 0;
         case shortcutId:
             state->desktopShortcut = !state->desktopShortcut;
@@ -480,9 +541,14 @@ LRESULT CALLBACK dispatch(HWND window, UINT msg, WPARAM w, LPARAM l) {
         const int current = state->progress.load();
         if (current != state->shownProgress) {
             state->shownProgress = current;
-            state->message = current >= 88 ? L"Finishing installation"
-                : current >= 18 ? L"Installing Cutlane"
-                : current >= 8 ? L"Checking Windows components" : L"Preparing installation";
+            if (state->confirmRemoval)
+                state->message = current >= 85 ? L"Finishing removal" : L"Uninstalling Cutlane";
+            else if (state->maintenance)
+                state->message = current >= 88 ? L"Finishing repair" : L"Repairing Cutlane";
+            else
+                state->message = current >= 88 ? L"Finishing installation"
+                    : current >= 18 ? L"Installing Cutlane"
+                    : current >= 8 ? L"Checking Windows components" : L"Preparing installation";
             state->redraw();
         }
         return 0;
