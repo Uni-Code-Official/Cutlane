@@ -1,14 +1,19 @@
-import { previewMatte } from "./mask";
+import { maskAlphaAt, previewMatte } from "./mask";
 import { MaskHandles, type MaskEdit } from "./mask-handles";
-import { useEffect, useMemo, useRef } from "react";
+import {
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type PointerEvent,
+} from "react";
 import { mediaUrl } from "./desktop";
 import {
   effects,
-  endOf,
+  renderClips,
   looks,
   opacityAt,
   poseAt,
-  transitionAt,
   clamp,
   type CutTransition,
   type Asset,
@@ -27,6 +32,9 @@ type Props = {
   maskEdit?: MaskEdit;
   seeding: boolean;
   onSeed: (x: number, y: number) => void;
+  textDraft?: { id: string; value: string };
+  onSelect: (id: string) => void;
+  onMove: (id: string, change: Pick<Clip, "x" | "y">) => void;
 };
 
 function Stream({
@@ -43,6 +51,8 @@ function Stream({
   width,
   height,
   quality,
+  hitKey,
+  focused,
 }: {
   clip: Clip;
   width: number;
@@ -57,6 +67,8 @@ function Stream({
   transition?: CutTransition;
   audioTail?: number;
   sampleLook?: string;
+  hitKey: string;
+  focused: boolean;
 }) {
   const media = useRef<HTMLMediaElement | null>(null);
   const previousOffset = useRef(offset);
@@ -135,7 +147,8 @@ function Stream({
   if (asset.kind === "image")
     return visible ? (
       <img
-        className="viewer-layer"
+        className={`viewer-layer ${focused ? "viewer-selected" : ""}`}
+        data-view-key={hitKey}
         draggable={false}
         src={url}
         style={style}
@@ -156,7 +169,8 @@ function Stream({
   if (!visible && !audible) return null;
   return (
     <video
-      className="viewer-layer"
+      className={`viewer-layer ${focused ? "viewer-selected" : ""}`}
+      data-view-key={visible ? hitKey : undefined}
       draggable={false}
       src={url}
       style={style}
@@ -182,128 +196,227 @@ export function Viewer({
   maskEdit,
   seeding,
   onSeed,
+  textDraft,
+  onSelect,
+  onMove,
 }: Props) {
-  const active = new Map<string, Clip[]>();
-  const byId = useMemo(
-    () => new Map(project.clips.map((clip) => [clip.id, clip])),
-    [project.clips],
-  );
-  for (const original of project.clips) {
-    const clip = maskEdit?.clip.id === original.id ? maskEdit.clip : original;
-    if (clip.start > time || endOf(clip) <= time) continue;
-    const entries = active.get(clip.trackId);
-    if (entries) entries.push(clip);
-    else active.set(clip.trackId, [clip]);
-  }
-  for (const clips of active.values()) clips.sort((a, b) => a.start - b.start);
-  const layers: React.ReactNode[] = [];
-  const audioTails = useMemo(() => {
-    const tails = new Map<string, number>();
-    for (const clip of project.clips) {
-      const cut = transitionAt(
-        clip,
-        clip.transition ? byId.get(clip.transition.from) : undefined,
-      );
-      if (cut)
-        tails.set(cut.from, Math.max(tails.get(cut.from) ?? 0, cut.duration));
-    }
-    return tails;
-  }, [project.clips, byId]);
+  const entries = useMemo(() => renderClips(project), [project]);
   const assets = useMemo(
     () => new Map(project.assets.map((asset) => [asset.id, asset])),
     [project.assets],
   );
-  const stack = [...project.tracks].reverse();
-  for (const lane of stack) {
-    const clips = active.get(lane.id) ?? [];
-    if (lane.kind === "effect" && !lane.hidden && clips.length) {
-      const filter = clips
-        .flatMap((clip) => clip.effects.concat(clip.look))
-        .map(
-          (id) =>
-            effects.find((effect) => effect.id === id)?.css ??
-            looks.find((look) => look.id === id)?.css,
-        )
-        .filter(Boolean)
-        .join(" ");
-      const below = layers.splice(0);
-      layers.push(
-        <div key={lane.id} className="viewer-stack" style={{ filter }}>
-          {below}
-        </div>,
-      );
-      continue;
+  const [draft, setDraft] = useState<{ key: string; x: number; y: number }>();
+  const gesture = useRef<{
+    key: string;
+    id: string;
+    pointer: number;
+    x: number;
+    y: number;
+    bounds: DOMRect;
+    pose: { x: number; y: number };
+    last?: Pick<Clip, "x" | "y">;
+  } | null>(null);
+  const visibleEntries = new Map(
+    entries
+      .filter((entry) => time >= entry.from && time < entry.to)
+      .map((entry) => [entry.key, entry]),
+  );
+
+  function startMove(event: PointerEvent<HTMLDivElement>) {
+    if (event.button !== 0) return;
+    const bounds = event.currentTarget.getBoundingClientRect();
+    const x = (event.clientX - bounds.left) / bounds.width;
+    const y = (event.clientY - bounds.top) / bounds.height;
+    if (seeding) {
+      onSeed(x, y);
+      return;
     }
-    for (const clip of clips) {
-      const offset = time - clip.start;
-      if (lane.kind === "text" && !lane.hidden) {
-        const pose = poseAt(clip, offset);
-        layers.push(
-          <div
-            key={clip.id}
-            className="viewer-title"
-            style={{
-              left: `${50 + pose.x}%`,
-              top: `${50 + pose.y}%`,
-              color: clip.color,
-              fontSize: `${clip.fontSize}cqh`,
-              transform: `translate(-50%,-50%) rotate(${pose.rotation}deg) scale(${pose.scale / 100})`,
-              opacity: opacityAt(clip, offset),
-            }}
-          >
-            {clip.text}
-          </div>,
-        );
+    if (maskEdit?.draw) return;
+    for (const element of document.elementsFromPoint(
+      event.clientX,
+      event.clientY,
+    )) {
+      if (!(element instanceof HTMLElement) || !element.dataset.viewKey)
         continue;
+      const entry = visibleEntries.get(element.dataset.viewKey);
+      if (!entry) continue;
+      const { clip, owner, track, key } = entry;
+      const offset = time - clip.start;
+      if (opacityAt(clip, offset) < 0.02) continue;
+      const pose = poseAt(clip, offset);
+      if (track.kind === "video") {
+        const { width, height } = project;
+        const dx = (x - 0.5 - pose.x / 100) * width,
+          dy = (y - 0.5 - pose.y / 100) * height;
+        const angle = (pose.rotation * Math.PI) / 180;
+        const u =
+          ((dx * Math.cos(angle) + dy * Math.sin(angle)) * 100) / pose.scale;
+        const v =
+          ((-dx * Math.sin(angle) + dy * Math.cos(angle)) * 100) / pose.scale;
+        const asset = assets.get(clip.assetId ?? "");
+        const ratio =
+          asset?.width && asset.height
+            ? asset.width / asset.height
+            : width / height;
+        const crop = clip.crop ?? 0;
+        const halfWidth = Math.min(
+          width * (0.5 - crop / 100),
+          (clip.fit === "contain" ? height * ratio : width) / 2,
+        );
+        const halfHeight = Math.min(
+          height * (0.5 - crop / 100),
+          (clip.fit === "contain" ? width / ratio : height) / 2,
+        );
+        if (Math.abs(u) > halfWidth || Math.abs(v) > halfHeight) continue;
+        const pointX = 0.5 + (clip.flipX ? -u : u) / width;
+        const pointY = 0.5 + (clip.flipY ? -v : v) / height;
+        if (
+          entry.cut?.kind === "wipe" &&
+          pointX > offset / entry.cut.duration
+        )
+          continue;
+        if (
+          clip.masks?.length &&
+          maskAlphaAt(clip.masks, offset, pointX, pointY, width, height) < 0.1
+        )
+          continue;
       }
-      const asset = clip.assetId ? assets.get(clip.assetId) : undefined;
-      if (!asset) continue;
-      layers.push(
-        <Stream
-          key={clip.id}
-          clip={clip}
-          asset={asset}
-          offset={offset}
-          playing={playing}
-          visible={lane.kind === "video" && !lane.hidden}
-          audible={!lane.muted && asset.audio}
-          proxy={quality !== "Full"}
-          transition={transitionAt(
-            clip,
-            clip.transition ? byId.get(clip.transition.from) : undefined,
-          )}
-          audioTail={audioTails.get(clip.id)}
-          width={project.width}
-          height={project.height}
-          quality={quality}
-          sampleLook={selected === clip.id ? sampleLook : undefined}
-        />,
-      );
+      onSelect(owner);
+      if (track.locked || owner !== clip.id) return;
+      event.currentTarget.setPointerCapture(event.pointerId);
+      gesture.current = {
+        key,
+        id: owner,
+        pointer: event.pointerId,
+        x: event.clientX,
+        y: event.clientY,
+        bounds,
+        pose,
+      };
+      return;
     }
   }
+
+  function move(event: PointerEvent<HTMLDivElement>) {
+    const g = gesture.current;
+    if (!g || g.pointer !== event.pointerId) return;
+    const dx = event.clientX - g.x,
+      dy = event.clientY - g.y;
+    if (!g.last && Math.hypot(dx, dy) < 2) return;
+    g.last = {
+      x: clamp(g.pose.x + (dx * 100) / g.bounds.width, -150, 150),
+      y: clamp(g.pose.y + (dy * 100) / g.bounds.height, -150, 150),
+    };
+    setDraft({ key: g.key, ...g.last });
+  }
+
+  function finish(event: PointerEvent<HTMLDivElement>, commit: boolean) {
+    const g = gesture.current;
+    if (!g || g.pointer !== event.pointerId) return;
+    gesture.current = null;
+    setDraft(undefined);
+    if (commit && g.last) onMove(g.id, g.last);
+  }
+
   return (
     <div className={`viewer-stage ${fit ? "" : "viewer-fill"}`}>
       <div
-        className={`viewer-canvas ${seeding ? "targeting" : ""}`}
+        className={`viewer-canvas ${seeding ? "targeting" : ""} ${draft ? "moving" : ""}`}
         style={{
           aspectRatio: `${project.width} / ${project.height}`,
           width: fit
             ? `min(100%, calc(var(--stage-height) * ${project.width / project.height}))`
             : "100%",
         }}
-        onPointerDown={(event) => {
-          if (!seeding) return;
-          const bounds = event.currentTarget.getBoundingClientRect();
-          onSeed(
-            (event.clientX - bounds.left) / bounds.width,
-            (event.clientY - bounds.top) / bounds.height,
-          );
-        }}
+        onPointerDown={startMove}
+        onPointerMove={move}
+        onPointerUp={(event) => finish(event, true)}
+        onLostPointerCapture={(event) => finish(event, false)}
       >
-        {layers}
+        {[...visibleEntries.values()].map(
+          ({ clip: original, track, owner, key, cut, audioTail }) => {
+            const offset = time - original.start;
+            const edited =
+              maskEdit?.clip.id === key ? maskEdit.clip : original;
+            const moving = draft?.key === key ? draft : undefined;
+            const clip = moving
+              ? {
+                  ...edited,
+                  x: moving.x,
+                  y: moving.y,
+                  keys: edited.keys.map(({ x: _x, y: _y, ...key }) => key),
+                }
+              : edited;
+            const focused = selected === owner && !maskEdit && !playing;
+            if (track.kind === "effect") {
+              if (track.hidden) return null;
+              const filter = [...clip.effects, clip.look]
+                .map(
+                  (id) =>
+                    effects.find((effect) => effect.id === id)?.css ??
+                    looks.find((look) => look.id === id)?.css,
+                )
+                .filter(Boolean)
+                .join(" ");
+              return filter ? (
+                <div
+                  className="viewer-effect"
+                  key={key}
+                  style={{ backdropFilter: filter }}
+                />
+              ) : null;
+            }
+            if (track.kind === "text") {
+              const content =
+                textDraft?.id === key ? textDraft.value : clip.text;
+              if (track.hidden || !content) return null;
+              const pose = poseAt(clip, offset);
+              return (
+                <div
+                  key={key}
+                  className={`viewer-title ${focused ? "viewer-selected" : ""}`}
+                  data-view-key={key}
+                  style={{
+                    left: `${50 + pose.x}%`,
+                    top: `${50 + pose.y}%`,
+                    color: clip.color,
+                    fontSize: `${clip.fontSize}cqh`,
+                    transform: `translate(-50%,-50%) rotate(${pose.rotation}deg) scale(${pose.scale / 100})`,
+                    opacity: opacityAt(clip, offset),
+                  }}
+                >
+                  {content}
+                </div>
+              );
+            }
+            const asset = assets.get(clip.assetId ?? "");
+            if (!asset) return null;
+            return (
+              <Stream
+                key={key}
+                hitKey={key}
+                focused={focused}
+                clip={clip}
+                asset={asset}
+                offset={offset}
+                playing={playing}
+                visible={track.kind === "video" && !track.hidden}
+                audible={!track.muted && asset.audio}
+                proxy={quality !== "Full"}
+                transition={cut}
+                audioTail={audioTail}
+                width={project.width}
+                height={project.height}
+                quality={quality}
+                sampleLook={selected === owner ? sampleLook : undefined}
+              />
+            );
+          },
+        )}
         {maskEdit && (
           <MaskHandles
             {...maskEdit}
+            key={maskEdit.mask.id}
             time={time}
             width={project.width}
             height={project.height}

@@ -41,6 +41,15 @@ jobs:
       - name: Install frontend dependencies
         run: npm ci --no-audit --no-fund
 
+      - name: Set up Python for staging
+        uses: actions/setup-python@v6
+        with:
+          python-version: '3.13'
+
+      - name: Stage isolated person tracking runtime
+        shell: pwsh
+        run: ./scripts/Prepare-TrackingRuntime.ps1
+
       - name: Stage pinned media tools
         shell: pwsh
         run: ./scripts/Prepare-MediaTools.ps1
@@ -61,6 +70,12 @@ jobs:
           & $cutlaneFfprobe -v error -show_entries stream=codec_name,width,height -of compact $cutlaneSample
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           Pop-Location
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $cutlaneTrackingPython = Join-Path $PWD 'tracking/runtime/python.exe'
+          $cutlaneTrackingSample = & $cutlaneTrackingPython -B tracking/track_person.py $cutlaneSample 0 1
+          if ($LASTEXITCODE -ne 0 -or $cutlaneTrackingSample -notmatch '^\[.*\]$') {
+            throw 'The bundled tracking runtime did not decode the test video or return its result.'
+          }
 
       - name: Build Cutlane
         run: npm run tauri -- build --ci --no-sign --target x86_64-pc-windows-msvc --bundles nsis --config src-tauri/tauri.ci.json -- --locked

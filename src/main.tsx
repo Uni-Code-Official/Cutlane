@@ -1,3 +1,4 @@
+import { Select } from "./select";
 import {
   AudioLines,
   ChevronDown,
@@ -49,6 +50,7 @@ import {
   type ChangeEvent,
   type ReactNode,
 } from "react";
+import { createPortal } from "react-dom";
 import { createRoot } from "react-dom/client";
 import * as io from "./desktop";
 import {
@@ -67,6 +69,7 @@ import {
   newClip,
   poseAt,
   roundTime,
+  requiredSourceDuration,
   sliceClip,
   timecode,
   uid,
@@ -80,6 +83,12 @@ import {
   type Track,
 } from "./model";
 import { useLibraryDrag, type Payload, type DropTarget } from "./drag";
+import {
+  Presets,
+  textPresets,
+  type TextPreset,
+  type TransitionPreset,
+} from "./presets";
 import { CanvasMenu } from "./canvas-menu";
 import { Timeline, Wave } from "./timeline";
 import { MaskPanel } from "./mask-panel";
@@ -87,7 +96,9 @@ import {
   editGeometry,
   toggleMaskKey,
   type Geometry,
+  type MaskPoint,
   type Interpolation,
+  maskAt,
 } from "./mask";
 import { Viewer } from "./viewer";
 import "./styles.css";
@@ -163,6 +174,10 @@ function Inspector({
   toggleKey,
   kickTracking,
   maskTools,
+  textValue,
+  onTextDraft,
+  onTextCommit,
+  autofocusText,
   tracking,
   trackError,
   openSettings,
@@ -177,6 +192,10 @@ function Inspector({
   toggleKey: (channel?: KeyChannel) => void;
   kickTracking: () => void;
   maskTools?: ReactNode;
+  textValue?: string;
+  onTextDraft: (value: string) => void;
+  onTextCommit: (value: string) => void;
+  autofocusText: boolean;
   tracking: boolean;
   trackError: string;
   openSettings: () => void;
@@ -221,6 +240,26 @@ function Inspector({
             <Settings2 size={14} /> Project settings
           </button>
         </div>
+      </>
+    );
+  if (clip.compound)
+    return (
+      <>
+        <header className="panel-header">Compound clip</header>
+        <dl className="details">
+          <div>
+            <dt>Name</dt>
+            <dd>{clip.label}</dd>
+          </div>
+          <div>
+            <dt>Clips</dt>
+            <dd>{clip.compound.clips.length}</dd>
+          </div>
+          <div>
+            <dt>Duration</dt>
+            <dd>{timecode(clip.length, project.fps)}</dd>
+          </div>
+        </dl>
       </>
     );
   const track = project.tracks.find((lane) => lane.id === clip.trackId);
@@ -303,7 +342,7 @@ function Inspector({
             className={item === tab ? "selected-tab" : ""}
             onClick={() => setTab(item)}
           >
-            {item}
+            {isText && item === "Video" ? "Text" : item}
           </button>
         ))}
       </nav>
@@ -341,17 +380,16 @@ function Inspector({
                 <label className="field title-field">
                   <span>Title text</span>
                   <textarea
-                    defaultValue={clip.text}
-                    key={clip.text}
-                    onBlur={(event) => {
-                      if (event.currentTarget.value !== clip.text)
-                        patch({
-                          text: event.currentTarget.value.slice(0, 1000),
-                          label:
-                            event.currentTarget.value.trim().slice(0, 45) ||
-                            "Title",
-                        });
-                    }}
+                    autoFocus={autofocusText}
+                    value={textValue ?? clip.text ?? ""}
+                    placeholder="Enter text"
+                    maxLength={1000}
+                    onChange={(event) =>
+                      onTextDraft(event.currentTarget.value)
+                    }
+                    onBlur={(event) =>
+                      onTextCommit(event.currentTarget.value)
+                    }
                   />
                 </label>
                 {numeric("Size", "fontSize", 1, 30, 1)}
@@ -367,15 +405,13 @@ function Inspector({
             ) : (
               <label className="field">
                 <span>Framing</span>
-                <select
+                <Select
                   value={clip.fit}
-                  onChange={(e) =>
-                    patch({ fit: e.currentTarget.value as Clip["fit"] })
-                  }
+                  onChange={(value) => patch({ fit: value as Clip["fit"] })}
                 >
                   <option value="contain">Fit</option>
                   <option value="cover">Fill / crop</option>
-                </select>
+                </Select>
               </label>
             )}
             {numeric("X position (%)", "x", -150, 150)}
@@ -416,16 +452,16 @@ function Inspector({
           <>
             <label className="field">
               <span>Look</span>
-              <select
+              <Select
                 value={clip.look}
-                onChange={(event) => patch({ look: event.currentTarget.value })}
+                onChange={(value) => patch({ look: value })}
               >
                 {looks.map((look) => (
                   <option value={look.id} key={look.id}>
                     {look.name}
                   </option>
                 ))}
-              </select>
+              </Select>
             </label>
             <div className="section-label">Color adjustment</div>
             {numeric("Exposure", "exposure", -100, 100)}
@@ -478,7 +514,9 @@ function Inspector({
                   <IconButton
                     label="Remove effect"
                     onClick={() =>
-                      patch({ effects: clip.effects.filter((_, n) => n !== i) })
+                      patch({
+                        effects: clip.effects.filter((_, n) => n !== i),
+                      })
                     }
                   >
                     <X />
@@ -495,19 +533,19 @@ function Inspector({
             <div className="section-label">Transform keyframes</div>
             <label className="field">
               <span>Interpolation</span>
-              <select
+              <Select
                 aria-label="Transform interpolation"
                 value={clip.interpolation ?? "linear"}
-                onChange={(e) =>
+                onChange={(value) =>
                   patch({
-                    interpolation: e.currentTarget.value as Interpolation,
+                    interpolation: value as Interpolation,
                   })
                 }
               >
                 <option value="linear">Linear</option>
                 <option value="smooth">Smooth</option>
                 <option value="hold">Hold</option>
-              </select>
+              </Select>
             </label>
             <button
               className="wide"
@@ -592,7 +630,8 @@ function Inspector({
                             100,
                             Math.round(1000 * Math.pow(10, db / 20)) / 10,
                           );
-                    if (Math.abs(volume - clip.volume) > 0.1) patch({ volume });
+                    if (Math.abs(volume - clip.volume) > 0.1)
+                      patch({ volume });
                   }
                 }}
                 onKeyDown={(event) => {
@@ -623,7 +662,19 @@ function App() {
   const [activeMaskId, setActiveMaskId] = useState<string>();
   const [maskGuides, setMaskGuides] = useState(true);
   const [maskDraft, setMaskDraft] = useState<Partial<Geometry> | null>(null);
-  const [selected, setSelected] = useState<string | null>(null);
+  const [selection, setSelection] = useState<string[]>([]);
+  const selected = selection.at(-1) ?? null;
+  const selectedIds = useMemo(() => new Set(selection), [selection]);
+  const [context, setContext] = useState<{
+    x: number;
+    y: number;
+    id: string;
+  }>();
+  const [textDraft, setTextDraft] = useState<{ id: string; value: string }>();
+  const [focusTitle, setFocusTitle] = useState<string>();
+  const [maskPath, setMaskPath] = useState<MaskPoint[]>();
+  const [maskVertices, setMaskVertices] = useState<MaskPoint[]>();
+  const [chosenEffect, setChosenEffect] = useState<string>();
   const [editTrackId, setEditTrackId] = useState<string | null>(null);
   const [transitionSelected, setTransitionSelected] = useState<string | null>(
     null,
@@ -666,10 +717,13 @@ function App() {
   const editingMarker = project.markers?.find(
     (marker) => marker.id === markerId,
   );
-  const editingTrack = project.tracks.find((track) => track.id === editTrackId);
+  const editingTrack = project.tracks.find(
+    (track) => track.id === editTrackId,
+  );
   const clip = project.clips.find((c) => c.id === selected);
   const selectedAsset = project.assets.find(
-    (a) => a.id === mediaSelected || (!mediaSelected && a.id === clip?.assetId),
+    (a) =>
+      a.id === mediaSelected || (!mediaSelected && a.id === clip?.assetId),
   );
   const mask =
     clip?.masks?.find((item) => item.id === activeMaskId) ??
@@ -692,7 +746,11 @@ function App() {
       const current = update(old.current);
       return current === old.current
         ? old
-        : { past: [...old.past.slice(-99), old.current], current, future: [] };
+        : {
+            past: [...old.past.slice(-99), old.current],
+            current,
+            future: [],
+          };
     });
   }, []);
   const undo = () =>
@@ -725,10 +783,12 @@ function App() {
   function setInspectorPanel(next: Panel) {
     setPanel(next);
     setMaskDraft(null);
+    setMaskPath(undefined);
     if (next === "Mask") {
       setPlaying(false);
       setSeeding(false);
-      if (clip && (time < clip.start || time >= endOf(clip))) seek(clip.start);
+      if (clip && (time < clip.start || time >= endOf(clip)))
+        seek(clip.start);
     }
   }
   function moveMask(change: Partial<Geometry> | null, finished: boolean) {
@@ -741,6 +801,81 @@ function App() {
       });
     }
     setMaskDraft(finished ? null : change);
+  }
+  function drawMask(start: boolean) {
+    setMaskPath(start ? [] : undefined);
+    if (!start) return;
+    setMaskGuides(true);
+    setPlaying(false);
+    if (clip && (time < clip.start || time >= endOf(clip))) seek(clip.start);
+  }
+  function finishMask() {
+    if (!mask || !clip || !maskPath || maskPath.length < 3) return;
+    const pose = maskAt(mask, time - clip.start);
+    const points = maskPath;
+    const minX = Math.min(...points.map(([x]) => x));
+    const maxX = Math.max(...points.map(([x]) => x));
+    const minY = Math.min(...points.map(([, y]) => y));
+    const maxY = Math.max(...points.map(([, y]) => y));
+    if (Math.min(maxX - minX, maxY - minY) < 0.001) {
+      setNotice("Place corners that enclose an area.");
+      return;
+    }
+    const midX = (minX + maxX) / 2,
+      midY = (minY + maxY) / 2;
+    const w = clamp(((maxX - minX) * pose.width) / 2, 1, 200);
+    const h = clamp(((maxY - minY) * pose.height) / 2, 1, 200);
+    const size = Math.min(project.width, project.height);
+    const dx = (midX * pose.width * size) / 200,
+      dy = (midY * pose.height * size) / 200;
+    const angle = (pose.rotation * Math.PI) / 180;
+    const next = editGeometry(
+      mask,
+      roundTime(time - clip.start, project.fps),
+      {
+        x:
+          pose.x +
+          ((dx * Math.cos(angle) - dy * Math.sin(angle)) * 100) /
+            project.width,
+        y:
+          pose.y +
+          ((dx * Math.sin(angle) + dy * Math.cos(angle)) * 100) /
+            project.height,
+        width: w,
+        height: h,
+      },
+    );
+    patchSelected({
+      masks: clip.masks?.map((item) =>
+        item.id === mask.id
+          ? {
+              ...next,
+              points: points.map(([x, y]) => [
+                ((x - midX) * pose.width) / w,
+                ((y - midY) * pose.height) / h,
+              ]),
+            }
+          : item,
+      ),
+    });
+    setMaskPath(undefined);
+  }
+  function editMaskPoint(
+    index: number,
+    point: MaskPoint | null,
+    finished: boolean,
+  ) {
+    const points =
+      point &&
+      mask?.points?.map((value, at) => (at === index ? point : value));
+    if (finished && points) {
+      patchSelected({
+        masks: clip?.masks?.map((item) =>
+          item.id === mask?.id ? { ...item, points } : item,
+        ),
+      });
+    }
+    setMaskVertices(finished ? undefined : points || undefined);
   }
   const maskEdit =
     clip &&
@@ -759,15 +894,22 @@ function App() {
                 maskDraft,
               )
             : mask;
+          const displayed = maskVertices
+            ? { ...edited, points: maskVertices }
+            : edited;
           return {
             clip: {
               ...clip,
               masks: clip.masks?.map((item) =>
-                item.id === edited.id ? edited : item,
+                item.id === displayed.id ? displayed : item,
               ),
             },
-            mask: edited,
+            mask: displayed,
             update: moveMask,
+            draw: maskPath,
+            addPoint: (point: MaskPoint) =>
+              setMaskPath((path) => path && [...path, point]),
+            editPoint: editMaskPoint,
           };
         })()
       : undefined;
@@ -833,14 +975,90 @@ function App() {
     setPlaying(false);
     setPosition(next);
   }
-  function setClipSelection(id: string | null) {
+  function setClipSelection(id: string | null, extend = false) {
     setTransitionSelected(null);
     setMaskDraft(null);
-    setSelected(id);
+    setMaskPath(undefined);
+    setMaskVertices(undefined);
+    setFocusTitle(undefined);
+    if (textDraft && textDraft.id !== id)
+      commitText(textDraft.id, textDraft.value);
+    setSelection((old) =>
+      !id
+        ? []
+        : !extend
+          ? [id]
+          : old.includes(id)
+            ? old.filter((item) => item !== id)
+            : [...old, id],
+    );
     setSeeding(false);
     setTrackError("");
-    if (id) setMediaSelected(null);
+    if (id) {
+      setMediaSelected(null);
+      if (id !== selected) {
+        const trackId = project.clips.find((clip) => clip.id === id)?.trackId;
+        const lane = project.tracks.find((track) => track.id === trackId);
+        setPanel(
+          lane?.kind === "audio"
+            ? "Audio"
+            : lane?.kind === "effect"
+              ? "Color"
+              : "Video",
+        );
+      }
+    }
   }
+
+  function commitText(id: string, value: string) {
+    setTextDraft((draft) => (draft?.id === id ? undefined : draft));
+    commit((p) => {
+      const item = p.clips.find((clip) => clip.id === id);
+      if (
+        !item ||
+        item.text === value ||
+        p.tracks.find((lane) => lane.id === item.trackId)?.locked
+      )
+        return p;
+      return {
+        ...p,
+        clips: p.clips.map((clip) =>
+          clip === item
+            ? {
+                ...clip,
+                text: value,
+                label: value.trim().split("\n")[0].slice(0, 45) || item.label,
+              }
+            : clip,
+        ),
+      };
+    });
+  }
+
+  function showContext(id: string, x: number, y: number) {
+    if (!selectedIds.has(id)) setClipSelection(id);
+    setContext({ x, y, id });
+  }
+
+  useEffect(() => {
+    if (!context) return;
+    function dismiss(event: PointerEvent) {
+      if (
+        !(event.target instanceof Element) ||
+        !event.target.closest(".clip-menu")
+      )
+        setContext(undefined);
+    }
+    const close = () => setContext(undefined);
+    window.addEventListener("pointerdown", dismiss);
+    window.addEventListener("blur", close);
+    window.addEventListener("resize", close);
+    return () => {
+      window.removeEventListener("pointerdown", dismiss);
+      window.removeEventListener("blur", close);
+      window.removeEventListener("resize", close);
+    };
+  }, [context]);
 
   useEffect(() => {
     if (!playing) return;
@@ -849,7 +1067,11 @@ function App() {
     let recorded = lastDraw - position.current * 1000;
     function tick(now: number) {
       let next = (now - recorded) / 1000;
-      if (loopStart !== undefined && loopEnd !== undefined && next >= loopEnd) {
+      if (
+        loopStart !== undefined &&
+        loopEnd !== undefined &&
+        next >= loopEnd
+      ) {
         next = loopStart + ((next - loopEnd) % (loopEnd - loopStart));
         recorded = now - next * 1000;
       }
@@ -934,7 +1156,9 @@ function App() {
     setPlaying(false);
     position.current = 0;
     setTime(0);
-    setSelected(null);
+    setSelection([]);
+    setTextDraft(undefined);
+    setMaskPath(undefined);
     setTransitionSelected(null);
     setMediaSelected(null);
     setRecover(null);
@@ -1024,9 +1248,13 @@ function App() {
                   ...transfer,
                   duration: player.duration,
                   width:
-                    player instanceof HTMLVideoElement ? player.videoWidth : 0,
+                    player instanceof HTMLVideoElement
+                      ? player.videoWidth
+                      : 0,
                   height:
-                    player instanceof HTMLVideoElement ? player.videoHeight : 0,
+                    player instanceof HTMLVideoElement
+                      ? player.videoHeight
+                      : 0,
                 });
               player.onerror = () => {
                 URL.revokeObjectURL(path);
@@ -1121,27 +1349,41 @@ function App() {
 
   function dropLibrary(item: Payload, target: DropTarget) {
     if (item.kind === "transition") {
-      if (target.clip) applyTransition(target.clip, item.id);
+      if (!target.clip) return;
+      if (item.id === "dissolve" || item.id === "wipe")
+        applyTransition(target.clip, item.id);
+      else transition(item.id, target.clip);
       return;
     }
-    if (item.kind === "effect") {
-      if (target.clip) addEffect(item.id, item.look, target.clip);
+    if (item.kind === "effect" && item.look) {
+      if (target.clip) addEffect(item.id, true, target.clip);
       return;
     }
     const timeline = document.querySelector(".timeline-scroll");
     if (!timeline) return;
-    const time =
-      (target.x -
-        timeline.getBoundingClientRect().left +
-        timeline.scrollLeft -
-        132) /
-      pps;
-    addAsset(
-      item.id,
-      project.tracks.find((track) => track.id === target.track),
-      time,
-      target.before,
+    const at = roundTime(
+      Math.max(
+        0,
+        (target.x -
+          timeline.getBoundingClientRect().left +
+          timeline.scrollLeft -
+          132) /
+          pps,
+      ),
+      project.fps,
     );
+    const lane = project.tracks.find((track) => track.id === target.track);
+    if (item.kind === "text") addText(item.id, at, lane, target.before);
+    else if (item.kind === "effect") {
+      setChosenEffect(item.id);
+      placeOverlay(
+        "effect",
+        at,
+        { label: item.label, effects: [item.id] },
+        lane,
+        target.before,
+      );
+    } else addAsset(item.id, lane, at, target.before);
   }
 
   function reorderTrack(id: string, direction: number) {
@@ -1154,36 +1396,93 @@ function App() {
       return { ...p, tracks };
     });
   }
-  function addText(style: "title" | "caption" | "card") {
-    const track = project.tracks.find((t) => t.kind === "text" && !t.locked);
-    if (!track) {
-      setNotice("Unlock a text track to place a title.");
-      return;
+  function placeOverlay(
+    kind: "text" | "effect",
+    at: number,
+    properties: Partial<Clip>,
+    target?: Track,
+    before?: string,
+  ) {
+    let lane =
+      target ??
+      project.tracks.find((track) => track.kind === kind && !track.locked);
+    let tracks = project.tracks;
+    const length = 4;
+    if (
+      before !== undefined ||
+      lane?.kind !== kind ||
+      lane.locked ||
+      project.clips.some(
+        (clip) =>
+          clip.trackId === lane?.id &&
+          clip.start < at + length - 0.001 &&
+          endOf(clip) > at + 0.001,
+      )
+    ) {
+      const anchor =
+        before ??
+        lane?.id ??
+        (kind === "text"
+          ? project.tracks[0]?.id
+          : project.tracks.find((track) => track.kind === "video")?.id) ??
+        "bottom";
+      const created = newLayer(project, kind, anchor);
+      lane = created.layer;
+      tracks = created.tracks;
     }
-    const draft = newClip(track, time);
-    const item = {
-      ...draft,
-      label:
-        style === "caption"
-          ? "Caption"
-          : style === "card"
-            ? "Title card"
-            : "Title",
-      fontSize: style === "caption" ? 4.5 : style === "card" ? 11 : 7,
-      y: style === "card" ? 0 : style === "caption" ? 37 : 28,
-    };
-    commit((p) => ({ ...p, clips: [...p.clips, item] }));
+    const item = { ...newClip(lane, at), ...properties, length };
+    commit((p) => ({ ...p, tracks, clips: [...p.clips, item] }));
     setClipSelection(item.id);
-    setPanel("Video");
+    setPlaying(false);
+    position.current = at;
+    setTime(at);
+    setPanel(kind === "text" ? "Video" : "Color");
+    return item;
+  }
+
+  function addText(
+    style: TextPreset,
+    at = time,
+    target?: Track,
+    before?: string,
+  ) {
+    const preset = textPresets.find((item) => item.id === style);
+    if (!preset) return;
+    const item = placeOverlay(
+      "text",
+      at,
+      {
+        label: preset.label,
+        color: preset.color,
+        fontSize: preset.size,
+        y: preset.y,
+      },
+      target,
+      before,
+    );
+    setFocusTitle(item.id);
   }
 
   function patchSelected(delta: Partial<Clip>) {
-    if (!clip || isLocked) return;
+    if (selected) patchClip(selected, delta);
+  }
+
+  function patchClip(
+    id: string,
+    delta: Partial<Clip>,
+    forceKey = panel === "Motion",
+  ) {
+    const clip = project.clips.find((item) => item.id === id);
+    if (
+      !clip ||
+      project.tracks.find((lane) => lane.id === clip.trackId)?.locked
+    )
+      return;
     const at = roundTime(time - clip.start, project.fps);
     const channels = keyChannels.filter(
       (channel) =>
         channel in delta &&
-        (panel === "Motion" ||
+        (forceKey ||
           clip.keys.some((key) => typeof key[channel] === "number")),
     );
     if (
@@ -1265,11 +1564,9 @@ function App() {
   function split() {
     if (!clip || isLocked) return;
     const cut = roundTime(time - clip.start, project.fps);
-    if (
-      !(
-        cut >= 1 / project.fps && clip.length - cut >= 1 / project.fps - 0.00001
-      )
-    )
+    if (!(
+      cut >= 1 / project.fps && clip.length - cut >= 1 / project.fps - 0.00001
+    ))
       return;
     const left = sliceClip(clip, 0, cut),
       right = { ...sliceClip(clip, cut, clip.length - cut), id: uid() };
@@ -1279,8 +1576,29 @@ function App() {
     }));
     setClipSelection(right.id);
   }
-  function remove() {
-    if (!clip || isLocked) return;
+  function remove(id?: string) {
+    if (!id && selectedIds.size > 1) {
+      commit((p) => ({
+        ...p,
+        clips: p.clips.filter(
+          (clip) =>
+            !selectedIds.has(clip.id) ||
+            p.tracks.some(
+              (track) => track.id === clip.trackId && track.locked,
+            ),
+        ),
+      }));
+      setClipSelection(null);
+      return;
+    }
+    const clip = project.clips.find((item) => item.id === (id ?? selected));
+    if (
+      !clip ||
+      project.tracks.some(
+        (track) => track.id === clip.trackId && track.locked,
+      )
+    )
+      return;
     commit((p) => ({
       ...p,
       clips: p.clips
@@ -1299,26 +1617,182 @@ function App() {
     commit((p) => ({ ...p, clips: [...p.clips, next] }));
     setClipSelection(next.id);
   }
-  function addEffect(id: string, look = false, target = selected) {
+  function addEffect(id: string, look = false, target?: string) {
     setSampleLook(undefined);
-    const item = project.clips.find((clip) => clip.id === target);
-    const lane = project.tracks.find((track) => track.id === item?.trackId);
-    if (!item || lane?.kind !== "video" || lane.locked) {
-      setNotice("Select a video or image clip, or drop the effect onto it.");
+    if (!look) setChosenEffect(id);
+    const ids = target ? new Set([target]) : selectedIds;
+    const items = project.clips.filter((item) => {
+      const lane = project.tracks.find((track) => track.id === item.trackId);
+      return (
+        ids.has(item.id) &&
+        lane &&
+        !lane.locked &&
+        ((lane.kind === "video" && item.assetId) ||
+          (!look && lane.kind === "effect"))
+      );
+    });
+    if (!items.length) {
+      if (!look) {
+        const effect = effects.find((item) => item.id === id);
+        if (effect)
+          placeOverlay("effect", time, { label: effect.name, effects: [id] });
+      } else
+        setNotice(
+          "Select a video or image clip, or drop the filter onto it.",
+        );
       return;
     }
+    const targets = new Set(items.map((item) => item.id));
     commit((p) => ({
       ...p,
       clips: p.clips.map((c) =>
-        c.id !== item.id
+        !targets.has(c.id)
           ? c
           : look
             ? { ...c, look: id }
-            : { ...c, effects: [...c.effects, id] },
+            : c.effects.includes(id)
+              ? c
+              : { ...c, effects: [...c.effects, id] },
       ),
     }));
-    setClipSelection(item.id);
+    if (target) setClipSelection(target);
     setPanel("Color");
+  }
+
+  const selectedItems = project.clips.filter((item) =>
+    selectedIds.has(item.id),
+  );
+  const canCompound =
+    selectedItems.length >= 2 &&
+    selectedItems.every((item) => {
+      const lane = project.tracks.find((track) => track.id === item.trackId);
+      return (
+        lane &&
+        !lane.locked &&
+        (lane.kind === "video" || lane.kind === "audio")
+      );
+    });
+
+  function makeCompound() {
+    if (!canCompound) return;
+    const included = new Set(selectedItems.map((item) => item.trackId));
+    const layers = project.tracks.filter((lane) => included.has(lane.id));
+    const visual = layers.find((lane) => lane.kind === "video");
+    const at = Math.min(...selectedItems.map((item) => item.start));
+    const length = Math.max(...selectedItems.map(endOf)) - at;
+    const { layer, tracks } = newLayer(
+      project,
+      visual ? "video" : "audio",
+      (visual ?? layers[0]).id,
+    );
+    layer.name = "Compound";
+    const grouped = {
+      ...newClip(layer, at),
+      label: "Compound clip",
+      length,
+      compound: {
+        duration: length,
+        tracks: layers,
+        clips: selectedItems.map((item) => ({
+          ...item,
+          start: item.start - at,
+          transition:
+            item.transition && selectedIds.has(item.transition.from)
+              ? item.transition
+              : undefined,
+        })),
+      },
+    };
+    commit((p) => ({
+      ...p,
+      tracks,
+      clips: [
+        ...p.clips.filter((item) => !selectedIds.has(item.id)),
+        grouped,
+      ],
+    }));
+    setClipSelection(grouped.id);
+  }
+
+  function ungroup(item: Clip) {
+    if (!item.compound) return;
+    const parent = project.tracks.find((lane) => lane.id === item.trackId);
+    if (!parent || parent.locked) return;
+    const lanes = new Map(
+      item.compound.tracks.map((lane) => [
+        lane.id,
+        {
+          ...lane,
+          id: uid(),
+          hidden: lane.hidden || parent.hidden,
+          muted: lane.muted || parent.muted,
+        },
+      ]),
+    );
+    const restored = item.compound.clips.flatMap((child) => {
+      const lane = lanes.get(child.trackId);
+      const from = Math.max(item.source, child.start),
+        to = Math.min(item.source + item.length, endOf(child));
+      if (!lane || to - from < 1 / 120) return [];
+      return [
+        {
+          original: child.id,
+          clip: {
+            ...sliceClip(child, from - child.start, to - from),
+            id: uid(),
+            trackId: lane.id,
+            start: item.start + (from - item.source),
+          },
+        },
+      ];
+    });
+    const ids = new Map(
+      restored.map(({ original, clip }) => [original, clip.id]),
+    );
+    const restoredClips = restored.map(({ clip }) => ({
+      ...clip,
+      transition:
+        clip.transition && ids.has(clip.transition.from)
+          ? {
+              ...clip.transition,
+              from: ids.get(clip.transition.from)!,
+            }
+          : undefined,
+    }));
+    commit((p) => {
+      const clips = p.clips.filter((clip) => clip.id !== item.id);
+      return {
+        ...p,
+        tracks: p.tracks.flatMap((lane) =>
+          lane.id !== parent.id
+            ? [lane]
+            : [
+                ...lanes.values(),
+                ...(clips.some((clip) => clip.trackId === lane.id)
+                  ? [lane]
+                  : []),
+              ],
+        ),
+        clips: [...clips, ...restoredClips],
+      };
+    });
+    setClipSelection(restoredClips[0]?.id ?? null);
+  }
+
+  function moveToLayer(item: Clip, direction: number) {
+    const index = project.tracks.findIndex(
+      (lane) => lane.id === item.trackId,
+    );
+    const lane = project.tracks[index];
+    if (!lane || lane.locked) return;
+    const next = project.tracks[index + (direction < 0 ? -1 : 2)];
+    changeClip(
+      item,
+      item,
+      next?.id ?? (direction < 0 ? lane.id : "bottom"),
+      true,
+    );
+    setClipSelection(item.id);
   }
 
   function applyTransition(
@@ -1377,7 +1851,7 @@ function App() {
         return c;
       }),
     }));
-    setSelected(incoming.id);
+    setClipSelection(incoming.id);
     setTransitionSelected(kind === "remove" ? null : id);
     setPlaying(false);
     const nextTime = endOf(outgoing) - length / 2;
@@ -1385,22 +1859,25 @@ function App() {
     setTime(nextTime);
   }
 
-  function transition(
-    mode: "in" | "out" | "both" | "none" | "dissolve" | "wipe",
-  ) {
-    if (!clip || isLocked) {
-      setNotice("Select a clip or drag a transition onto a shared cut.");
+  function transition(mode: TransitionPreset | "none", id = selected) {
+    const item = project.clips.find((clip) => clip.id === id);
+    const track = project.tracks.find((lane) => lane.id === item?.trackId);
+    if (!item || track?.locked || !item.assetId || track?.kind !== "video") {
+      setNotice(
+        "Select a video or image clip, or drag a transition onto a shared cut.",
+      );
       return;
     }
     if (mode === "dissolve" || mode === "wipe") {
-      applyTransition(clip.id, mode);
+      applyTransition(item.id, mode);
       return;
     }
-    const length = Math.min(0.65, clip.length / 2);
-    patchSelected({
-      fadeIn: mode === "none" ? 0 : mode === "out" ? clip.fadeIn : length,
-      fadeOut: mode === "none" ? 0 : mode === "in" ? clip.fadeOut : length,
+    const length = Math.min(0.65, item.length / 2);
+    patchClip(item.id, {
+      fadeIn: mode === "none" ? 0 : mode === "out" ? item.fadeIn : length,
+      fadeOut: mode === "none" ? 0 : mode === "in" ? item.fadeOut : length,
     });
+    setClipSelection(item.id);
     setPanel("Color");
   }
   function toggleKey(channel?: KeyChannel) {
@@ -1416,7 +1893,8 @@ function App() {
     );
     let replacement = exact ? { ...exact } : { at };
     if (channel) {
-      if (typeof replacement[channel] === "number") delete replacement[channel];
+      if (typeof replacement[channel] === "number")
+        delete replacement[channel];
       else replacement[channel] = poseAt(clip, at)[channel];
     } else replacement = exact ? { at } : poseAt(clip, at);
     patchSelected({
@@ -1441,7 +1919,11 @@ function App() {
     const text = document.querySelector(".timeline-scroll");
     if (text)
       setPps(
-        clamp((text.clientWidth - 142) / Math.max(10, duration + 1), 0.15, 260),
+        clamp(
+          (text.clientWidth - 142) / Math.max(10, duration + 1),
+          0.15,
+          260,
+        ),
       );
   }
 
@@ -1459,7 +1941,9 @@ function App() {
     if (!selectedAsset || selectedAsset.kind !== "video") return;
     void withBusy("Building 540p proxy", async () => {
       if (!io.desktop)
-        throw new Error("Proxy generation is available in the desktop build.");
+        throw new Error(
+          "Proxy generation is available in the desktop build.",
+        );
       const asset = await io.createProxy(selectedAsset);
       commit((p) => ({
         ...p,
@@ -1473,12 +1957,7 @@ function App() {
     void withBusy("Relinking media", async () => {
       if (!io.desktop)
         throw new Error("Relink media in the Cutlane desktop app.");
-      const minimum = Math.max(
-        0,
-        ...project.clips
-          .filter((c) => c.assetId === selectedAsset.id)
-          .map((c) => c.source + c.rate * c.length),
-      );
+      const minimum = requiredSourceDuration(project.clips, selectedAsset.id);
       const asset = await io.relinkAsset(selectedAsset, minimum);
       if (asset)
         commit((p) => ({
@@ -1572,10 +2051,35 @@ function App() {
   }
   useEffect(() => {
     function keydown(event: KeyboardEvent) {
+      if (event.defaultPrevented) return;
+      if (context && event.key === "Escape") {
+        setContext(undefined);
+        return;
+      }
+      if (
+        maskPath &&
+        ["Backspace", "Enter", "Escape"].includes(event.key) &&
+        !(
+          event.target instanceof HTMLInputElement ||
+          event.target instanceof HTMLTextAreaElement
+        )
+      ) {
+        if (
+          event.key === "Enter" &&
+          event.target instanceof HTMLButtonElement
+        )
+          return;
+        event.preventDefault();
+        if (event.key === "Backspace") setMaskPath(maskPath.slice(0, -1));
+        if (event.key === "Enter") finishMask();
+        if (event.key === "Escape") setMaskPath(undefined);
+        return;
+      }
       if (
         (event.target instanceof HTMLElement &&
           ["INPUT", "TEXTAREA", "SELECT"].includes(event.target.tagName)) ||
-        (event.target instanceof HTMLElement && event.target.isContentEditable)
+        (event.target instanceof HTMLElement &&
+          event.target.isContentEditable)
       )
         return;
       const key = event.key.toLowerCase();
@@ -1665,7 +2169,9 @@ function App() {
         collection === "all" ||
         (collection === "film"
           ? ["amber", "cinema", "vintage", "mono", "matte"].includes(look.id)
-          : !["amber", "cinema", "vintage", "mono", "matte"].includes(look.id)),
+          : !["amber", "cinema", "vintage", "mono", "matte"].includes(
+              look.id,
+            )),
     );
   const filteredAssets = project.assets.filter(
     (asset) =>
@@ -1677,9 +2183,19 @@ function App() {
   if (sort === "duration")
     filteredAssets.sort((a, b) => b.duration - a.duration);
 
+  const menuItem = project.clips.find((item) => item.id === context?.id);
+  const menuLocked = project.tracks.find(
+    (lane) => lane.id === menuItem?.trackId,
+  )?.locked;
+  function contextAction(action: () => void) {
+    setContext(undefined);
+    action();
+  }
+
   return (
     <main
       className="app"
+      onContextMenu={(event) => event.preventDefault()}
       style={
         { "--timeline-height": `${timelineHeight}vh` } as React.CSSProperties
       }
@@ -1756,7 +2272,9 @@ function App() {
           >
             {project.name}
           </button>
-          <span className={`saved-status ${saved === project ? "saved" : ""}`}>
+          <span
+            className={`saved-status ${saved === project ? "saved" : ""}`}
+          >
             {saved === project
               ? "Saved"
               : project.assets.length || project.clips.length
@@ -1848,15 +2366,15 @@ function App() {
             </label>
             {tab === "Media" || tab === "Audio" ? (
               <>
-                <select
+                <Select
                   aria-label="Sort media"
                   value={sort}
-                  onChange={(event) => setSort(event.currentTarget.value)}
+                  onChange={(value) => setSort(value)}
                 >
                   <option value="added">Added</option>
                   <option value="name">Name</option>
                   <option value="duration">Duration</option>
-                </select>
+                </Select>
                 <button
                   className="subtle"
                   onClick={importMedia}
@@ -1866,15 +2384,15 @@ function App() {
                 </button>
               </>
             ) : tab === "Filters" ? (
-              <select
+              <Select
                 value={collection}
-                onChange={(event) => setCollection(event.currentTarget.value)}
+                onChange={(value) => setCollection(value)}
                 aria-label="Filter collection"
               >
                 <option value="all">All collections</option>
                 <option value="film">Film tones</option>
                 <option value="landscape">Landscape</option>
-              </select>
+              </Select>
             ) : null}
           </div>
           <div className="asset-content">
@@ -1922,7 +2440,8 @@ function App() {
                           })
                         }
                         onClick={() => {
-                          if (!drag.preventDragClick()) setMediaSelected(a.id);
+                          if (!drag.preventDragClick())
+                            setMediaSelected(a.id);
                         }}
                         onDoubleClick={() => addAsset(a.id)}
                         title={a.name}
@@ -1985,7 +2504,10 @@ function App() {
                 ).map((item) => (
                   <button
                     key={item.id}
-                    className="look-card"
+                    className={`look-card ${tab === "Effects" && chosenEffect === item.id ? "chosen" : ""}`}
+                    aria-pressed={
+                      tab === "Effects" ? chosenEffect === item.id : undefined
+                    }
                     title={`Apply ${item.name}`}
                     onPointerDown={(event) =>
                       drag.begin(event, {
@@ -2016,84 +2538,29 @@ function App() {
                   </button>
                 ))}
               </div>
-            ) : tab === "Text" ? (
-              <div className="preset-list">
-                {(
-                  [
-                    {
-                      id: "title",
-                      title: "Basic title",
-                      sub: "Editable text overlay",
-                    },
-                    {
-                      id: "caption",
-                      title: "Caption",
-                      sub: "Small lower-third text",
-                    },
-                    {
-                      id: "card",
-                      title: "Title card",
-                      sub: "Large center text",
-                    },
-                  ] as const
-                )
-                  .filter((t) =>
-                    t.title.toLowerCase().includes(query.toLowerCase()),
-                  )
-                  .map((item) => (
-                    <button key={item.id} onClick={() => addText(item.id)}>
-                      <Type size={20} />
-                      <span>
-                        <strong>{item.title}</strong>
-                        <small>{item.sub}</small>
-                      </span>
-                      <Plus size={16} />
-                    </button>
-                  ))}
-              </div>
             ) : (
-              <div className="preset-list">
-                {(
-                  [
-                    { id: "in", title: "Fade In" },
-                    { id: "out", title: "Fade Out" },
-                    { id: "both", title: "Fade In & Out" },
-                    { id: "dissolve", title: "Cross Dissolve" },
-                    { id: "wipe", title: "Wipe Right" },
-                    { id: "none", title: "Remove fades" },
-                  ] as const
-                )
-                  .filter((t) =>
-                    t.title.toLowerCase().includes(query.toLowerCase()),
+              <Presets
+                key={tab}
+                kind={tab === "Text" ? "text" : "transition"}
+                query={query}
+                pointer={(event, id, label) =>
+                  drag.begin(
+                    event,
+                    tab === "Text"
+                      ? { kind: "text", id: id as TextPreset, label }
+                      : {
+                          kind: "transition",
+                          id: id as TransitionPreset,
+                          label,
+                        },
                   )
-                  .map((t) => (
-                    <button
-                      key={t.id}
-                      onPointerDown={(event) => {
-                        if (t.id === "dissolve" || t.id === "wipe")
-                          drag.begin(event, {
-                            kind: "transition",
-                            id: t.id,
-                            label: t.title,
-                          });
-                      }}
-                      onClick={() => {
-                        if (!drag.preventDragClick()) transition(t.id);
-                      }}
-                    >
-                      <Workflow size={19} />
-                      <span>
-                        <strong>{t.title}</strong>
-                        <small>
-                          {t.id === "dissolve" || t.id === "wipe"
-                            ? "Drag onto a cut"
-                            : "Apply to selected clip"}
-                        </small>
-                      </span>
-                      <Plus size={16} />
-                    </button>
-                  ))}
-              </div>
+                }
+                choose={(id) => {
+                  if (drag.preventDragClick()) return;
+                  if (tab === "Text") addText(id as TextPreset);
+                  else transition(id as TransitionPreset);
+                }}
+              />
             )}
           </div>
         </section>
@@ -2102,18 +2569,23 @@ function App() {
           <div className="viewer-bar">
             <span>Preview</span>
             <div>
-              <button className="subtle" onClick={() => setFit((v) => !v)}>
-                {fit ? "Fit" : "Fill"} <ChevronDown size={13} />
-              </button>
-              <select
+              <Select
+                aria-label="Viewer framing"
+                value={fit ? "fit" : "fill"}
+                onChange={(value) => setFit(value === "fit")}
+              >
+                <option value="fit">Fit</option>
+                <option value="fill">Fill</option>
+              </Select>
+              <Select
                 aria-label="Preview quality"
                 value={quality}
-                onChange={(event) => setQuality(event.target.value)}
+                onChange={(value) => setQuality(value)}
               >
                 <option>Auto</option>
                 <option>Full</option>
                 <option>Proxy</option>
-              </select>
+              </Select>
             </div>
           </div>
           <div className="viewer-body">
@@ -2128,6 +2600,14 @@ function App() {
               maskEdit={maskEdit}
               seeding={seeding}
               onSeed={(x, y) => void trackAt(x, y)}
+              textDraft={textDraft}
+              onSelect={(id) => {
+                setPlaying(false);
+                if (id !== selected || selectedIds.size > 1)
+                  setClipSelection(id);
+                if (panel === "Mask" || id !== selected) setPanel("Video");
+              }}
+              onMove={(id, change) => patchClip(id, change, false)}
             />
             {!project.clips.length && (
               <div className="viewer-empty">
@@ -2221,18 +2701,18 @@ function App() {
               <div className="inspector-fields">
                 <label className="field">
                   <span>Transition</span>
-                  <select
+                  <Select
                     value={transitionClip.transition.kind}
-                    onChange={(e) =>
+                    onChange={(value) =>
                       applyTransition(
                         transitionClip.id,
-                        e.currentTarget.value as CutTransition["kind"],
+                        value as CutTransition["kind"],
                       )
                     }
                   >
                     <option value="dissolve">Cross Dissolve</option>
                     <option value="wipe">Wipe Right</option>
-                  </select>
+                  </Select>
                 </label>
                 <label className="field">
                   <span>Duration (s)</span>
@@ -2276,20 +2756,41 @@ function App() {
               patch={patchSelected}
               time={time}
               toggleKey={toggleKey}
+              textValue={
+                clip && clip.id === textDraft?.id
+                  ? textDraft.value
+                  : undefined
+              }
+              onTextDraft={(value) =>
+                clip && setTextDraft({ id: clip.id, value })
+              }
+              onTextCommit={(value) => clip && commitText(clip.id, value)}
+              autofocusText={!!clip && focusTitle === clip.id}
               maskTools={
                 clip && (
                   <MaskPanel
                     masks={clip.masks ?? []}
                     active={activeMaskId}
-                    select={setActiveMaskId}
+                    select={(id) => {
+                      setActiveMaskId(id);
+                      setMaskPath(undefined);
+                      setMaskVertices(undefined);
+                    }}
                     update={(masks) => patchSelected({ masks })}
                     at={roundTime(time - clip.start, project.fps)}
                     length={clip.length}
                     fps={project.fps}
                     seek={(at) => seek(clip.start + at)}
                     guides={maskGuides}
+                    drawing={maskPath?.length}
+                    setDrawing={drawMask}
+                    finishDrawing={finishMask}
+                    undoPoint={() =>
+                      setMaskPath((points) => points?.slice(0, -1))
+                    }
                     toggleGuides={() => {
                       setMaskDraft(null);
+                      setMaskPath(undefined);
                       setMaskGuides((value) => !value);
                     }}
                   />
@@ -2333,44 +2834,47 @@ function App() {
             </IconButton>
             {trackMenu && (
               <div className="menu track-menu">
-                {(["video", "audio", "text", "effect"] as const).map((kind) => (
-                  <button
-                    key={kind}
-                    onClick={() => {
-                      commit((p) => ({
-                        ...p,
-                        tracks: [
-                          ...p.tracks.slice(
-                            0,
-                            p.tracks.findIndex((t) => t.kind === kind) < 0
-                              ? p.tracks.length
-                              : p.tracks.findIndex((t) => t.kind === kind),
-                          ),
-                          createTrack(
-                            kind,
-                            p.tracks.filter((t) => t.kind === kind).length + 1,
-                          ),
-                          ...p.tracks.slice(
-                            p.tracks.findIndex((t) => t.kind === kind) < 0
-                              ? p.tracks.length
-                              : p.tracks.findIndex((t) => t.kind === kind),
-                          ),
-                        ],
-                      }));
-                      setTrackMenu(false);
-                    }}
-                  >
-                    <Plus />
-                    {kind === "effect"
-                      ? "Effects"
-                      : kind === "text"
-                        ? "Title"
-                        : kind === "audio"
-                          ? "Audio"
-                          : "Video"}{" "}
-                    track
-                  </button>
-                ))}
+                {(["video", "audio", "text", "effect"] as const).map(
+                  (kind) => (
+                    <button
+                      key={kind}
+                      onClick={() => {
+                        commit((p) => ({
+                          ...p,
+                          tracks: [
+                            ...p.tracks.slice(
+                              0,
+                              p.tracks.findIndex((t) => t.kind === kind) < 0
+                                ? p.tracks.length
+                                : p.tracks.findIndex((t) => t.kind === kind),
+                            ),
+                            createTrack(
+                              kind,
+                              p.tracks.filter((t) => t.kind === kind).length +
+                                1,
+                            ),
+                            ...p.tracks.slice(
+                              p.tracks.findIndex((t) => t.kind === kind) < 0
+                                ? p.tracks.length
+                                : p.tracks.findIndex((t) => t.kind === kind),
+                            ),
+                          ],
+                        }));
+                        setTrackMenu(false);
+                      }}
+                    >
+                      <Plus />
+                      {kind === "effect"
+                        ? "Effects"
+                        : kind === "text"
+                          ? "Title"
+                          : kind === "audio"
+                            ? "Audio"
+                            : "Video"}{" "}
+                      track
+                    </button>
+                  ),
+                )}
               </div>
             )}
           </div>
@@ -2522,7 +3026,9 @@ function App() {
         <Timeline
           project={project}
           current={time}
-          selected={selected}
+          selected={selectedIds}
+          context={showContext}
+          transitionDragging={drag.preview?.item.kind === "transition"}
           pps={pps}
           snap={snap}
           seek={seek}
@@ -2580,6 +3086,60 @@ function App() {
         </span>
       </footer>
 
+      {context &&
+        menuItem &&
+        createPortal(
+          <div
+            className="clip-menu menu"
+            role="group"
+            aria-label="Clip actions"
+            style={{
+              position: "fixed",
+              left: clamp(context.x, 8, Math.max(8, window.innerWidth - 210)),
+              top: clamp(context.y, 8, Math.max(8, window.innerHeight - 185)),
+            }}
+          >
+            <button
+              autoFocus
+              onClick={() => contextAction(makeCompound)}
+              disabled={!canCompound}
+            >
+              <Layers size={15} /> Create compound clip
+            </button>
+            {menuItem.compound && (
+              <button
+                onClick={() => contextAction(() => ungroup(menuItem))}
+                disabled={menuLocked}
+              >
+                <Brackets size={15} /> Break apart compound clip
+              </button>
+            )}
+            <button
+              onClick={() => contextAction(() => moveToLayer(menuItem, -1))}
+              disabled={menuLocked}
+            >
+              <ChevronUp size={15} /> Move to layer above
+            </button>
+            <button
+              onClick={() => contextAction(() => moveToLayer(menuItem, 1))}
+              disabled={menuLocked}
+            >
+              <ChevronDown size={15} /> Move to layer below
+            </button>
+            <button
+              onClick={() =>
+                contextAction(() =>
+                  selectedIds.size > 1 ? remove() : remove(menuItem.id),
+                )
+              }
+              disabled={menuLocked}
+            >
+              <X size={15} />{" "}
+              {selectedIds.size > 1 ? "Delete selected clips" : "Delete clip"}
+            </button>
+          </div>,
+          document.body,
+        )}
       {drag.preview && (
         <div
           className="library-drag"
@@ -2633,7 +3193,10 @@ function App() {
                             ? "Timeline marker"
                             : "Background jobs"}
               </h2>
-              <IconButton label="Close dialog" onClick={() => setDialog(null)}>
+              <IconButton
+                label="Close dialog"
+                onClick={() => setDialog(null)}
+              >
                 <X />
               </IconButton>
             </header>
@@ -2830,17 +3393,16 @@ function App() {
                   </label>
                   <label className="field">
                     <span>Canvas</span>
-                    <select
+                    <Select
                       value={`${project.width}x${project.height}`}
-                      onChange={(event) => {
-                        const [width, height] = event.currentTarget.value
-                          .split("x")
-                          .map(Number);
+                      onChange={(value) => {
+                        const [width, height] = value.split("x").map(Number);
                         commit((p) => ({ ...p, width, height }));
                       }}
                     >
                       {!formats.some(
-                        (f) => f.w === project.width && f.h === project.height,
+                        (f) =>
+                          f.w === project.width && f.h === project.height,
                       ) && (
                         <option value={`${project.width}x${project.height}`}>
                           Custom · {project.width} × {project.height}
@@ -2851,21 +3413,21 @@ function App() {
                           {f.name}
                         </option>
                       ))}
-                    </select>
+                    </Select>
                   </label>
                   <label className="field">
                     <span>Frame rate</span>
-                    <select
+                    <Select
                       value={project.fps}
-                      onChange={(event) => {
-                        const fps = +event.currentTarget.value;
+                      onChange={(value) => {
+                        const fps = +value;
                         commit((p) => ({ ...p, fps }));
                       }}
                     >
                       {[24, 25, 30, 50, 60].map((fps) => (
                         <option key={fps}>{fps}</option>
                       ))}
-                    </select>
+                    </Select>
                   </label>
                   <button
                     className="primary wide"
@@ -2890,42 +3452,40 @@ function App() {
                   {range && (
                     <label className="field">
                       <span>Range</span>
-                      <select
+                      <Select
                         aria-label="Export range"
                         value={useExportRange ? "marked" : "full"}
-                        onChange={(event) =>
-                          setUseExportRange(
-                            event.currentTarget.value === "marked",
-                          )
+                        onChange={(value) =>
+                          setUseExportRange(value === "marked")
                         }
                       >
                         <option value="full">Full timeline</option>
                         <option value="marked">Marked In / Out</option>
-                      </select>
+                      </Select>
                     </label>
                   )}
                   <label className="field">
                     <span>Resolution</span>
-                    <select
+                    <Select
                       value={exportScale}
-                      onChange={(e) => setExportScale(+e.target.value)}
+                      onChange={(value) => setExportScale(+value)}
                     >
                       <option value={1}>
                         Project · {project.width} × {project.height}
                       </option>
                       <option value={0.5}>Half resolution</option>
-                    </select>
+                    </Select>
                   </label>
                   <label className="field">
                     <span>Quality</span>
-                    <select
+                    <Select
                       value={exportQuality}
-                      onChange={(e) => setExportQuality(e.target.value)}
+                      onChange={(value) => setExportQuality(value)}
                     >
                       <option value="balanced">Balanced</option>
                       <option value="fast">Fast</option>
                       <option value="high">High quality</option>
-                    </select>
+                    </Select>
                   </label>
                   {!!notice && <p className="error">{notice}</p>}
                   <button
@@ -2962,7 +3522,9 @@ function App() {
                           onClick={() =>
                             void io
                               .cancelJob(job.id)
-                              .catch((error) => setNotice(errorMessage(error)))
+                              .catch((error) =>
+                                setNotice(errorMessage(error)),
+                              )
                           }
                         >
                           Cancel

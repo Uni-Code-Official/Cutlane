@@ -29,6 +29,7 @@ enum Shape {
     Triangle,
     Split,
     Strip,
+    Custom,
 }
 #[derive(Deserialize, Serialize)]
 #[serde(rename_all = "lowercase")]
@@ -50,6 +51,8 @@ pub struct Mask {
     #[serde(default)]
     keys: Vec<Key>,
     interpolation: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    points: Vec<[f64; 2]>,
 }
 
 pub fn segment(mode: Option<&str>, clock: &str, from: f64, to: f64, a: f64, b: f64) -> String {
@@ -90,6 +93,34 @@ fn channel(mask: &Mask, read: fn(&Geometry) -> f64, min: f64, max: f64) -> Strin
         })
 }
 
+fn polygon_distance(points: &[[f64; 2]]) -> String {
+    let mut steps = vec!["st(7,1e6)".to_owned(), "st(9,0)".to_owned()];
+    for (&[x, y], &[next_x, next_y]) in points.iter().zip(points.iter().cycle().skip(1)) {
+        let u = format!("(ld(3)-({x:.7})*ld(5))");
+        let v = format!("(ld(4)-({y:.7})*ld(6))");
+        let dx = format!("({:.7}*ld(5))", next_x - x);
+        let dy = format!("({:.7}*ld(6))", next_y - y);
+        steps.push(format!(
+            "st(0,clip(({u}*{dx}+{v}*{dy})/max(1e-20,{dx}*{dx}+{dy}*{dy}),0,1));\
+             st(7,min(ld(7),pow({u}-ld(0)*{dx},2)+pow({v}-ld(0)*{dy},2)))"
+        ));
+        if y != next_y {
+            steps.push(format!(
+                "st(9,ld(9)+if(lt({v},0)-lt({v},{dy}),lt({u},{dx}*{v}/{dy}),0))"
+            ));
+        }
+    }
+    steps.push("(1-2*mod(ld(9),2))*sqrt(ld(7))".into());
+    steps.join(";")
+}
+
+impl Mask {
+    fn renders(&self) -> bool {
+        self.enabled
+            && (!matches!(self.shape, Shape::Custom) || (3..=48).contains(&self.points.len()))
+    }
+}
+
 fn sample(mask: &Mask, xs: f64, ys: f64) -> String {
     let x = channel(mask, |g| g.x, -100.0, 200.0);
     let y = channel(mask, |g| g.y, -100.0, 200.0);
@@ -104,6 +135,7 @@ fn sample(mask: &Mask, xs: f64, ys: f64) -> String {
     let expansion = channel(mask, |g| g.expansion, -100.0, 100.0);
     let opacity = channel(mask, |g| g.opacity, 0.0, 100.0);
     let distance = match mask.shape {
+        Shape::Custom => polygon_distance(&mask.points),
         Shape::Split => "ld(4)".to_owned(),
         Shape::Strip => "abs(ld(4))-ld(6)".to_owned(),
         Shape::Circle | Shape::Ellipse => {
@@ -129,11 +161,11 @@ fn sample(mask: &Mask, xs: f64, ys: f64) -> String {
 }
 
 pub fn graph(masks: &[Mask], width: u32, height: u32, fps: u32, duration: f64) -> Option<String> {
-    let mut active = masks.iter().filter(|mask| mask.enabled);
+    let mut active = masks.iter().filter(|mask| mask.renders());
     let first = active.next()?;
     let animated = masks
         .iter()
-        .any(|mask| mask.enabled && !mask.keys.is_empty());
+        .any(|mask| mask.renders() && !mask.keys.is_empty());
     let longest = width.max(height) as f64;
     let shortest = width.min(height) as f64;
     let size = if animated { 320.0 } else { 640.0 };

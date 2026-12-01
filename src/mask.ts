@@ -7,6 +7,7 @@ export const shapes = [
   "Triangle",
   "Split",
   "Strip",
+  "Custom",
 ] as const;
 export type Shape = Lowercase<(typeof shapes)[number]>;
 export type Interpolation = "linear" | "smooth" | "hold";
@@ -21,10 +22,13 @@ export type Geometry = {
   rounding: number;
   opacity: number;
 };
+export type MaskPoint = [number, number];
+export const maxMaskPoints = 48;
 export type MaskKey = Geometry & { at: number };
 export type Mask = Geometry & {
   id: string;
   shape: Shape;
+  points?: MaskPoint[];
   enabled: boolean;
   inverted: boolean;
   operation: "intersect" | "add" | "subtract";
@@ -146,7 +150,10 @@ function distance(
     case "diamond":
       return (Math.abs(u) / rx + Math.abs(v) / ry - 1) * short;
     case "triangle":
-      return Math.max(v - ry, (Math.abs(u) / rx - v / (2 * ry) - 0.5) * short);
+      return Math.max(
+        v - ry,
+        (Math.abs(u) / rx - v / (2 * ry) - 0.5) * short,
+      );
     default: {
       const r = (corner * short) / 100;
       const a = Math.abs(u) - rx + r,
@@ -160,6 +167,105 @@ function distance(
   }
 }
 
+function activeMasks(masks: Mask[], at: number) {
+  return masks
+    .filter(
+      (mask) =>
+        mask.enabled &&
+        (mask.shape !== "custom" || (mask.points?.length ?? 0) >= 3),
+    )
+    .map(({ shape, inverted, operation, points, ...mask }) => ({
+      shape,
+      inverted,
+      operation,
+      points,
+      g: maskAt({ ...mask, shape, inverted, operation }, at),
+    }));
+}
+
+function prepareMasks(active: ReturnType<typeof activeMasks>) {
+  return active.map((item) => {
+    const { g, shape } = item;
+    const a = (g.rotation * Math.PI) / 180;
+    const rx = Math.max(0.005, g.width / 200),
+      ry =
+        shape === "circle" || shape === "square"
+          ? rx
+          : Math.max(0.005, g.height / 200);
+    const edges = (item.points ?? []).map(([x, y], index, vertices) => {
+      const [nextX, nextY] = vertices[(index + 1) % vertices.length];
+      const dx = (nextX - x) * rx,
+        dy = (nextY - y) * ry;
+      return { x: x * rx, y: y * ry, dx, dy, length2: dx * dx + dy * dy };
+    });
+    return { ...item, cos: Math.cos(a), sin: Math.sin(a), rx, ry, edges };
+  });
+}
+
+function compositeAlpha(
+  prepared: ReturnType<typeof prepareMasks>,
+  x: number,
+  y: number,
+  xs: number,
+  ys: number,
+) {
+  let combined = 1;
+  for (let i = 0; i < prepared.length; i++) {
+    const { shape, inverted, operation, g, cos, sin, rx, ry, edges } =
+      prepared[i];
+    const dx = (x - g.x / 100) * xs,
+      dy = (y - g.y / 100) * ys;
+    const u = dx * cos + dy * sin,
+      v = -dx * sin + dy * cos;
+    let d;
+    if (shape === "custom") {
+      let nearest = Infinity;
+      let inside = false;
+      for (const edge of edges) {
+        const x = u - edge.x,
+          y = v - edge.y;
+        const spansPoint = y < 0 !== y < edge.dy;
+        if (spansPoint && x < (edge.dx * y) / edge.dy) inside = !inside;
+        const t = edge.length2
+          ? unit((x * edge.dx + y * edge.dy) / edge.length2)
+          : 0;
+        nearest = Math.min(
+          nearest,
+          (x - t * edge.dx) ** 2 + (y - t * edge.dy) ** 2,
+        );
+      }
+      d = (inside ? -1 : 1) * Math.sqrt(nearest);
+    } else d = distance(shape, u, v, rx, ry, g.rounding);
+    d -= g.expansion / 100;
+    const inside =
+      g.feather > 0 ? unit(0.5 - d / (g.feather / 100)) : d <= 0 ? 1 : 0;
+    const alpha = ((inverted ? 1 - inside : inside) * g.opacity) / 100;
+    if (i === 0) combined = operation === "subtract" ? 1 - alpha : alpha;
+    else if (operation === "add") combined = Math.max(combined, alpha);
+    else if (operation === "subtract") combined *= 1 - alpha;
+    else combined = Math.min(combined, alpha);
+  }
+  return combined;
+}
+
+export function maskAlphaAt(
+  masks: Mask[],
+  at: number,
+  x: number,
+  y: number,
+  width: number,
+  height: number,
+) {
+  const short = Math.min(width, height);
+  return compositeAlpha(
+    prepareMasks(activeMasks(masks, at)),
+    x,
+    y,
+    width / short,
+    height / short,
+  );
+}
+
 const cache = new Map<string, string>();
 
 export function previewMatte(
@@ -169,32 +275,16 @@ export function previewMatte(
   height: number,
   quality: number,
 ) {
-  const active = masks
-    .filter((mask) => mask.enabled)
-    .map(({ shape, inverted, operation, ...mask }) => ({
-      shape,
-      inverted,
-      operation,
-      g: maskAt({ ...mask, shape, inverted, operation }, at),
-    }));
+  const active = activeMasks(masks, at);
   if (!active.length) return;
   const key = JSON.stringify([width, height, quality, active]);
-  const old = cache.get(key);
-  if (old) return old;
+  const prior = cache.get(key);
+  if (prior) return prior;
   const short = Math.min(width, height),
     long = Math.max(width, height);
-  const w = Math.max(1, Math.round((width / long) * quality)),
-    h = Math.max(1, Math.round((height / long) * quality));
-  const prepared = active.map((item) => {
-    const { g, shape } = item;
-    const a = (g.rotation * Math.PI) / 180;
-    const rx = Math.max(0.005, g.width / 200),
-      ry =
-        shape === "circle" || shape === "square"
-          ? rx
-          : Math.max(0.005, g.height / 200);
-    return { ...item, cos: Math.cos(a), sin: Math.sin(a), rx, ry };
-  });
+  const w = Math.max(1, Math.round((width * quality) / long));
+  const h = Math.max(1, Math.round((height * quality) / long));
+  const prepared = prepareMasks(active);
   const canvas = document.createElement("canvas");
   canvas.width = w;
   canvas.height = h;
@@ -203,30 +293,14 @@ export function previewMatte(
   const image = ctx.createImageData(w, h);
   for (let y = 0; y < h; y++)
     for (let x = 0; x < w; x++) {
-      let combined = 1;
-      for (let i = 0; i < prepared.length; i++) {
-        const { shape, inverted, operation, g, cos, sin, rx, ry } = prepared[i];
-        const dx = (((x + 0.5) / w - g.x / 100) * width) / short,
-          dy = (((y + 0.5) / h - g.y / 100) * height) / short;
-        const d =
-          distance(
-            shape,
-            dx * cos + dy * sin,
-            -dx * sin + dy * cos,
-            rx,
-            ry,
-            g.rounding,
-          ) -
-          g.expansion / 100;
-        const inside =
-          g.feather > 0 ? unit(0.5 - d / (g.feather / 100)) : d <= 0 ? 1 : 0;
-        const alpha = ((inverted ? 1 - inside : inside) * g.opacity) / 100;
-        if (i === 0) combined = operation === "subtract" ? 1 - alpha : alpha;
-        else if (operation === "add") combined = Math.max(combined, alpha);
-        else if (operation === "subtract") combined *= 1 - alpha;
-        else combined = Math.min(combined, alpha);
-      }
-      image.data[(y * w + x) * 4 + 3] = Math.round(combined * 255);
+      const alpha = compositeAlpha(
+        prepared,
+        (x + 0.5) / w,
+        (y + 0.5) / h,
+        width / short,
+        height / short,
+      );
+      image.data[(y * w + x) * 4 + 3] = Math.round(alpha * 255);
     }
   ctx.putImageData(image, 0, 0);
   const url = canvas.toDataURL();

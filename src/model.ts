@@ -1,14 +1,14 @@
-import { interpolate, sliceMask, type Mask, type Interpolation } from "./mask";
+import {
+  interpolate,
+  sliceMask,
+  type Mask,
+  type Interpolation,
+} from "./mask";
 
 export type Kind = "video" | "audio" | "image";
 export type TrackKind = "text" | "effect" | "video" | "audio";
 export type Tab =
-  | "Media"
-  | "Text"
-  | "Audio"
-  | "Transitions"
-  | "Effects"
-  | "Filters";
+  "Media" | "Text" | "Audio" | "Transitions" | "Effects" | "Filters";
 
 export type Asset = {
   id: string;
@@ -58,6 +58,7 @@ export type Clip = {
   id: string;
   trackId: string;
   assetId?: string;
+  compound?: Compound;
   label: string;
   start: number;
   source: number;
@@ -89,6 +90,106 @@ export type Clip = {
   color: string;
   fontSize: number;
 };
+
+export type Compound = {
+  tracks: Track[];
+  clips: Clip[];
+  duration: number;
+};
+
+export function requiredSourceDuration(clips: Clip[], id: string): number {
+  return clips.reduce((duration, clip) => {
+    if (clip.compound)
+      return Math.max(
+        duration,
+        requiredSourceDuration(clip.compound.clips, id),
+      );
+    if (clip.assetId === id)
+      return Math.max(duration, clip.source + clip.rate * clip.length);
+    return duration;
+  }, 0);
+}
+
+export type RenderClip = {
+  clip: Clip;
+  track: Track;
+  from: number;
+  to: number;
+  owner: string;
+  key: string;
+  cut?: CutTransition;
+  audioTail?: number;
+};
+
+export function renderClips(project: Project): RenderClip[] {
+  const layers: RenderClip[] = [];
+  function collect(
+    tracks: Track[],
+    clips: Clip[],
+    shift: number,
+    begin: number,
+    end: number,
+    hidden: boolean,
+    muted: boolean,
+    path: string[] = [],
+  ) {
+    const byId = new Map(clips.map((clip) => [clip.id, clip]));
+    const byTrack = new Map<string, Clip[]>();
+    const cuts = new Map<string, CutTransition>();
+    const tails = new Map<string, number>();
+    for (const clip of clips) {
+      const track = byTrack.get(clip.trackId);
+      if (track) track.push(clip);
+      else byTrack.set(clip.trackId, [clip]);
+      const cut = transitionAt(clip, byId.get(clip.transition?.from ?? ""));
+      if (cut) {
+        cuts.set(clip.id, cut);
+        tails.set(cut.from, Math.max(tails.get(cut.from) ?? 0, cut.duration));
+      }
+    }
+    for (const lane of [...tracks].reverse()) {
+      const track = {
+        ...lane,
+        hidden: lane.hidden || hidden,
+        muted: lane.muted || muted,
+      };
+      for (const original of (byTrack.get(track.id) ?? []).sort(
+        (a, b) => a.start - b.start,
+      )) {
+        const start = original.start + shift;
+        const from = Math.max(begin, start),
+          to = Math.min(end, start + original.length);
+        if (to <= from) continue;
+        const compound = original.compound;
+        if (compound) {
+          collect(
+            compound.tracks,
+            compound.clips,
+            start - original.source,
+            from,
+            to,
+            track.hidden,
+            track.muted,
+            [...path, original.id],
+          );
+        } else {
+          layers.push({
+            clip: { ...original, start },
+            track,
+            from,
+            to,
+            owner: path[0] ?? original.id,
+            key: [...path, original.id].join("/"),
+            cut: cuts.get(original.id),
+            audioTail: tails.get(original.id),
+          });
+        }
+      }
+    }
+  }
+  collect(project.tracks, project.clips, 0, 0, Infinity, false, false);
+  return layers;
+}
 
 export type Marker = { id: string; at: number; name: string; color: string };
 export type EditRange = { start: number; end: number };
@@ -181,7 +282,7 @@ export function newClip(track: Track, start: number, asset?: Asset): Clip {
     keys: [],
     color: "#FFFFFF",
     fontSize: 7,
-    ...(track.kind === "text" ? { text: "Your title", y: 29 } : {}),
+    ...(track.kind === "text" ? { text: "", y: 29 } : {}),
     ...(track.kind === "effect" ? { effects: ["glow"] } : {}),
   };
 }
@@ -336,7 +437,9 @@ export function sliceClip(clip: Clip, from: number, length: number): Clip {
     const values = poseAt(clip, time);
     return Object.assign(
       { at },
-      Object.fromEntries(animated.map((channel) => [channel, values[channel]])),
+      Object.fromEntries(
+        animated.map((channel) => [channel, values[channel]]),
+      ),
     );
   };
   return {

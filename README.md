@@ -4,15 +4,15 @@ Cutlane is a local Windows video editor for smaller PCs. The workspace includes 
 
 ## Windows builds
 
-Open the latest successful [Build Windows editor run](https://github.com/motionedits246-max/Cutlane/actions/workflows/build-windows.yml). Download **Cutlane-Windows-x64-Setup** to install, or **Cutlane-Windows-x64-EXE** for the portable package. Extract all files and keep the `media-tools` folder beside the portable executable.
+Open the latest successful [Build Windows editor run](https://github.com/motionedits246-max/Cutlane/actions/workflows/build-windows.yml). Download **Cutlane-Windows-x64-Setup** to install, or **Cutlane-Windows-x64-EXE** for the portable package. Extract all files and keep the `media-tools` and `tracking` folders beside the portable executable.
 
 ## Editing
 
-Cutlane supports pointer-based asset drops on Windows. Drag between rows or onto the new-track area to make a layer. The highest visual track renders in front. Drop a Cross Dissolve or Wipe Right on the cut between two adjacent video or image clips, and drop an effect directly on a clip. The Ratio button beneath the viewer opens aspect presets, a resolution row and custom dimensions.
+Cutlane supports pointer-based asset drops on Windows. Drag between rows or onto the new-track area to make a layer. The highest visual track renders in front. Drop a Cross Dissolve or Wipe Right on the cut between two adjacent video or image clips. Drag an effect to create a timed layer that affects the tracks below it, or select a visual clip and click the effect to attach it to that clip. Drag a text preset onto a title track, type in the inspector and move the text directly in the viewer. The Ratio button beneath the viewer opens aspect presets, a resolution row and custom dimensions.
 
-Select a clip for its properties. Press **Alt+K** or click a diamond to toggle keyframes. Use **Alt+Left / Alt+Right** to jump between them, **Q / W** to trim to the playhead, and **F** to fit the timeline. Double-click a track name to edit it.
+Select a clip for its properties. Press **Alt+K** or click a diamond to toggle keyframes. Use **Alt+Left / Alt+Right** to jump between them, **Q / W** to trim to the playhead, and **F** to fit the timeline. Double-click a track name to edit it. Use **Ctrl+click** to select multiple audio and visual clips, then right-click and choose **Create compound clip**. You can move, trim, split or break apart the compound on the timeline.
 
-Select an image or video clip, then choose **Clip properties → Mask**. Pick a shape, drag the viewer handles to move or resize it, and use feather, expansion, opacity, inversion and mask combinations to refine the reveal. Press **Alt+Shift+K** to toggle a mask keyframe. Masks and keyframes carry through to MP4 export.
+Select an image or video clip, then choose **Clip properties → Mask**. Pick a shape, drag anywhere inside it to move it, drag the diagonal handle to resize it, and use feather, expansion, opacity, inversion and mask combinations to refine the reveal. Press **Alt+Shift+K** to toggle a mask keyframe. Choose **Custom** to click out a polygon in the viewer. Close the shape and drag its corners to refine it. Masks and keyframes carry through to MP4 export.
 
 Use **M** for a named timeline marker, **[ / ]** to jump between markers, or **I / O** to mark a range. Use the loop button to repeat it in preview. Select **Marked In / Out** in Export to render that section.
 
@@ -27,7 +27,7 @@ The [204-item feature matrix](docs/editor-feature-matrix.md) tracks what is avai
 
 ## Tracking
 
-Person tracking is optional. Install Python and the requirements below. In the Motion tab, choose **Track person**, then select the person in the viewer. A local OpenCV worker creates editable framing keyframes.
+Windows installers and portable builds include the OpenCV tracking runtime. In the Motion tab, choose **Track person**, then select the person in the viewer. Tracking runs locally and creates editable framing keyframes. For a source checkout, install the requirements into the Python environment used by Cutlane.
 
 ```powershell
 python -m pip install -r tracking/requirements.txt

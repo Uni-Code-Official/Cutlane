@@ -239,3 +239,98 @@ fn masks_animate_and_export_within_marked_range() {
     assert!(pixels[off] > 205 && pixels[off + 2] < 40);
     assert!(pixels[inside + 2] > 205 && pixels[inside] < 40);
 }
+
+#[test]
+fn trimmed_compound_exports_custom_mask_and_layer_effect_order() {
+    let work = tempfile::tempdir().unwrap();
+    let tools = Ffmpeg::locate(None);
+    let make = |name: &str, source: &str, options: &[&str]| {
+        let path = work.path().join(name);
+        assert!(media::quiet_cmd(&tools.ffmpeg)
+            .args(["-v", "error", "-y", "-f", "lavfi", "-i", source])
+            .args(options)
+            .arg(&path)
+            .status()
+            .unwrap()
+            .success());
+        tools.probe(&path, name.into(), work.path()).unwrap()
+    };
+    let assets = [
+        make(
+            "red.png",
+            "color=red:s=320x240",
+            &["-frames:v", "1", "-threads", "1"],
+        ),
+        make(
+            "blue.png",
+            "color=blue:s=320x240",
+            &["-frames:v", "1", "-threads", "1"],
+        ),
+        make("tone.wav", "sine=d=2", &["-c:a", "pcm_s16le"]),
+    ];
+    let mut front = clip("front", "inside", "blue.png", 0., 2.);
+    front["masks"] = json!([{
+      "id":"polygon","shape":"custom","points":[[-1,-1],[1,-1],[1,1],[0,0],[-1,1]],
+      "operation":"intersect","enabled":true,"inverted":false,"x":50,"y":50,
+      "width":60,"height":60,"rotation":0,"feather":1,"expansion":0,"rounding":0,"opacity":100
+    }]);
+    let mut compound = clip("group", "group-track", "", 0.25, 0.75);
+    compound["source"] = json!(0.75);
+    compound["compound"] = json!({
+      "duration":2,"tracks":[track("inside","video"),track("sound","audio")],
+      "clips":[front,clip("tone","sound","tone.wav",0.,2.)]
+    });
+    let mut effect = clip("look", "effects", "", 0.25, 0.75);
+    effect["effects"] = json!(["noir"]);
+    let project: Project = serde_json::from_value(json!({
+        "version":1,"name":"Compound","width":320,"height":240,"fps":24,
+        "tracks":[track("group-track","video"),track("effects","effect"),track("background","video")],
+        "clips":[compound,effect,clip("base","background","red.png",0.,1.5)],"assets":assets
+    })).unwrap();
+    let reopened: Project = serde_json::from_slice(&serde_json::to_vec(&project).unwrap()).unwrap();
+    let output = work.path().join("compound.mp4");
+    export_project(
+        &tools,
+        &reopened,
+        &output,
+        "fast",
+        None,
+        &AtomicBool::new(false),
+        |_| {},
+    )
+    .unwrap();
+
+    let sample = |at: &str, x: usize, y: usize| {
+        let rgb = frame(&tools, at, &output);
+        let index = (y * 320 + x) * 3;
+        [rgb[index], rgb[index + 1], rgb[index + 2]]
+    };
+    let [r, g, b] = sample("0.5", 160, 90);
+    assert!(b > 205 && r < 35 && g < 35, "inside polygon: {r}, {g}, {b}");
+    let [r, g, b] = sample("0.5", 160, 175);
+    assert!(
+        r.abs_diff(g) < 10 && r.abs_diff(b) < 10,
+        "cutout shows graded base: {r}, {g}, {b}"
+    );
+    let [r, g, b] = sample("1.25", 160, 90);
+    assert!(
+        r > 205 && g < 35 && b < 35,
+        "outside compound span: {r}, {g}, {b}"
+    );
+
+    let audio = media::quiet_cmd(&tools.ffmpeg)
+        .args(["-v", "error", "-i"])
+        .arg(&output)
+        .args(["-vn", "-ac", "1", "-ar", "48000", "-f", "s16le", "pipe:1"])
+        .output()
+        .unwrap();
+    assert!(audio.status.success());
+    let samples: Vec<_> = audio
+        .stdout
+        .chunks_exact(2)
+        .map(|pair| i16::from_le_bytes([pair[0], pair[1]]).unsigned_abs())
+        .collect();
+    assert!(samples[0..8000].iter().all(|amp| *amp < 20));
+    assert!(samples[20_000..35_000].iter().any(|amp| *amp > 1000));
+    assert!(samples[55_000..65_000].iter().all(|amp| *amp < 20));
+}

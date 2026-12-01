@@ -1,3 +1,4 @@
+import { Select } from "./select";
 import {
   Circle,
   Copy,
@@ -12,6 +13,7 @@ import {
   Trash2,
   Minus,
   PanelTop,
+  PenTool,
   ChevronUp,
   ChevronDown,
 } from "lucide-react";
@@ -25,6 +27,7 @@ import {
   toggleMaskKey,
   type Geometry,
   type Mask,
+  maxMaskPoints,
   type Shape,
 } from "./mask";
 
@@ -37,6 +40,7 @@ const icons = [
   Triangle,
   Minus,
   PanelTop,
+  PenTool,
 ];
 const fields: [keyof Geometry, string, number, number][] = [
   ["x", "Position X (%)", -100, 200],
@@ -68,6 +72,10 @@ export function MaskPanel({
   seek,
   guides,
   toggleGuides,
+  drawing,
+  setDrawing,
+  finishDrawing,
+  undoPoint,
 }: {
   masks: Mask[];
   active?: string;
@@ -79,6 +87,10 @@ export function MaskPanel({
   seek: (at: number) => void;
   guides: boolean;
   toggleGuides: () => void;
+  drawing?: number;
+  setDrawing: (draw: boolean) => void;
+  finishDrawing: () => void;
+  undoPoint: () => void;
 }) {
   const mask = masks.find((item) => item.id === active) ?? masks.at(-1);
   const index = mask ? masks.indexOf(mask) : -1;
@@ -86,6 +98,7 @@ export function MaskPanel({
     const item = createMask(shape);
     update([...masks, item]);
     select(item.id);
+    setDrawing(shape === "custom");
   };
   if (!mask)
     return (
@@ -113,7 +126,9 @@ export function MaskPanel({
   const exact = mask.keys.some((key) => Math.abs(key.at - at) < 0.0001);
   const patch = (value: Partial<Mask>) =>
     update(
-      masks.map((item) => (item.id === mask.id ? { ...item, ...value } : item)),
+      masks.map((item) =>
+        item.id === mask.id ? { ...item, ...value } : item,
+      ),
     );
   const edit = (value: Partial<Geometry>) =>
     patch(editGeometry(mask, valid ? at : -1, value));
@@ -128,17 +143,17 @@ export function MaskPanel({
     <div className="mask-panel">
       <label className="field">
         <span>Mask stack</span>
-        <select
+        <Select
           aria-label="Active mask"
           value={mask.id}
-          onChange={(e) => select(e.currentTarget.value)}
+          onChange={(value) => select(value)}
         >
           {masks.map((item, i) => (
             <option key={item.id} value={item.id}>
               {i + 1}. {shapeName(item.shape)}
             </option>
           ))}
-        </select>
+        </Select>
       </label>
       <div className="mask-actions">
         <button
@@ -190,27 +205,30 @@ export function MaskPanel({
       </div>
       <label className="field">
         <span>Shape</span>
-        <select
+        <Select
           aria-label="Mask shape"
           value={mask.shape}
-          onChange={(e) => patch({ shape: e.currentTarget.value as Shape })}
+          onChange={(value) => {
+            patch({ shape: value as Shape });
+            setDrawing(value === "custom" && !mask.points?.length);
+          }}
         >
           {options()}
-        </select>
+        </Select>
       </label>
       <label className="field">
         <span>Combine</span>
-        <select
+        <Select
           aria-label="Combine masks"
           value={mask.operation}
-          onChange={(e) =>
-            patch({ operation: e.currentTarget.value as Mask["operation"] })
+          onChange={(value) =>
+            patch({ operation: value as Mask["operation"] })
           }
         >
           <option value="intersect">Intersect</option>
           <option value="add">Add</option>
           <option value="subtract">Subtract</option>
-        </select>
+        </Select>
       </label>
       <div className="mask-actions">
         <button
@@ -238,6 +256,42 @@ export function MaskPanel({
           <RotateCcw size={14} />
         </button>
       </div>
+      {mask.shape === "custom" && (
+        <div className="mask-drawing">
+          {drawing !== undefined ? (
+            <>
+              <p className="quiet">
+                Click the viewer to add corners. Close the shape when ready.{" "}
+                {drawing}/{maxMaskPoints}
+              </p>
+              <div className="mask-actions">
+                <button
+                  type="button"
+                  disabled={drawing < 3}
+                  onClick={finishDrawing}
+                >
+                  Close shape
+                </button>
+                <button type="button" disabled={!drawing} onClick={undoPoint}>
+                  Undo point
+                </button>
+                <button type="button" onClick={() => setDrawing(false)}>
+                  Cancel
+                </button>
+              </div>
+            </>
+          ) : (
+            <button
+              type="button"
+              className="wide"
+              onClick={() => setDrawing(true)}
+            >
+              <PenTool size={14} />{" "}
+              {mask.points?.length ? "Redraw shape" : "Draw shape"}
+            </button>
+          )}
+        </div>
+      )}
       {fields
         .filter(([key]) => {
           if (
@@ -286,19 +340,19 @@ export function MaskPanel({
       <div className="section-label">Mask animation</div>
       <label className="field">
         <span>Interpolation</span>
-        <select
+        <Select
           aria-label="Mask interpolation"
           value={mask.interpolation ?? "linear"}
-          onChange={(e) =>
+          onChange={(value) =>
             patch({
-              interpolation: e.currentTarget.value as Mask["interpolation"],
+              interpolation: value as Mask["interpolation"],
             })
           }
         >
           <option value="linear">Linear</option>
           <option value="smooth">Smooth</option>
           <option value="hold">Hold</option>
-        </select>
+        </Select>
       </label>
       <button
         type="button"
@@ -320,16 +374,16 @@ export function MaskPanel({
       )}
       <label className="field">
         <span>Add another mask</span>
-        <select
+        <Select
           aria-label="Add another mask"
           value=""
-          onChange={(e) => add(e.currentTarget.value as Shape)}
+          onChange={(value) => add(value as Shape)}
         >
           <option value="" disabled>
             Choose a shape
           </option>
           {options()}
-        </select>
+        </Select>
       </label>
     </div>
   );

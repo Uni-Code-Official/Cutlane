@@ -12,6 +12,7 @@ import {
   ChevronUp,
   ChevronDown,
   Workflow,
+  Layers,
 } from "lucide-react";
 import {
   useMemo,
@@ -19,6 +20,7 @@ import {
   useState,
   type PointerEvent as ReactPointerEvent,
 } from "react";
+import { createPortal } from "react-dom";
 import { mediaUrl } from "./desktop";
 import {
   clamp,
@@ -58,15 +60,19 @@ type Gesture = {
   scroll: number;
   pointer: number;
   moved: boolean;
+  grab: number;
+  height: number;
+  keepSelection: boolean;
 };
 type Props = {
   project: Project;
   current: number;
-  selected: string | null;
+  selected: ReadonlySet<string>;
   pps: number;
   snap: boolean;
   seek: (time: number) => void;
-  select: (id: string | null) => void;
+  select: (id: string | null, extend?: boolean) => void;
+  context: (id: string, x: number, y: number) => void;
   change: (old: Clip, next: Clip, before?: string, moving?: boolean) => void;
   toggleTrack: (id: string, key: "muted" | "locked" | "hidden") => void;
   reorderTrack: (id: string, direction: number) => void;
@@ -75,6 +81,7 @@ type Props = {
   selectTransition: (id: string) => void;
   libraryDragging: boolean;
   selectedTransition: string | null;
+  transitionDragging: boolean;
   selectKey: (clip: Clip, time: number) => void;
 };
 const icons = { text: Type, effect: Sparkles, video: Film, audio: Music2 };
@@ -87,6 +94,7 @@ export function Timeline({
   snap,
   seek,
   select,
+  context,
   change,
   toggleTrack,
   reorderTrack,
@@ -95,13 +103,21 @@ export function Timeline({
   selectTransition,
   libraryDragging,
   selectedTransition,
+  transitionDragging,
   selectKey,
 }: Props) {
   const range = useMemo(() => editRange(project), [project]);
   const scroller = useRef<HTMLDivElement>(null);
   const gesture = useRef<Gesture | null>(null);
   const [scroll, setScroll] = useState({ left: 0, width: 1500 });
-  const [ghost, setGhost] = useState<Clip | null>(null);
+  const [ghost, setGhost] = useState<{
+    clip: Clip;
+    x: number;
+    y: number;
+    height: number;
+    before?: string;
+    movedLayer: boolean;
+  } | null>(null);
   const [snapAt, setSnapAt] = useState<number | null>(null);
   const assets = useMemo(
     () => new Map(project.assets.map((asset) => [asset.id, asset])),
@@ -175,8 +191,17 @@ export function Timeline({
   ) {
     event.stopPropagation();
     if (event.button !== 0) return;
-    select(clip.id);
+    if (event.ctrlKey || event.metaKey || event.shiftKey) {
+      select(clip.id, true);
+      return;
+    }
+    const keepSelection = selected.size > 1 && selected.has(clip.id);
+    if (!keepSelection || track.locked) select(clip.id);
     if (track.locked) return;
+    const rect = event.currentTarget
+      .closest(".timeline-clip")
+      ?.getBoundingClientRect();
+    if (!rect) return;
     event.currentTarget.setPointerCapture(event.pointerId);
     gesture.current = {
       clip,
@@ -187,6 +212,9 @@ export function Timeline({
       next: clip,
       pointer: event.pointerId,
       moved: false,
+      grab: event.clientX - rect.left,
+      height: rect.height,
+      keepSelection,
     };
   }
 
@@ -215,7 +243,9 @@ export function Timeline({
         )
         .filter((x) => Math.abs(x - before) > 0.0001);
       const edge =
-        g.mode === "move" ? [nextTime, nextTime + original.length] : [nextTime];
+        g.mode === "move"
+          ? [nextTime, nextTime + original.length]
+          : [nextTime];
       let closest = 8 / pps;
       let diff = 0;
       for (const t of edge)
@@ -232,31 +262,50 @@ export function Timeline({
     let delta = roundTime(nextTime - before, project.fps);
     const minimum = 1 / project.fps;
     const asset = original.assetId ? assets.get(original.assetId) : undefined;
+    const sourceDuration =
+      original.compound?.duration ??
+      (asset?.kind === "image" ? undefined : asset?.duration);
     let preview: Clip;
     if (g.mode === "move") {
       const hit = document.elementFromPoint(event.clientX, event.clientY);
-      g.before = hit?.closest<HTMLElement>(
-        "[data-insert-track]",
-      )?.dataset.insertTrack;
+      g.before = hit?.closest<HTMLElement>("[data-insert-track]")?.dataset
+        .insertTrack;
       const under = hit?.closest<HTMLElement>("[data-lane]");
       const target = under?.dataset.lane
         ? tracks.get(under.dataset.lane)
         : undefined;
       const currentLane = tracks.get(original.trackId);
+      const proposedTrack =
+        target && !target.locked && target.kind === currentLane?.kind
+          ? target.id
+          : original.trackId;
+      const overlaps = project.clips.some(
+        (clip) =>
+          clip.id !== original.id &&
+          clip.trackId === proposedTrack &&
+          clip.start <
+            Math.max(0, original.start + delta) + original.length - 0.001 &&
+          endOf(clip) > Math.max(0, original.start + delta) + 0.001,
+      );
+      if (
+        !g.before &&
+        currentLane?.kind === "video" &&
+        overlaps &&
+        (target?.id !== original.trackId || delta !== 0)
+      ) {
+        g.before = proposedTrack;
+      }
       preview = {
         ...original,
         start: Math.max(0, original.start + delta),
-        trackId:
-          target && !target.locked && target.kind === currentLane?.kind
-            ? target.id
-            : original.trackId,
+        trackId: proposedTrack,
       };
     } else if (g.mode === "head") {
       delta = clamp(
         delta,
         -Math.min(
           original.start,
-          asset && asset.kind !== "image"
+          sourceDuration !== undefined
             ? original.source / original.rate
             : original.start,
         ),
@@ -266,8 +315,8 @@ export function Timeline({
       preview.source = Math.max(0, preview.source);
     } else {
       const maxLength =
-        asset && asset.kind !== "image"
-          ? (asset.duration - original.source) / original.rate
+        sourceDuration !== undefined
+          ? (sourceDuration - original.source) / original.rate
           : 1800;
       const length = clamp(
         original.length + delta,
@@ -277,14 +326,23 @@ export function Timeline({
       preview = sliceClip(original, 0, length);
     }
     g.next = preview;
-    setGhost(preview);
+    setGhost({
+      clip: preview,
+      x: event.clientX - g.grab,
+      y: event.clientY - g.height / 2,
+      height: g.height,
+      before: g.before,
+      movedLayer: g.mode === "move",
+    });
   }
 
   function finish(event: ReactPointerEvent<HTMLDivElement>, commit: boolean) {
     const g = gesture.current;
     if (!g || g.pointer !== event.pointerId) return;
     gesture.current = null;
-    if (commit && g.moved) change(g.clip, g.next, g.before, g.mode === "move");
+    if (commit && g.moved)
+      change(g.clip, g.next, g.before, g.mode === "move");
+    else if (commit && g.keepSelection) select(g.clip.id);
     setGhost(null);
     setSnapAt(null);
   }
@@ -293,30 +351,60 @@ export function Timeline({
     const asset: Asset | undefined = clip.assetId
       ? assets.get(clip.assetId)
       : undefined;
-    const poster = mediaUrl(asset?.poster);
+    const cover = clip.compound?.clips.find(
+      (child) => child.assetId && assets.get(child.assetId)?.poster,
+    );
+    const poster = mediaUrl(
+      asset?.poster ?? assets.get(cover?.assetId ?? "")?.poster,
+    );
     const tileWidth = clip.length * pps;
-    const ICON = icons[track.kind];
+    const ICON = clip.compound ? Layers : icons[track.kind];
     return (
       <div
-        className={`timeline-clip ${track.kind} ${selected === clip.id ? "selected" : ""} ${floating ? "ghost" : ""}`}
-        style={{ left: clip.start * pps, width: Math.max(5, tileWidth) }}
+        className={`timeline-clip ${track.kind} ${selected.has(clip.id) ? "selected" : ""} ${floating ? "ghost" : ""} ${clip.compound ? "compound" : ""} ${!floating && ghost?.clip.id === clip.id ? "drag-source" : ""}`}
+        style={
+          floating && ghost?.movedLayer
+            ? {
+                position: "fixed",
+                left: ghost.x,
+                top: ghost.y,
+                width: Math.min(window.innerWidth, Math.max(5, tileWidth)),
+                height: ghost.height,
+              }
+            : { left: clip.start * pps, width: Math.max(5, tileWidth) }
+        }
         key={floating ? "moving" : clip.id}
         role="button"
         tabIndex={floating ? -1 : 0}
         aria-label={clip.label}
-        aria-pressed={selected === clip.id}
+        aria-pressed={selected.has(clip.id)}
+        aria-hidden={floating || undefined}
         data-visual-clip={
           track.kind === "video" && !track.locked && !floating
             ? clip.id
             : undefined
         }
         onKeyDown={(event) => {
-          if (event.key === "Enter") select(clip.id);
+          if (event.key === "Enter")
+            select(clip.id, event.shiftKey || event.ctrlKey);
+          if (
+            event.key === "ContextMenu" ||
+            (event.shiftKey && event.key === "F10")
+          ) {
+            event.preventDefault();
+            const bounds = event.currentTarget.getBoundingClientRect();
+            context(clip.id, bounds.left + 12, bounds.bottom);
+          }
+        }}
+        onContextMenu={(event) => {
+          if (floating) return;
+          event.preventDefault();
+          context(clip.id, event.clientX, event.clientY);
         }}
         onPointerDown={(event) => begin(event, clip, track, "move")}
         onPointerMove={move}
         onPointerUp={(event) => finish(event, true)}
-        onPointerCancel={(event) => finish(event, false)}
+        onLostPointerCapture={(event) => finish(event, false)}
       >
         {!track.locked && !floating && (
           <>
@@ -341,29 +429,30 @@ export function Timeline({
           {clip.label}
         </div>
         {track.kind === "audio" && <Wave peaks={asset?.peaks} />}
-        {clip.keys
-          .filter((key) => key.at < clip.length)
-          .map((key, i) => (
-            <button
-              key={i}
-              className="timeline-key"
-              style={{ left: key.at * pps }}
-              title={`Seek to keyframe ${timecode(key.at, project.fps)}`}
-              aria-label="Seek to keyframe"
-              onPointerDown={(event) => event.stopPropagation()}
-              onClick={(event) => {
-                event.stopPropagation();
-                selectKey(clip, key.at);
-              }}
-            />
-          ))}
+        {!floating &&
+          clip.keys
+            .filter((key) => key.at < clip.length)
+            .map((key, i) => (
+              <button
+                key={i}
+                className="timeline-key"
+                style={{ left: key.at * pps }}
+                title={`Seek to keyframe ${timecode(key.at, project.fps)}`}
+                aria-label="Seek to keyframe"
+                onPointerDown={(event) => event.stopPropagation()}
+                onClick={(event) => {
+                  event.stopPropagation();
+                  selectKey(clip, key.at);
+                }}
+              />
+            ))}
       </div>
     );
   }
 
   return (
     <div
-      className={`timeline-scroll ${libraryDragging || ghost ? "show-layer-targets" : ""}`}
+      className={`timeline-scroll ${libraryDragging || ghost?.movedLayer ? "show-layer-targets" : ""} ${transitionDragging ? "dropping-transition" : ""}`}
       ref={scroller}
       onScroll={(event) =>
         setScroll({
@@ -387,7 +476,7 @@ export function Timeline({
             className="ruler"
             onPointerDown={(event) => {
               event.currentTarget.setPointerCapture(event.pointerId);
-              seekOn(event);
+              if (event.button === 0) seekOn(event);
             }}
             onPointerMove={(event) => {
               if (event.currentTarget.hasPointerCapture(event.pointerId))
@@ -409,7 +498,9 @@ export function Timeline({
                   <i
                     key={point}
                     className="range-boundary"
-                    style={{ left: Math.min(project[point]!, duration) * pps }}
+                    style={{
+                      left: Math.min(project[point]!, duration) * pps,
+                    }}
                     title={point === "rangeIn" ? "Range In" : "Range Out"}
                   />
                 ),
@@ -447,7 +538,7 @@ export function Timeline({
           return (
             <div key={track.id} className="timeline-row">
               <div
-                className="layer-target"
+                className={`layer-target ${ghost?.before === track.id ? "drop-target" : ""}`}
                 data-insert-track={track.id}
                 title="Drop here to create a track above"
               />
@@ -496,10 +587,13 @@ export function Timeline({
                 </button>
               </div>
               <div
-                className={`track-lane ${track.kind} ${track.hidden ? "hidden-track" : ""}`}
+                className={`track-lane ${track.kind} ${track.hidden ? "hidden-track" : ""} ${ghost?.movedLayer && !ghost.before && ghost.clip.trackId === track.id ? "clip-destination" : ""}`}
                 data-lane={track.id}
                 onPointerDown={(event) => {
-                  if (event.target === event.currentTarget) {
+                  if (
+                    event.button === 0 &&
+                    event.target === event.currentTarget
+                  ) {
                     select(null);
                     seekOn(event);
                   }
@@ -528,20 +622,26 @@ export function Timeline({
                       onClick={() => selectTransition(clip.id)}
                       style={{
                         left:
-                          (clip.start + (transition?.duration ?? 0) / 2) * pps,
+                          (clip.start + (transition?.duration ?? 0) / 2) *
+                          pps,
                       }}
                     >
                       <Workflow size={12} />
                     </button>
                   );
                 })}
-                {ghost?.trackId === track.id && visualClip(ghost, track, true)}
+                {ghost?.clip.trackId === track.id &&
+                  !ghost.movedLayer &&
+                  visualClip(ghost.clip, track, true)}
               </div>
             </div>
           );
         })}
-        <div className="new-layer-bottom" data-insert-track="bottom">
-          <span>Drop media to add a track</span>
+        <div
+          className={`new-layer-bottom ${ghost?.before === "bottom" ? "drop-target" : ""}`}
+          data-insert-track="bottom"
+        >
+          <span>Drop here to add a track</span>
         </div>
         <div className="playhead" style={{ left: 132 + current * pps }}>
           <span>{timecode(current, project.fps)}</span>
@@ -550,6 +650,13 @@ export function Timeline({
           <div className="snap-guide" style={{ left: 132 + snapAt * pps }} />
         )}
       </div>
+      {ghost?.movedLayer &&
+        createPortal(
+          <div className="clip-drag-overlay">
+            {visualClip(ghost.clip, tracks.get(ghost.clip.trackId)!, true)}
+          </div>,
+          document.body,
+        )}
     </div>
   );
 }

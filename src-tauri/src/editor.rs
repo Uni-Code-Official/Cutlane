@@ -343,11 +343,9 @@ pub async fn track_person(
         if asset.kind != "video" || !(0.1..=120.0).contains(&length) || start < 0.0 {
             return Err("Choose a video clip between 0.1 and 120 seconds for tracking.".into());
         }
-        let script = app
-            .path()
-            .resource_dir()
-            .map_err(str_error)?
-            .join("tracking/track_person.py");
+        let resource = app.path().resource_dir().map_err(str_error)?;
+        let script = resource.join("tracking/track_person.py");
+        let bundled = resource.join("tracking/runtime/python.exe");
         let script = if script.is_file() {
             script
         } else {
@@ -355,6 +353,7 @@ pub async fn track_person(
         };
         let python = std::env::var_os("CUTLANE_PYTHON")
             .map(PathBuf::from)
+            .or_else(|| bundled.is_file().then_some(bundled))
             .unwrap_or_else(|| {
                 PathBuf::from(if cfg!(windows) {
                     "python.exe"
@@ -364,6 +363,7 @@ pub async fn track_person(
             });
         let mut command = quiet_cmd(&python);
         command
+            .arg("-B")
             .arg(script)
             .arg(&asset.path)
             .arg(format!("{start:.6}"))
@@ -372,10 +372,14 @@ pub async fn track_person(
             command.arg(x.to_string()).arg(y.to_string());
         }
         let output = command.output().map_err(|_| {
-            "Install Python and tracking/requirements.txt to enable person tracking.".to_string()
+            "Could not launch tracking Python. Reinstall Cutlane or check CUTLANE_PYTHON.".to_string()
         })?;
         if !output.status.success() {
-            return Err(error_tail(&output.stderr));
+            let message = error_tail(&output.stderr);
+            if message.contains("Traceback (most recent call last)") || message.is_empty() {
+                return Err("Person tracking failed to start or decode this video. Check the tracking Python requirements and try another video.".into());
+            }
+            return Err(message);
         }
         let points = serde_json::from_slice::<Vec<Point>>(&output.stdout).map_err(str_error)?;
         if points.is_empty() {

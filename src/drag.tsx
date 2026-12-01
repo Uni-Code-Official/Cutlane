@@ -1,9 +1,12 @@
 import { useEffect, useRef, useState, type PointerEvent } from "react";
 
+import type { TextPreset, TransitionPreset } from "./presets";
+
 export type Payload =
   | { kind: "media"; id: string; label: string }
   | { kind: "effect"; id: string; label: string; look: boolean }
-  | { kind: "transition"; id: "dissolve" | "wipe"; label: string };
+  | { kind: "text"; id: TextPreset; label: string }
+  | { kind: "transition"; id: TransitionPreset; label: string };
 
 export type DropTarget = {
   x: number;
@@ -42,10 +45,14 @@ export function useLibraryDrag(
     function hit(x: number, y: number, item: Payload) {
       const under = document.elementFromPoint(x, y);
       if (!under?.closest(".timeline-scroll")) return null;
-      if (item.kind === "effect")
+      if (item.kind === "effect" && item.look)
         return under.closest<HTMLElement>("[data-visual-clip]");
       if (item.kind === "transition")
-        return under.closest<HTMLElement>("[data-join]");
+        return under.closest<HTMLElement>(
+          item.id === "dissolve" || item.id === "wipe"
+            ? "[data-join]"
+            : "[data-visual-clip]",
+        );
       return under.closest<HTMLElement>("[data-insert-track], [data-lane]");
     }
     function move(event: globalThis.PointerEvent) {

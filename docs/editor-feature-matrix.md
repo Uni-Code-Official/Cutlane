@@ -5,12 +5,12 @@ This matrix tracks 204 features and acceptance criteria from Cutlane's editor au
 | Area | Available | Partial | Open |
 | --- | ---: | ---: | ---: |
 | 1. Media import and organization | 18 | 2 | 4 |
-| 2. Tracks, layers and timeline editing | 33 | 3 | 10 |
-| 3. Clip properties, canvas and viewer | 25 | 5 | 10 |
+| 2. Tracks, layers and timeline editing | 34 | 4 | 8 |
+| 3. Clip properties, canvas and viewer | 26 | 4 | 10 |
 | 4. Keyframes, transitions and effects | 26 | 5 | 9 |
 | 5. Editor completeness, export and performance | 7 | 9 | 14 |
-| 6. Masking and editing workflow details | 21 | 0 | 3 |
-| **Total** | **130** | **24** | **50** |
+| 6. Masking and editing workflow details | 21 | 1 | 2 |
+| **Total** | **132** | **25** | **47** |
 
 ## 1. Media import and organization
 
@@ -75,9 +75,9 @@ This matrix tracks 204 features and acceptance criteria from Cutlane's editor au
 | 052 | Temporarily bypass snapping with a modifier. | Available |  |
 | 053 | Ripple downstream edits on the same track. | Available |  |
 | 054 | Toggle thumbnails or waveforms on dense timelines. | Open |  |
-| 055 | Add box and multi-selection. | Open |  |
+| 055 | Add box and multi-selection. | Partial | Ctrl/Shift-click selects multiple clips. Box selection is open. |
 | 056 | Add linked audio/video selections. | Open |  |
-| 057 | Group and ungroup clips. | Open |  |
+| 057 | Group and ungroup clips. | Available | Create or break apart an audio/visual compound clip from the clip context menu. |
 | 058 | Lift a range without closing the gap. | Partial | Delete and trim work on clips. Marked-range lift is open. |
 | 059 | Extract a range and close the gap. | Open |  |
 | 060 | Add slip and slide tools. | Open |  |
@@ -89,7 +89,7 @@ This matrix tracks 204 features and acceptance criteria from Cutlane's editor au
 | 066 | Add named markers and marker navigation. | Available |  |
 | 067 | Add in/out range markers. | Available |  |
 | 068 | Add loop playback of a marked range. | Available |  |
-| 069 | Add clip, track and marker context menus. | Partial | Track settings and marker editing work. The general context menu is open. |
+| 069 | Add clip, track and marker context menus. | Partial | Timeline clips have a context menu. Track and marker context menus are open. |
 | 070 | Add timeline edge auto-scroll during drags. | Open |  |
 
 ## 3. Clip properties, canvas and viewer
@@ -117,7 +117,7 @@ This matrix tracks 204 features and acceptance criteria from Cutlane's editor au
 | 089 | Add independently linked or unlinked X/Y scale. | Open |  |
 | 090 | Add anchor/pivot controls. | Open |  |
 | 091 | Add blend modes. | Open |  |
-| 092 | Add shape masks and feather controls. | Partial | Eight geometric masks, feathering and positioning are available. Freehand paths are open. |
+| 092 | Add shape masks and feather controls. | Available | Shape presets, custom polygons, feathering and positioning. |
 | 093 | Add chroma key with threshold and spill controls. | Open |  |
 | 094 | Add automatic background removal. | Open |  |
 | 095 | Add retouch only after original processing supports it. | Open |  |
@@ -169,7 +169,7 @@ This matrix tracks 204 features and acceptance criteria from Cutlane's editor au
 | 136 | Add dip through black and other transition families. | Partial | Cross Dissolve and Wipe Right ship. Additional families are open. |
 | 137 | Add center, start and end alignment with handle diagnostics. | Open |  |
 | 138 | Preserve transition metadata on reopen and undo. | Available |  |
-| 139 | Drag an effect onto a visual timeline clip. | Available |  |
+| 139 | Drag an effect onto the timeline. | Available | A timed effects layer affects tracks below it. Clicking an effect attaches it to selected visual clips. |
 | 140 | Apply a filter to the selected visual clip. | Available |  |
 | 141 | Preserve reusable source asset metadata when applying an effect. | Available |  |
 | 142 | Keep effect settings local to the edited clip. | Available |  |
@@ -214,7 +214,7 @@ This matrix tracks 204 features and acceptance criteria from Cutlane's editor au
 | 176 | Allow shortcut remapping. | Open |  |
 | 177 | Keep an installer and portable Windows build in CI. | Available |  |
 | 178 | Exercise a real edited project during Windows CI. | Available |  |
-| 179 | Add subject tracking review, re-seed and confidence gaps. | Partial | Optional tracking work exists. Confidence review and guided reseeding are open. |
+| 179 | Add subject tracking review, re-seed and confidence gaps. | Partial | The Windows build includes the local runtime. Confidence review and guided reseeding are open. |
 | 180 | Add professional interchange and optional multi-sequence projects. | Open |  |
 
 ## 6. Masking and editing workflow details
@@ -225,7 +225,7 @@ This matrix tracks 204 features and acceptance criteria from Cutlane's editor au
 | 182 | Square and rectangle mask presets | Available |  |
 | 183 | Diamond and triangle mask presets | Available |  |
 | 184 | Split and strip mask presets | Available |  |
-| 185 | Mask X/Y controls and on-canvas move handle | Available |  |
+| 185 | Mask X/Y controls and drag from inside the shape | Available |  |
 | 186 | Mask width, height and on-canvas resize handle | Available |  |
 | 187 | Rotate masks independently of the clip | Available |  |
 | 188 | Linear edge feathering | Available |  |
@@ -239,7 +239,7 @@ This matrix tracks 204 features and acceptance criteria from Cutlane's editor au
 | 196 | Mask keyframe shortcut and clickable key times | Available |  |
 | 197 | Preserve source alpha during mask compositing and MP4 export | Available |  |
 | 198 | Filter- or effect-only masking | Open |  |
-| 199 | Freehand Bezier mask editor | Open |  |
+| 199 | Custom path and Bezier mask editor | Partial | Custom polygons and draggable corners are available. Bezier handles are open. |
 | 200 | Attach a mask to a tracked subject | Open |  |
 | 201 | Hold, Linear and Smooth mask interpolation | Available |  |
 | 202 | Timeline markers with colors, names and navigation | Available |  |
