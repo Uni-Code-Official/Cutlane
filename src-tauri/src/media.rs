@@ -534,40 +534,44 @@ pub fn set_codec_options(cmd: &mut Command, codec: &str, quality: &str) {
     }
 }
 
-fn visual_filters(look: &str, effects: &[String]) -> Vec<&'static str> {
-    let look = match look {
-        "blue" => "hue=h=12:s=1.22,eq=contrast=1.12",
-        "frost" => "eq=saturation=0.66:brightness=0.07:contrast=0.91",
-        "amber" => "colorbalance=rs=.09:bs=-.08,eq=saturation=1.2:contrast=1.13",
-        "soft" => "eq=contrast=.85:brightness=.04:saturation=.9",
-        "nordic" => "eq=saturation=.72:contrast=1.22:brightness=-.02",
-        "cinema" => "eq=saturation=1.32:contrast=1.29:brightness=-.04",
-        "warm" => "colorbalance=rs=.07:bs=-.06,eq=brightness=.07:saturation=1.28",
-        "vintage" => "colorbalance=rs=.12:bs=-.08,eq=contrast=.89:saturation=.79",
-        "matte" => "eq=contrast=.79:saturation=.86",
-        "mono" => "hue=s=0,eq=contrast=1.23",
-        "high" => "eq=brightness=.12:saturation=.82",
-        _ => "",
+// The Windows package ships the LGPL FFmpeg build, which includes lutyuv.
+fn grade(brightness: f64, contrast: f64, saturation: f64) -> String {
+    let luma = format!("(val-128)*{contrast}+128+{brightness}*255");
+    let chroma = format!("(val-128)*{saturation}+128");
+    format!("lutyuv=y='{luma}':u='{chroma}':v='{chroma}'")
+}
+
+fn visual_filters(look: &str, effects: &[String]) -> Vec<String> {
+    let mut filters = match look {
+        "blue" => vec!["hue=h=12:s=1.22".into(), grade(0.0, 1.12, 1.0)],
+        "frost" => vec![grade(0.07, 0.91, 0.66)],
+        "amber" => vec!["colorbalance=rs=.09:bs=-.08".into(), grade(0.0, 1.13, 1.2)],
+        "soft" => vec![grade(0.04, 0.85, 0.9)],
+        "nordic" => vec![grade(-0.02, 1.22, 0.72)],
+        "cinema" => vec![grade(-0.04, 1.29, 1.32)],
+        "warm" => vec!["colorbalance=rs=.07:bs=-.06".into(), grade(0.07, 1.0, 1.28)],
+        "vintage" => vec!["colorbalance=rs=.12:bs=-.08".into(), grade(0.0, 0.89, 0.79)],
+        "matte" => vec![grade(0.0, 0.79, 0.86)],
+        "mono" => vec![grade(0.0, 1.23, 0.0)],
+        "high" => vec![grade(0.12, 1.0, 0.82)],
+        _ => vec![],
     };
-    let mut filters = vec![];
-    if !look.is_empty() {
-        filters.push(look);
-    }
     for effect in effects {
         let filter = match effect.as_str() {
-            "glow" => "eq=brightness=.035:saturation=1.16",
-            "blur" => "gblur=sigma=4",
-            "detail" => "unsharp=5:5:0.55",
-            "noir" => "hue=s=0,eq=contrast=1.32",
-            "warmth" => "colorbalance=rs=.08:bs=-.05,eq=saturation=1.38",
-            "cold" => "hue=h=17:s=1.28",
-            "wash" => "eq=contrast=.79:brightness=.07",
-            "dark" => "eq=brightness=-.10:contrast=1.15",
-            _ => "",
+            "glow" => grade(0.035, 1.0, 1.16),
+            "blur" => "gblur=sigma=4".into(),
+            "detail" => "unsharp=5:5:0.55".into(),
+            "noir" => grade(0.0, 1.32, 0.0),
+            "warmth" => {
+                filters.push("colorbalance=rs=.08:bs=-.05".into());
+                grade(0.0, 1.0, 1.38)
+            }
+            "cold" => "hue=h=17:s=1.28".into(),
+            "wash" => grade(0.07, 0.79, 1.0),
+            "dark" => grade(-0.10, 1.15, 1.0),
+            _ => continue,
         };
-        if !filter.is_empty() {
-            filters.push(filter);
-        }
+        filters.push(filter);
     }
     filters
 }
@@ -679,15 +683,13 @@ impl Graph {
                 continue;
             }
             if track.kind == "effect" && !hidden {
-                for (effect_index, effect) in visual_filters(&clip.look, &clip.effects)
+                for (effect_index, filter) in visual_filters(&clip.look, &clip.effects)
                     .into_iter()
                     .enumerate()
                 {
-                    for (part, filter) in effect.split(',').enumerate() {
-                        let tag = format!("effect{i}_{effect_index}_{part}");
-                        graph.push(format!("[{previous}]{filter}:enable='{enable}'[{tag}]"));
-                        previous = tag;
-                    }
+                    let tag = format!("effect{i}_{effect_index}");
+                    graph.push(format!("[{previous}]{filter}:enable='{enable}'[{tag}]"));
+                    previous = tag;
                 }
                 continue;
             }
@@ -736,19 +738,13 @@ impl Graph {
                 if matte_graph.is_none() {
                     edits.push(scaled.clone());
                 }
-                edits.extend(
-                    visual_filters(&clip.look, &clip.effects)
-                        .into_iter()
-                        .map(str::to_owned),
-                );
+                edits.extend(visual_filters(&clip.look, &clip.effects));
                 let exposure = clip.exposure.unwrap_or(0.0).clamp(-100.0, 100.0) * 0.0025;
                 let contrast = 1.0 + clip.contrast.unwrap_or(0.0).clamp(-100.0, 100.0) * 0.008;
                 let saturation = 1.0 + clip.saturation.unwrap_or(0.0).clamp(-100.0, 100.0) * 0.01;
                 let temperature = clip.temperature.unwrap_or(0.0).clamp(-100.0, 100.0) * 0.0015;
                 if exposure != 0.0 || contrast != 1.0 || saturation != 1.0 {
-                    edits.push(format!(
-                        "eq=brightness={exposure}:contrast={contrast}:saturation={saturation}"
-                    ));
+                    edits.push(grade(exposure, contrast, saturation));
                 }
                 if temperature != 0.0 {
                     edits.push(format!("colorbalance=rs={temperature}:bs={}", -temperature));
