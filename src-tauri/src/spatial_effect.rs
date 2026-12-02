@@ -54,11 +54,14 @@ impl Geometry {
     }
 
     pub(crate) fn filter(&self, time: &str, strength: &str) -> String {
+        let expression = strength;
+        let strength = if expression.len() > 70 { "ld(8)" } else { expression };
+        let tap_control = if expression.len() > 70 { format!("st(8,{expression});") } else { String::new() };
         let taps = self.samples.as_deref().unwrap_or(&[[1.0, 1.0]]);
         let positions = taps.iter().map(|&[sample, weight]| {
             let x = normalize(&self.x, time, sample);
             let y = normalize(&self.y, time, sample);
-            let coords = format!("st(0,X+(({x})*W-X)*({strength}));st(1,Y+(({y})*H-Y)*({strength}))");
+            let coords = format!("{tap_control}st(0,X+(({x})*W-X)*({strength}));st(1,Y+(({y})*H-Y)*({strength}))");
             (coords, weight)
         }).collect::<Vec<_>>();
         let sample = |channel: &str| {
@@ -78,7 +81,7 @@ impl Geometry {
                 Some(paint) => {
                     let mix=normalize(&paint.alpha,time,1.0);
                     let texel=normalize(&paint.rgb[index],time,1.0);
-                    format!("st(2,clip(({mix})*({strength}),0,1));({image})*(1-ld(2))+255*clip({texel},0,1)*ld(2)")
+                    format!("{tap_control}st(2,clip(({mix})*({strength}),0,1));({image})*(1-ld(2))+255*clip({texel},0,1)*ld(2)")
                 }
                 None => image,
             }

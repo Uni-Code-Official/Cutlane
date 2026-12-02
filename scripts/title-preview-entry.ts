@@ -2,21 +2,46 @@ import { paintAdvancedTitle } from "../src/title-canvas";
 import { titleAnimation } from "../src/title-motion";
 import type { TitleAnimation } from "../src/title-motion";
 import type { Clip } from "../src/model";
+import { cutProgram, effectProgram, paintProgram, programCutWeight, programUsesAudio } from "../src/preset-programs";
 
-const source = JSON.parse(document.getElementById("title-recipes")!.textContent!) as Record<string, {
+type ProgramRecipe = { program: true; cut?: boolean; duration: number };
+type TextRecipe = {
   sample: string; size: number; duration: number; color: string; x?: number; y?: number;
   visual: { animation: TitleAnimation; font?: "mono" };
-}>;
+};
+
+const source = JSON.parse(document.getElementById("title-recipes")!.textContent!) as Record<string, TextRecipe | ProgramRecipe>;
 const canvas = document.createElement("canvas");
 canvas.width = 160;
 canvas.height = 90;
 const ctx = canvas.getContext("2d")!;
 const output: Record<string,string[]> = {};
 for (const [id, recipe] of Object.entries(source)) {
+  if ("program" in recipe) {
+    const graphic = recipe.cut ? cutProgram(id) : effectProgram(id);
+    if (!graphic) throw new Error(`Cannot render preset ${id}`);
+    output[id] = (recipe.cut ? [0,.30,.60,1] : [.22,.43,.63,.84]).map((phase) => {
+      ctx.clearRect(0,0,canvas.width,canvas.height);
+      const magnitude = .43 + .43 * Math.sin(phase * Math.PI);
+      const audio = programUsesAudio(graphic) ? {
+        bands: Array.from({ length:12 }, (_, i) => magnitude * Math.abs(Math.sin((i + phase * 2) * .62)) * (1 - i / 22)),
+        waveform: Array.from({ length:24 }, (_,i) => magnitude * Math.sin(i * .85 + phase * 7) * Math.sin(i * .11)),
+        energy:magnitude, kick:magnitude, snare:magnitude, hat:magnitude, transient:magnitude,
+      } : undefined;
+      paintProgram(ctx,graphic,phase*recipe.duration,30,recipe.cut ? programCutWeight(phase) : 1,audio);
+      return canvas.toDataURL("image/png").split(",")[1];
+    });
+    continue;
+  }
   const profile = titleAnimation(recipe.visual.animation.id)!;
   const clip: Clip = { id, trackId:"titles", label:id, text:recipe.sample, start:0, source:0, length:recipe.duration, rate:1,
     x:recipe.x ?? 0, y:recipe.y ?? 0, scale:100, rotation:0, opacity:100, volume:100, fit:"contain", look:"none", effects:[],
     fadeIn:0, fadeOut:0, keys:[], fontSize:recipe.size, color:recipe.color, textVisual:recipe.visual };
+  if (id === "x115") clip.keys = [
+    { at:0, x:-21, y:6, scale:80 },
+    { at:.62, x:-3, y:-6, scale:95 },
+    { at:1.42, x:17, y:-18, scale:116 },
+  ];
   const units = profile.unit === "line" ? recipe.sample.split("\n").length
     : profile.unit === "word" ? recipe.sample.trim().split(/\s+/).length
     : profile.unit === "letter" ? recipe.sample.replace(/\s/g,"").length : 1;

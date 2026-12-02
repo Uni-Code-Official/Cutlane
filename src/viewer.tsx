@@ -2,12 +2,19 @@ import presetEffects from "./preset-effects.json";
 import { ParticlePreview, particleFields } from "./preset-particles";
 import { GlowFilters, glowLayers } from "./preset-glow";
 import { MatteFilters, matteLayers } from "./preset-matte";
+import { PrintFilters, printFor } from "./preset-print";
+import { FringeFilters, fringeLayers, fringeFor } from "./preset-fringe";
+import { SilhouetteFilters, silhouetteFor } from "./preset-silhouette";
+import { ProgramPreview } from "./preset-program-preview";
+import { cutProgram, effectProgram, programCutWeight, programUsesAudio, type ProgramAudio } from "./preset-programs";
+import { audioAt, audioStrength } from "./timeline-signal";
+import { useLumaCut } from "./luma-cut-preview";
 import { revealText, staggerAlpha, titleAxes, titleFocus, titleMaskStyle, titleStyle } from "./preset-text";
 import { titleAnimation, titleMotionMask, titleMotionStyle, typedTitle } from "./title-motion";
 import { TitlePreview } from "./title-preview";
 import { titleTiming } from "./title-timing";
-import { geometryFor, SpatialFilters } from "./spatial-effect";
-import { cutField, cutGrade, cutMask, cutVisual, fieldOpacity, gradeOpacity, slideOffset, smoothstep, transformPose } from "./preset-cut-preview";
+import { geometryFor, geometryAudio, SpatialFilters } from "./spatial-effect";
+import { cutEdit, cutField, cutGrade, cutMask, cutVisual, fieldOpacity, gradeOpacity, mixWeights, slideOffset, smoothstep, transformPose } from "./preset-cut-preview";
 import { paintChroma, sampleFrameColor } from "./chroma";
 import { activeGrades, GradeEffects } from "./grade";
 import { MoveDiagonal2, Pipette } from "lucide-react";
@@ -47,34 +54,47 @@ function effectFilter(id: string, offset: number) {
   return record?.css ?? effects.find((item) => item.id === id)?.css;
 }
 const effectBackground = (ids: string[]) => ids.map((id) => libraryEffects[id]?.overlay).filter(Boolean).reverse().join(",");
-const spatialLayers = (ids: string[], time: number) => ids.flatMap((id, index) => {
+const spatialLayers = (ids: string[], time: number, audio?: ProgramAudio) => ids.flatMap((id, index) => {
   const field = geometryFor(id);
-  return field ? [{ field,id:`${id}-${index}`,time,strength:1 }] : [];
+  return field ? [{ field,id:`${id}-${index}`,time,strength:audioStrength(geometryAudio(id),audio) }] : [];
 });
 const spatialUrl = (prefix: string, id: string, index: number) =>
   geometryFor(id) ? `url("#${prefix}-${id}-${index}")` : undefined;
 
-function OverlayEffect({ clip, time, width, height }: { clip: Clip; time: number; width: number; height: number }) {
+function OverlayEffect({ clip, time, width, height, fps, audio }: {
+  clip: Clip; time: number; width: number; height: number; fps: number; audio?: ProgramAudio;
+}) {
   const id = useId();
   const glows = useMemo(() => glowLayers(clip.effects), [clip.effects]);
   const mattes = useMemo(() => matteLayers(clip.effects), [clip.effects]);
   const particles = useMemo(() => particleFields(clip.effects), [clip.effects]);
+  const programs = clip.effects.flatMap((effect) => {
+    const id = effectProgram(effect);
+    return id ? [{ id }] : [];
+  });
   const filter = [
     ...clip.effects.flatMap((effect, index) => [
       glows.some((glow) => glow.index === index) ? `url("#${id}-${index}")` : effectFilter(effect, time),
       spatialUrl(id,effect,index),
+      silhouetteFor(effect) ? `url("#${id}-silhouette-${index}")` : undefined,
+      fringeFor(effect) ? `url("#${id}-fringe-${index}")` : undefined,
+      printFor(effect) ? `url("#${id}-print-${index}")` : undefined,
       mattes.some((matte) => matte.index === index) ? `url("#${id}-matte-${index}")` : undefined,
     ]),
     looks.find((look) => look.id === clip.look)?.css,
   ].filter(Boolean).join(" ");
   const background = effectBackground(clip.effects);
-  if (!filter && !background && !particles.length) return null;
+  if (!filter && !background && !particles.length && !programs.length) return null;
   return <>
-    <GlowFilters layers={glows} prefix={id} />
+    <GlowFilters layers={glows} prefix={id} time={time} />
+    <SilhouetteFilters effects={clip.effects} prefix={id} time={time} />
+    <FringeFilters layers={fringeLayers(clip.effects,id)} />
+    <PrintFilters effects={clip.effects} prefix={id} />
     <MatteFilters layers={mattes} prefix={id} ratio={width / height} />
-    <SpatialFilters layers={spatialLayers(clip.effects,time)} prefix={id} />
+    <SpatialFilters layers={spatialLayers(clip.effects,time,audio)} prefix={id} />
     <div className="viewer-effect" style={{ backdropFilter: filter || undefined, background: background || undefined }} />
     <ParticlePreview fields={particles} time={time} width={width} height={height} />
+    <ProgramPreview programs={programs} time={Math.max(0, time - clip.start)} fps={fps} width={width} height={height} audio={audio} />
   </>;
 }
 
@@ -108,6 +128,9 @@ function Stream({
   sampleLook,
   width,
   height,
+  fps,
+  audio,
+  splitAudio,
   quality,
   hitKey,
   focused,
@@ -117,6 +140,9 @@ function Stream({
   clip: Clip;
   width: number;
   height: number;
+  fps: number;
+  audio?: ProgramAudio;
+  splitAudio?: boolean;
   quality: string;
   asset: Asset;
   offset: number;
@@ -145,7 +171,7 @@ function Stream({
   const glows = useMemo(() => glowLayers(clip.effects), [clip.effects]);
   const mattes = useMemo(() => matteLayers(clip.effects), [clip.effects]);
   const particles = useMemo(() => particleFields(clip.effects), [clip.effects]);
-  const glowFilters = !sampling && glows.length ? <GlowFilters layers={glows} prefix={glowId} /> : null;
+  const glowFilters = !sampling && glows.length ? <GlowFilters layers={glows} prefix={glowId} time={Math.max(0,offset)} /> : null;
   const grades = useMemo(
     () => (bypassGrade ? [] : activeGrades(clip)),
     [clip.grades, bypassGrade],
@@ -155,7 +181,11 @@ function Stream({
     <GradeEffects grades={grades} id={filterId} />
   ) : null;
   const local = clamp(offset, 0, clip.length);
-  const holding = offset < 0 || offset >= clip.length;
+  const freeze = cutEdit(outgoingCut?.kind) === "freeze"
+    ? Math.min(outgoingCut!.duration,Math.max(0,clip.length-1/fps)) : 0;
+  const freezeAt = clip.length - freeze;
+  const frozen = freeze > 0 && offset >= freezeAt;
+  const holding = !splitAudio && (offset < 0 || offset >= clip.length) || frozen;
   const moving = playing && !holding;
   const pose = poseAt(clip, local);
   const scale = pose.scale * animationScale(clip, local);
@@ -164,13 +194,15 @@ function Stream({
     : 1;
   const dissolve = transition?.kind === "dissolve";
   const cut = cutVisual(transition?.kind);
+  const previousKey = transition && hitKey.slice(0,hitKey.lastIndexOf("/") + 1) + transition.from;
+  const lumaMask = useLumaCut(!sampling && cut?.mode === "luma" ? cut : undefined, previousKey, progress, width, height);
   const exit = cutVisual(outgoingCut?.kind);
   const shift = cut?.mode === "slide" ? slideOffset(cut, progress) : [0, 0];
   const exitP = outgoingCut
     ? clamp((offset - clip.length) / outgoingCut.duration + (outgoingCut.centered ? .5 : 1), 0, 1)
     : 0;
   const fields = !sampling && visible
-    ? [cutField(cut, progress), cutField(exit, exitP, true)].filter((entry) => entry !== undefined)
+    ? [cutField(cut, progress, false, audio), cutField(exit, exitP, true, audio)].filter((entry) => entry !== undefined)
     : [];
   const fieldLayers = fields.flatMap(({ id, time, strength, camera, cameraId, surface, progress }, index) => {
     const field = id ? geometryFor(id) : undefined;
@@ -191,9 +223,22 @@ function Stream({
       y: Math.max(1, Math.round(blur[1] * height * band / 1080)) / (height * Math.sqrt(3)),
     }];
   });
+  const cutFringe = fields.flatMap(({ id, strength }, index) => {
+    const fringe = id && fringeFor(id);
+    return fringe ? [{ id:`${filterId}-cut-fringe-${index}`,fringe,strength }] : [];
+  });
+  const cutPrint = fields.flatMap((field,index) => {
+    const print = field.print && printFor(field.print);
+    return print ? [{ id:`${filterId}-cut-print-${index}`,print,strength:field.strength }] : [];
+  });
+  const mix = !sampling && visible
+    ? [mixWeights(cut,progress), mixWeights(exit,exitP,true)].filter((item)=>item !== undefined) : [];
   const deformation = !sampling && visible
     ? <>
-      <SpatialFilters layers={[...spatialLayers(clip.effects, local), ...fieldLayers]} prefix={filterId} />
+      <SpatialFilters layers={[...spatialLayers(clip.effects, local,audio), ...fieldLayers]} prefix={filterId} />
+      <SilhouetteFilters effects={clip.effects} prefix={filterId} time={local} />
+      <FringeFilters layers={[...fringeLayers(clip.effects,filterId), ...cutFringe]} />
+      <PrintFilters effects={clip.effects} prefix={filterId} extras={cutPrint} />
       <MatteFilters layers={mattes} prefix={filterId} ratio={width / height} />
     </>
     : null;
@@ -210,9 +255,13 @@ function Stream({
   const transitionGrades = !sampling && visible
     ? [cutGrade(cut, progress), cutGrade(exit, exitP)].filter((entry) => entry !== undefined)
     : [];
-  const transitionFilters = transitionGrades.length || blurs.length ? (
+  const transitionFilters = transitionGrades.length || blurs.length || mix.length ? (
     <svg width="0" height="0" aria-hidden="true" className="filter-defs">
-      <defs>{transitionGrades.map(({ saturation, channels }, index) => (
+      <defs>{mix.map(([r,g,b],index)=><filter key={`mix-${index}`} id={`${filterId}-cut-mix-${index}`} colorInterpolationFilters="sRGB">
+        <feComponentTransfer>
+          <feFuncR type="linear" slope={r} /><feFuncG type="linear" slope={g} /><feFuncB type="linear" slope={b} />
+        </feComponentTransfer>
+      </filter>)}{transitionGrades.map(({ saturation, channels }, index) => (
         <filter key={index} id={`${filterId}-cut-${index}`} colorInterpolationFilters="sRGB">
           {saturation !== 1 && <feColorMatrix type="saturate" values={String(saturation)} />}
           <feComponentTransfer>
@@ -268,12 +317,18 @@ function Stream({
     ...clip.effects.flatMap((id, index) => [
       glows.some((glow) => glow.index === index) ? `url("#${glowId}-${index}")` : effectFilter(id, local),
       spatialUrl(filterId,id,index),
+      silhouetteFor(id) ? `url("#${filterId}-silhouette-${index}")` : undefined,
+      fringeFor(id) ? `url("#${filterId}-fringe-${index}")` : undefined,
+      printFor(id) ? `url("#${filterId}-print-${index}")` : undefined,
       mattes.some((matte) => matte.index === index) ? `url("#${filterId}-matte-${index}")` : undefined,
     ]),
     grades.length ? `url("#${filterId}")` : undefined,
     ...transitionGrades.map((_, index) => `url("#${filterId}-cut-${index}")`),
     ...fieldLayers.map(({ id }) => `url("#${filterId}-${id}")`),
     ...blurs.map(({ id }) => `url("#${id}")`),
+    ...cutPrint.map(({ id }) => `url("#${id}")`),
+    ...cutFringe.map(({ id }) => `url("#${id}")`),
+    ...mix.map((_,index) => `url("#${filterId}-cut-mix-${index}")`),
   ]
     .filter(Boolean)
     .join(" ");
@@ -281,9 +336,11 @@ function Stream({
   function synchronize(force = false) {
     const element = media.current;
     if (!element || !url || !Number.isFinite(element.duration)) return;
+    const pictureTime = frozen ? Math.max(0, freezeAt-1/fps) : local;
+    const sourceTime = splitAudio && !frozen ? offset : Math.max(0, Math.min(pictureTime, clip.length - (offset >= clip.length ? 1 / 120 : 0)));
     const desired = Math.min(
       Math.max(0, element.duration - 0.001),
-      Math.max(0, clip.source + Math.max(0, Math.min(local, clip.length - (offset >= clip.length ? 1 / 120 : 0))) * clip.rate),
+      Math.max(0, clip.source + sourceTime * clip.rate),
     );
     const drift = Math.abs(element.currentTime - desired);
     if (force || drift > (moving ? 0.26 : 0.008)) {
@@ -293,7 +350,7 @@ function Stream({
     if (element.playbackRate !== clip.rate) element.playbackRate = clip.rate;
     const fadeIn = Math.max(clip.fadeIn, transition?.centered ? 0 : transition?.duration ?? 0);
     const fadeOut = Math.max(clip.fadeOut, audioTail ?? 0);
-    const gain = Math.min(
+    const gain = splitAudio ? 1 : Math.min(
       1,
       fadeIn > 0 ? offset / fadeIn : 1,
       fadeOut > 0 ? (clip.length - offset) / fadeOut : 1,
@@ -305,7 +362,7 @@ function Stream({
 
   useEffect(() => {
     const previous = previousOffset.current;
-    const wasHolding = previous < 0 || previous >= clip.length;
+    const wasHolding = !splitAudio && (previous < 0 || previous >= clip.length) || freeze > 0 && previous >= freezeAt;
     synchronize(holding !== wasHolding || offset + 0.012 < previous);
     previousOffset.current = offset;
   });
@@ -350,12 +407,13 @@ function Stream({
   const transitionMask = !sampling && cut?.mode === "mask" && transition && progress < 1
     ? cutMask(transition.kind, cut, progress)
     : undefined;
-  const images = [matte, transitionMask].filter(Boolean).map((url) => `url("${url}")`);
+  const images = [matte, transitionMask, lumaMask].filter(Boolean).map((url) => `url("${url}")`);
   const style = {
     transform: `translate(${pose.x + shift[0] + exiting[0] + inLeft + outLeft}%, ${pose.y + shift[1] + exiting[1] + inTop + outTop}%) rotate(${pose.rotation + inAngle + outAngle}deg) scale(${inX * outX * (scale / 100) * (clip.flipX ? -1 : 1)},${inY * outY * (scale / 100) * (clip.flipY ? -1 : 1)})`,
     clipPath: sampling ? undefined : shape ??
       ((top || right || bottom || left) ? `inset(${top}% ${right}% ${bottom}% ${left}%)` : undefined),
-    opacity: sampling ? 1 : alpha,
+    opacity: sampling ? 1 : alpha * (cut?.mode === "luma" && !lumaMask ? progress : 1),
+    mixBlendMode: !sampling && cut?.mode === "mix" && progress < 1 ? ("plus-lighter" as const) : undefined,
     maskImage: images.length ? images.join(", ") : undefined,
     maskSize: images.length ? "100% 100%" : undefined,
     maskComposite: images.length > 1 ? "intersect" : undefined,
@@ -370,6 +428,17 @@ function Stream({
   const particleOverlay = visible && !sampling && particles.length
     ? <ParticlePreview fields={particles} width={width} height={height} time={local} style={{ ...style, filter: undefined }} />
     : null;
+  const programs = visible && !sampling ? clip.effects.flatMap((effect) => {
+    const id = effectProgram(effect);
+    return id ? [{ id }] : [];
+  }) : [];
+  const cutGraphic = visible && !sampling ? cutProgram(transition?.kind) : undefined;
+  const programOverlay = <>
+    <ProgramPreview programs={programs} time={local} fps={fps} width={width} height={height}
+      audio={audio} style={{ ...style, filter: undefined }} />
+    {cutGraphic && <ProgramPreview programs={[{ id: cutGraphic, weight: programCutWeight(progress) }]}
+      time={progress * (transition?.duration ?? 0)} fps={fps} width={width} height={height} audio={audio} />}
+  </>;
   const visibleKey = key && chromaReady;
   const sourceStyle = visibleKey ? { ...style, visibility: "hidden" as const } : style;
   const keyedOutput = key && (
@@ -404,6 +473,7 @@ function Stream({
         {keyedOutput}
         {effectOverlay}
         {particleOverlay}
+        {programOverlay}
       </>
     ) : null;
   if (asset.kind === "audio")
@@ -445,6 +515,7 @@ function Stream({
       {keyedOutput}
       {effectOverlay}
       {particleOverlay}
+      {programOverlay}
     </>
   );
 }
@@ -465,6 +536,15 @@ export function Viewer({
   colorPicker,
 }: Props) {
   const entries = useMemo(() => renderClips(project), [project]);
+  const signal = entries.some(({ clip, track, from, to, cut, outgoingCut }) => {
+    if (track.hidden || time < from || time >= to) return false;
+    const driven = [cut, outgoingCut].some((item) => {
+      const visual = cutVisual(item?.kind);
+      return visual?.mode === "field" && !!visual.audio;
+    });
+    return driven || clip.effects.some((id) => programUsesAudio(effectProgram(id)) || geometryAudio(id))
+      || programUsesAudio(cutProgram(cut?.kind));
+  }) ? audioAt(project, entries, time) : undefined;
   const assets = useMemo(
     () => new Map(project.assets.map((asset) => [asset.id, asset])),
     [project.assets],
@@ -493,7 +573,8 @@ export function Viewer({
   } | null>(null);
   const visibleEntries = new Map(
     entries
-      .filter((entry) => time >= entry.from && time < entry.to &&
+      .filter((entry) => (time >= entry.from && time < entry.to || !entry.track.muted && entry.audioWindow
+         && time >= entry.audioWindow.from && time < entry.audioWindow.to) &&
         (!colorPicker || entry.clip.id === colorPicker.clipId))
       .map((entry) => [entry.key, entry]),
   );
@@ -695,7 +776,8 @@ export function Viewer({
                 : edited;
               const focused = selected === owner && !maskEdit && !playing;
               if (track.kind === "effect") {
-                return track.hidden ? null : <OverlayEffect key={key} clip={clip} time={time} width={project.width} height={project.height} />;
+                return track.hidden ? null : <OverlayEffect key={key} clip={clip} time={time} width={project.width}
+                  height={project.height} fps={project.fps} audio={signal} />;
               }
               if (track.kind === "text") {
                 const content =
@@ -804,14 +886,17 @@ export function Viewer({
                   asset={asset}
                   offset={offset}
                   playing={playing}
-                  visible={track.kind === "video" && !track.hidden}
-                  audible={!track.muted && asset.audio}
+                  visible={track.kind === "video" && !track.hidden && time >= entry.from && time < entry.to}
+                  audible={!track.muted && asset.audio && (!entry.audioWindow || time >= entry.audioWindow.from && time < entry.audioWindow.to)}
+                  splitAudio={!!entry.audioWindow && (offset < 0 || offset >= clip.length)}
                   proxy={quality !== "Full"}
                   transition={cut}
                   audioTail={audioTail}
                   outgoingCut={outgoingCut}
                   width={project.width}
                   height={project.height}
+                  fps={project.fps}
+                  audio={signal}
                   quality={quality}
                   sampleLook={selected === owner ? sampleLook : undefined}
                 />

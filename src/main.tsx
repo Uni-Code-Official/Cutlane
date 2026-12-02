@@ -28,6 +28,8 @@ import {
 import { Select } from "./select";
 import { TitleMotionControls } from "./title-motion-controls";
 import { titleAnimation } from "./title-motion";
+import { trackPoint } from "./point-tracking";
+import { cutEdit } from "./preset-cut-preview";
 import {
   AudioLines,
   ChevronDown,
@@ -100,6 +102,7 @@ import {
   looks,
   newClip,
   poseAt,
+  renderClips,
   roundTime,
   requiredSourceDuration,
   sliceClip,
@@ -108,6 +111,7 @@ import {
   type Asset,
   type Clip,
   type Job,
+  type Key,
   type KeyChannel,
   type CutTransition,
   type Project,
@@ -302,6 +306,7 @@ function Inspector({
   onTextCommit,
   openSettings,
   seek,
+  onTrackPoint,
 }: {
   project: Project;
   clip?: Clip;
@@ -318,6 +323,7 @@ function Inspector({
   onTextCommit: (value: string) => void;
   openSettings: () => void;
   seek: (time: number) => void;
+  onTrackPoint: () => void;
 }) {
   const asset = project.assets.find((item) => item.id === clip?.assetId);
   if (!clip)
@@ -657,10 +663,14 @@ function Inspector({
         )}
         {tab === "Motion" && (
           <>
-            {isText && clip.textVisual?.animation && <TitleMotionControls
-              animation={clip.textVisual.animation}
-              onChange={(animation) => patch({ textVisual: { ...clip.textVisual, animation } })}
-            />}
+            {isText && clip.textVisual?.animation && <>
+              {clip.textVisual.animation.id === "x115" && <>
+                <p className="quiet">Place the title over a distinct point on the first video frame.</p>
+                <button className="wide" type="button" onClick={onTrackPoint}>Track point from title position</button>
+              </>}
+              <TitleMotionControls animation={clip.textVisual.animation}
+                onChange={(animation) => patch({ textVisual: { ...clip.textVisual, animation } })} />
+            </>}
             {clip.assetId && track?.kind === "video" &&
               (clip.visualFadeIn || clip.visualFadeOut || clip.zoomIn || clip.zoomOut) ? (
                 <>
@@ -1980,6 +1990,32 @@ function App() {
     if (selected) patchClip(selected, delta);
   }
 
+  async function followTitlePoint() {
+    if (!clip || clip.textVisual?.animation?.id !== "x115" || busy || isLocked) return;
+    const title = clip;
+    const asset = (item: Clip) => project.assets.find((entry) => entry.id === item.assetId);
+    const plate = project.tracks.filter((track) => track.kind === "video" && !track.hidden)
+      .map((track) => project.clips.find((item) => item.trackId === track.id &&
+        item.start <= title.start && endOf(item) > title.start && asset(item)?.kind === "video"))
+      .find((item) => item !== undefined);
+    const url = plate && io.mediaUrl(asset(plate)?.path);
+    if (!plate || !url) {
+      setNotice("Place the title over a video clip before tracking.");
+      return;
+    }
+    const epoch = projectEpoch.current;
+    setPlaying(false);
+    seek(title.start);
+    await withBusy("Tracking the point in your video", async () => {
+      const result = await trackPoint(url, title, plate, project.width, project.height, project.fps);
+      if (projectEpoch.current !== epoch) return;
+      const keys = new Map<number, Key>(title.keys.map((key) => [key.at, { at:key.at, rotation:key.rotation, opacity:key.opacity }]));
+      for (const key of result.keys) keys.set(key.at,{ ...keys.get(key.at), ...key });
+      patchClip(title.id,{ keys:[...keys.values()].sort((a,b)=>a.at-b.at), interpolation:"linear" },false);
+      if (!result.covered) setNotice("The title holds its position after the last tracked frame.");
+    });
+  }
+
   function patchClip(
     id: string,
     delta: Partial<Clip>,
@@ -2382,6 +2418,20 @@ function App() {
       return;
     }
     const previous = transitionAt(incoming, outgoing);
+    const edit = kind === "remove" ? undefined : cutEdit(kind);
+    const mediaIn = project.assets.find((asset) => asset.id === incoming.assetId);
+    const mediaOut = project.assets.find((asset) => asset.id === outgoing.assetId);
+    const headroom = mediaIn?.audio ? incoming.source / incoming.rate : 0;
+    const tailroom = mediaOut?.audio ? (mediaOut.duration - outgoing.source) / outgoing.rate - outgoing.length : 0;
+    if ((edit === "lead" && headroom <= 0) || (edit === "tail" && tailroom <= 0)
+        || (edit === "bridge" && Math.max(headroom,tailroom) <= 0)) {
+      setNotice("Trim the source footage to leave an audio handle at this cut.");
+      return;
+    }
+    if (edit === "jump" && (mediaIn?.kind !== "video" || incoming.assetId !== outgoing.assetId)) {
+      setNotice("Place two segments of the same video together for a jump cut.");
+      return;
+    }
     const legacy = !!previous && !previous.centered;
     const step = legacy ? 1 / project.fps : 2 / project.fps;
     const max = Math.floor(
@@ -2395,18 +2445,58 @@ function App() {
       ? 0
       : clamp(Math.round((duration ?? previous?.duration ?? 0.6) / step) * step, step, max);
     if (previous?.kind === kind && Math.abs(previous.duration - length) < 0.0001) return;
-    const shift = legacy ? endOf(outgoing) - length - incoming.start : 0;
+    const shift = legacy ? endOf(outgoing) - (edit ? 0 : length) - incoming.start : 0;
+    const cutAt = endOf(outgoing);
+    let adjust = 0;
+    let sourceJump = 0;
+    if (edit === "beat") {
+      const tracks = renderClips(project);
+      const frame = 1 / project.fps;
+      const allowed = tracks.flatMap(({ clip, track, from, to }) => {
+        const asset = project.assets.find((item) => clip.assetId === item.id);
+        if (!asset?.audio || track.muted || clip.volume <= 0) return [];
+        return (asset.beats ?? []).map((beat) => roundTime(clip.start + (beat - clip.source)/clip.rate,project.fps))
+          .filter((beat) => beat >= from && beat < to && Math.abs(beat-cutAt) <= (duration ?? .46));
+      }).filter((beat) => {
+        const delta = beat - cutAt;
+        const need = incoming.source + delta * incoming.rate;
+        return outgoing.length + delta >= frame && incoming.length - delta >= frame
+          && (!mediaOut || mediaOut.kind === "image" || outgoing.source+(outgoing.length+delta)*outgoing.rate <= mediaOut.duration)
+          && (mediaIn?.kind === "image" || need >= 0);
+      });
+      const beat = allowed.sort((a,b) => Math.abs(a-cutAt)-Math.abs(b-cutAt))[0];
+      if (beat === undefined) { setNotice("No detected beat with enough source footage near this cut."); return; }
+      adjust = beat - cutAt;
+    }
+    if (edit === "jump" && mediaIn) {
+      sourceJump = Math.max(0,outgoing.source + outgoing.length * outgoing.rate - incoming.source + length * incoming.rate);
+      if (mediaIn.duration - incoming.source - sourceJump < incoming.rate/project.fps) {
+        setNotice("The incoming clip needs unused source frames for the jump.");
+        return;
+      }
+    }
     commit((p) => ({
       ...p,
       clips: p.clips.map((clip) => {
-        if (clip.id === incoming.id)
+        if (adjust && clip.id === outgoing.id) {
+          return adjust < 0 ? sliceClip(clip,0,clip.length+adjust) : { ...clip, length:clip.length+adjust };
+        }
+        if (clip.id === incoming.id) {
+          const adjusted = adjust > 0 ? sliceClip(clip,adjust,clip.length-adjust) : adjust < 0 ? {
+            ...clip, length:clip.length-adjust, source:mediaIn?.kind === "image" ? clip.source : clip.source + adjust*clip.rate,
+            keys:clip.keys.map((key)=>({ ...key,at:key.at-adjust })),
+          } : clip;
+          const source = adjusted.source + sourceJump;
           return {
-            ...clip,
-            start: clip.start + shift,
+            ...adjusted,
+            start: clip.start + shift + adjust,
+            source,
+            length: sourceJump > 0 && mediaIn ? Math.min(adjusted.length,(mediaIn.duration-source)/clip.rate) : adjusted.length,
             transition: kind === "remove"
               ? undefined
-              : { from: outgoing.id, kind, duration: length, centered: !legacy },
+              : { from: outgoing.id, kind, duration: length, centered: !!edit || !legacy },
           };
+        }
         if (shift && clip.trackId === incoming.trackId && clip.start > incoming.start)
           return { ...clip, start: clip.start + shift };
         return clip;
@@ -2416,7 +2506,7 @@ function App() {
     setTransitionSelected(kind === "remove" ? null : id);
     setPlaying(false);
     transitionPreviewEnd.current = null;
-    const nextTime = Math.max(0, endOf(outgoing) - (legacy ? length / 2 : 0));
+    const nextTime = Math.max(0, cutAt + adjust - (legacy && !edit ? length / 2 : 0));
     position.current = nextTime;
     setTime(nextTime);
   }
@@ -2726,7 +2816,7 @@ function App() {
           .then(({ prepareExportTitles }) => prepareExportTitles(exportProject, job))
           .catch((error) => {
             void io.cancelJob(job.id).catch(() => {});
-            setNotice(`Could not prepare text animation frames. ${errorMessage(error)}`);
+            setNotice(`Could not prepare preset frames. ${errorMessage(error)}`);
           });
       }
     });
@@ -3607,6 +3697,7 @@ function App() {
                     clip && setTextDraft({ id: clip.id, value })
                   }
                   onTextCommit={(value) => clip && commitText(clip.id, value)}
+                  onTrackPoint={() => { void followTitlePoint(); }}
                   filterReady={(id) => presets.state("filter", id) === "ready"}
                   cutoutTools={clip && (() => {
                     const asset = project.assets.find((item) => item.id === clip.assetId);

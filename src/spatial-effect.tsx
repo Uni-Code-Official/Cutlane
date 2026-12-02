@@ -13,7 +13,8 @@ export type Geometry = {
 type Formula = (u: number, v: number, t: number) => number;
 type Layer = { field: Geometry; id: string; time: number; strength: number };
 
-const presets: Record<string, { name: string; geometry?: Geometry }> = records;
+const presets: Record<string, { name: string; geometry?: Geometry; audio?: string }> = records;
+export const geometryAudio = (id: string) => presets[id]?.audio;
 export const geometryFor = (id?: string): Geometry | undefined => id && Object.hasOwn(presets, id) ? presets[id].geometry : undefined;
 
 const functions: Record<string, (...args: number[]) => number> = {

@@ -165,6 +165,23 @@ export function paintOriginalTitle(frame: Layout) {
       ctx.restore();
       return;
     }
+    case 115: {
+      const side = Math.max(size * .18, 4 * px);
+      ctx.strokeStyle = ink;
+      ctx.lineWidth = Math.max(px, size * .035);
+      ctx.beginPath();
+      ctx.moveTo(-side, 0);
+      ctx.lineTo(-side * .63, 0);
+      ctx.moveTo(side * .63, 0);
+      ctx.lineTo(side, 0);
+      ctx.moveTo(0, -side);
+      ctx.lineTo(0, -side * .63);
+      ctx.moveTo(0, side * .63);
+      ctx.lineTo(0, side * 3.4);
+      ctx.stroke();
+      all({ y: size * 1.2 });
+      return;
+    }
     case 116: {
       const depth=n("depth")*px;
       for(let layer=12;layer>0;layer--) all({x:depth*.44*layer/12,y:depth*.68*layer/12,color:layer<4?"#99707a":"#513d56"});

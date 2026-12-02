@@ -1,10 +1,14 @@
 import records from "./preset-cuts.json";
 import type { Geometry } from "./spatial-effect";
+import { audioStrength, type ProgramAudio } from "./timeline-signal";
 
 type Mask = { mode: "mask"; shape: string; amount: number; soft: number };
 type Slide = { mode: "slide"; x: number; y: number; push: boolean; smooth: boolean };
 type Dip = { mode: "dip"; color: string; hold: number };
 type Blend = { mode: "blend"; curve: string };
+export type LumaCut = { mode: "luma"; reverse: boolean; soft: number; span: number; blend: number };
+type Edit = { mode: "edit"; action: "jump" | "lead" | "tail" | "bridge" | "freeze" | "beat" };
+type Mix = { mode: "mix"; formula: "additive" | "channels" };
 type PoseKey = [number, number, number, number, number, number, number];
 type Transform = { mode: "transform"; curve: string; enter: number[][]; exit: number[][] };
 type Grade = {
@@ -18,11 +22,29 @@ type Field = {
   mode: "field"; effect?: string; rate: number; power: number; fade: string;
   blur?: number[]; pan?: number[]; spin?: number;
   surfaces?: Geometry[];
+  print?: string;
+  audio?: string;
 };
-type Cut = Mask | Slide | Dip | Blend | Transform | Grade | Field;
+type Cut = Mask | Slide | Dip | Blend | LumaCut | Edit | Mix | Transform | Grade | Field;
 
 const cuts: Record<string, Cut> = records as Record<string, Cut>;
 export const cutVisual = (id?: string) => id ? cuts[id] : undefined;
+export function cutEdit(id?: string) {
+  const cut = cutVisual(id);
+  return cut?.mode === "edit" ? cut.action : undefined;
+}
+
+export function mixWeights(cut: Cut | undefined, progress: number, outgoing = false) {
+  if (cut?.mode !== "mix") return;
+  if (cut.formula === "additive") {
+    const weight = (outgoing ? 1-progress : progress) ** .66;
+    return [weight,weight,weight];
+  }
+  return [-1,0,1].map((shift) => {
+    const weight = clamp(progress + shift * .26 * Math.sin(Math.PI*progress));
+    return outgoing ? 1-weight : weight;
+  });
+}
 export const smoothstep = (p: number) => p * p * (3 - 2 * p);
 
 export function fieldOpacity(cut: Field, progress: number) {
@@ -31,7 +53,7 @@ export function fieldOpacity(cut: Field, progress: number) {
     : smoothstep(cut.fade === "late" ? clamp((progress - .38)/.6) : progress);
 }
 
-export function cutField(cut: Cut | undefined, progress: number, outgoing = false) {
+export function cutField(cut: Cut | undefined, progress: number, outgoing = false, audio?: ProgramAudio) {
   if (cut?.mode !== "field" || progress <= 0 || progress >= 1) return undefined;
   const direction = outgoing ? 1 : -1;
   const degrees = (cut.spin ?? 0) * direction;
@@ -42,9 +64,10 @@ export function cutField(cut: Cut | undefined, progress: number, outgoing = fals
     y: `clip(.5+(v-.5)*cos(${turn})-(u-.5)*sin(${turn})+(${dy}),0,.9999)`,
   } : undefined;
   return {
-    id: cut.effect, time: progress * cut.rate, strength: Math.sin(Math.PI * progress) ** cut.power,
+    id: cut.effect, time: progress * cut.rate, strength: Math.sin(Math.PI * progress) ** cut.power * audioStrength(cut.audio,audio),
     blur: cut.blur, camera, cameraId: `${dx}-${dy}-${degrees}`,
     surface: cut.surfaces?.[outgoing ? 0 : 1], progress,
+    print:cut.print,
   };
 }
 

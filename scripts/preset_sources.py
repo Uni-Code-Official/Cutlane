@@ -6,6 +6,8 @@ from pathlib import Path
 import re
 import sys
 from spatial_effects import spatial_filter
+from print_effect import print_filter
+from silhouette_effect import silhouette_filter
 
 ROOT = Path(__file__).resolve().parents[1]
 SOURCE = ROOT / "preset-packs/v2"
@@ -47,6 +49,13 @@ def text_animation_entries():
 
 def text_motion_profiles():
     return json.loads((ROOT / "src/text-animations.json").read_text(encoding="utf-8"))
+
+
+def fringe_filter(fringe, strength="1"):
+    return "geq=" + ":".join(
+        f"{plane}='{plane}(X-({x})*W*({strength}),Y-({y})*H*({strength}))'"
+        for plane, (x, y) in zip("rgb", fringe["offsets"])
+    ) + ":a='alpha(X,Y)'"
 
 
 def load_sources():
@@ -96,8 +105,15 @@ def load_sources():
         if key in recipes["effect"]:
             raise ValueError(f"Duplicate compiled effect: {key}")
         native = [*definition["filters"]]
+        if definition.get("fringe"):
+            native.extend(["format=gbrap", fringe_filter(definition["fringe"])])
+        if definition.get("silhouette"):
+            native.extend(["format=gbrap", silhouette_filter(definition["silhouette"])])
+        if definition.get("print"):
+            native.extend(["format=gbrap", print_filter(definition["print"])])
         if definition.get("geometry"):
-            native.append(spatial_filter(definition["geometry"]))
+            sample = ".22+.72*pow(abs(sin(3.2*PI*T)),3)" if definition.get("audio") else "1"
+            native.append(spatial_filter(definition["geometry"], strength=sample))
         parts = [filter_spec if filter_spec.startswith("format=") else
                  f"{filter_spec}{':' if '=' in filter_spec else '='}enable='gte(t,0)'"
                  for filter_spec in native]
@@ -107,9 +123,13 @@ def load_sources():
             branch = ",".join(glow["filters"])
             split = f"format=gbrap,split=2[{name}_base][{name}_copy]"
             pass_line = f"[{name}_copy]{branch},format=gbrap[{name}_light]"
-            blend = (f"[{name}_base][{name}_light]blend=c0_mode=screen:c1_mode=screen:c2_mode=screen:"
-                     f"c0_opacity={glow['opacity']}:c1_opacity={glow['opacity']}:"
-                     f"c2_opacity={glow['opacity']}:c3_expr='A'")
+            if glow.get("pulse"):
+                hz, minimum = glow["pulse"]
+                expr = f"A+(255-A)*B/255*{glow['opacity']}*({minimum}+(1-{minimum})*(.5+.5*sin(2*PI*{hz}*T)))"
+                lanes = ":".join(f"c{channel}_expr='{expr}'" for channel in range(3))
+            else:
+                lanes = ":".join(f"c{channel}_mode=screen:c{channel}_opacity={glow['opacity']}" for channel in range(3))
+            blend = f"[{name}_base][{name}_light]blend={lanes}:c3_expr='A'"
             stage = ";".join([split, pass_line, blend])
             chain = f"{chain},{stage}" if chain else stage
         recipes["effect"][key] = [key, chain]

@@ -1,6 +1,7 @@
 import type { TextVisual } from "./preset-text";
 import type { CutKind } from "./preset-downloads";
 import type { ChromaKey } from "./chroma";
+import { cutEdit } from "./preset-cut-preview";
 import type { Grade } from "./grade";
 import {
   interpolate,
@@ -33,6 +34,7 @@ export type Asset = {
   proxy?: string;
   peaks?: number[];
   beats?: number[];
+  signal?: { step: number; data: string };
   alphaVideo?: boolean;
   originalAssetId?: string;
 };
@@ -148,12 +150,14 @@ export type RenderClip = {
   key: string;
   cut?: CutTransition;
   audioTail?: number;
+  audioWindow?: { from: number; to: number };
   outgoingCut?: CutTransition;
   groups: Clip[];
 };
 
 export function renderClips(project: Project): RenderClip[] {
   const layers: RenderClip[] = [];
+  const assets = new Map(project.assets.map((asset) => [asset.id,asset]));
   function collect(
     tracks: Track[],
     clips: Clip[],
@@ -178,6 +182,7 @@ export function renderClips(project: Project): RenderClip[] {
       if (cut) {
         cuts.set(clip.id, cut);
         outgoingCuts.set(cut.from, cut);
+        if (cutEdit(cut.kind)) continue;
         const map = cut.centered ? holds : tails;
         const length = cut.centered ? cut.duration / 2 : cut.duration;
         map.set(cut.from, Math.max(map.get(cut.from) ?? 0, length));
@@ -194,7 +199,8 @@ export function renderClips(project: Project): RenderClip[] {
       )) {
         const start = original.start + shift;
         const cut = cuts.get(original.id);
-        const head = cut?.centered ? cut.duration / 2 : 0;
+        const incomingEdit = cutEdit(cut?.kind);
+        const head = cut?.centered && !incomingEdit ? cut.duration / 2 : 0;
         const from = Math.max(begin, start - head),
           to = Math.min(end, start + original.length + (holds.get(original.id) ?? 0));
         if (to <= from) continue;
@@ -211,6 +217,15 @@ export function renderClips(project: Project): RenderClip[] {
             [...groups, original],
           );
         } else {
+          const outgoing = outgoingCuts.get(original.id);
+          const exitEdit = cutEdit(outgoing?.kind);
+          const asset = assets.get(original.assetId ?? "");
+          const lead = cut && (incomingEdit === "lead" || incomingEdit === "bridge")
+            ? Math.min(cut.duration * (incomingEdit === "bridge" ? .5 : 1),original.source / original.rate) : 0;
+          const follow = outgoing && (exitEdit === "tail" || exitEdit === "bridge")
+            ? Math.min(outgoing.duration * (exitEdit === "bridge" ? .5 : 1),
+              Math.max(0,((asset?.duration ?? 0) - original.source) / original.rate - original.length)) : 0;
+          const freeze = exitEdit === "freeze" ? Math.min(outgoing!.duration, original.length - 1/project.fps) : 0;
           layers.push({
             clip: { ...original, start },
             track,
@@ -221,7 +236,10 @@ export function renderClips(project: Project): RenderClip[] {
             groups,
             cut,
             audioTail: tails.get(original.id),
-            outgoingCut: outgoingCuts.get(original.id),
+            audioWindow: (lead || follow || freeze) && asset?.audio ? {
+              from:Math.max(begin,start-lead),to:Math.min(end,start+original.length+follow-freeze),
+            } : undefined,
+            outgoingCut: outgoing,
           });
         }
       }
@@ -442,7 +460,7 @@ export function transitionAt(
     source.trackId !== clip.trackId ||
     clip.start <= source.start ||
     transition.duration <= 0 ||
-    Math.abs(endOf(source) - clip.start - (transition.centered ? 0 : transition.duration)) > 0.002
+    Math.abs(endOf(source) - clip.start - (transition.centered || cutEdit(transition.kind) ? 0 : transition.duration)) > 0.002
   )
     return;
   return transition;

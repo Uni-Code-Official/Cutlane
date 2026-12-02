@@ -8,6 +8,9 @@ pub(crate) enum LibraryCut {
     Slide { x: f64, y: f64, push: bool, smooth: bool },
     Dip { color: String, hold: f64 },
     Blend { curve: String },
+    Luma { reverse: bool, soft: f64, span: f64, blend: f64 },
+    Edit { action: String },
+    Mix { formula: String },
     Transform { curve: String, enter: Vec<[f64; 7]>, exit: Vec<[f64; 7]> },
     Grade { power: f64, curve: String, switch: String, look: CutLook },
     Field {
@@ -19,6 +22,9 @@ pub(crate) enum LibraryCut {
         pan: Option<[f64; 2]>,
         spin: Option<f64>,
         surfaces: Option<[super::spatial_effect::Geometry; 2]>,
+        program: Option<String>,
+        print: Option<String>,
+        audio: Option<String>,
     },
 }
 
@@ -44,6 +50,17 @@ pub(crate) fn lookup(kind: &str) -> Option<&'static LibraryCut> {
     CUTS.get_or_init(|| serde_json::from_str(include_str!("../../src/preset-cuts.json"))
         .expect("compiled preset transitions"))
         .get(kind)
+}
+
+pub(crate) fn has_program(kind: &str) -> bool {
+    matches!(lookup(kind), Some(LibraryCut::Field { program: Some(_), .. }))
+}
+
+pub(crate) fn edit(kind: &str) -> Option<&'static str> {
+    match lookup(kind) {
+        Some(LibraryCut::Edit { action }) => Some(action),
+        _ => None,
+    }
 }
 
 pub(crate) fn smooth(p: &str) -> String {
@@ -120,9 +137,35 @@ pub(crate) fn alpha(cut: &LibraryCut, duration: f64) -> Option<String> {
             let start = (1.0 + hold) / 2.0;
             format!("clip((({p})-{start})/(1-{start}),0,1)")
         }
-        LibraryCut::Slide { .. } | LibraryCut::Transform { .. } => return None,
+        LibraryCut::Slide { .. } | LibraryCut::Luma { .. } | LibraryCut::Edit { .. } | LibraryCut::Mix { .. }
+        | LibraryCut::Transform { .. } => return None,
     };
     Some(format!("geq=r='r(X,Y)':g='g(X,Y)':b='b(X,Y)':a='alpha(X,Y)*({alpha})'"))
+}
+
+pub(crate) fn luma_matte(cut: &LibraryCut, start: f64, duration: f64) -> Option<String> {
+    let LibraryCut::Luma { reverse, soft, span, blend } = cut else { return None; };
+    let luma = "(0.2126*r(X,Y)+0.7152*g(X,Y)+0.0722*b(X,Y))/255";
+    let sample = if *reverse { luma.to_owned() } else { format!("1-({luma})") };
+    let threshold = format!(".5+(({sample})-.5)*{span}");
+    let p = format!("clip((T-({start:.8}))/{duration:.8},0,1)");
+    let opacity = format!("st(0,{p});255*if(lte(ld(0),0),0,if(gte(ld(0),1),1,({blend})*ld(0)+(1-({blend}))*clip((ld(0)*(1+{soft})-({threshold}))/{soft},0,1)))");
+    Some(format!("format=gbrap,geq=r='{opacity}':g='{opacity}':b='{opacity}',format=gray"))
+}
+
+pub(crate) fn mix_filter(cut: &LibraryCut, start: f64, duration: f64) -> Option<String> {
+    let LibraryCut::Mix { formula } = cut else { return None; };
+    let p = format!("clip((T-({start:.8}))/{duration:.8},0,1)");
+    let channels = [0.0,1.0,-1.0].into_iter().enumerate().map(|(plane, skew)| {
+        let mix = if formula == "additive" {
+            format!("A*pow(1-({p}),.66)+B*pow({p},.66)")
+        } else {
+            let mix = format!("clip(({p})+({skew})*.26*sin(PI*({p})),0,1)");
+            format!("A*(1-({mix}))+B*({mix})")
+        };
+        format!("c{plane}_expr='clip({mix},0,255)'")
+    }).collect::<Vec<_>>().join(":");
+    Some(format!("blend={channels}:c3_expr='A':eof_action=pass:repeatlast=0"))
 }
 
 pub(crate) fn color_filter(cut: &LibraryCut, duration: f64, start: f64) -> Option<String> {

@@ -99,6 +99,7 @@
   "x112": {"sample": "Follow the spoken words", "duration": 4, "size": 8, "x": 0, "y": 30, "color": "#faecd1", "animation": {"id": "ta047"}},
   "x113": {"sample": "Make Every Beat Count", "duration": 4, "size": 8, "x": 0, "y": 0, "color": "#faecd1", "animation": {"id": "ta037"}},
   "x114": {"sample": "FEEL THE BEAT", "duration": 4, "size": 8, "x": 0, "y": 0, "color": "#faecd1", "animation": {"id": "ta061"}},
+  "x115": {"sample": "ANCHOR", "duration": 4, "size": 8, "x": 0, "y": 0, "color": "#faecd1", "animation": {"id": "x115"}},
   "x116": {"sample": "EXTRUDE", "duration": 4, "size": 8, "x": 0, "y": 0, "color": "#faecd1", "animation": {"id": "x116"}},
   "x117": {"sample": "SOFT BEVEL", "duration": 4, "size": 8, "x": 0, "y": 0, "color": "#faecd1", "animation": {"id": "x117"}},
   "x118": {"sample": "CHAMFER", "duration": 4, "size": 8, "x": 0, "y": 0, "color": "#faecd1", "animation": {"id": "x118"}},

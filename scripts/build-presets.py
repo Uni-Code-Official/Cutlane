@@ -11,9 +11,10 @@ import subprocess
 
 from PIL import Image, ImageColor, ImageDraw, ImageFilter, ImageFont, ImageOps
 
-from preset_sources import ANIMATED_TRANSITIONS, ROOT, assert_complete, load_sources, text_motion_profiles
+from preset_sources import ANIMATED_TRANSITIONS, ROOT, assert_complete, fringe_filter, load_sources, text_motion_profiles
 from canvas_previews import render as render_canvas_previews
 from spatial_effects import spatial_filter
+from print_effect import print_filter
 SIZE = (160, 90)
 COLUMNS = 5
 TILES_PER_ATLAS = 50
@@ -163,7 +164,7 @@ def filter_sample(image, chain):
     return Image.frombytes(image.mode, SIZE, output.stdout)
 
 
-def matte_sample(source, filters):
+def matte_sample(source, filters, time=0):
     backing = Image.new("RGBA", SIZE, "#20283b")
     paint = ImageDraw.Draw(backing)
     for row in range(0, SIZE[1], 10):
@@ -176,7 +177,7 @@ def matte_sample(source, filters):
         draw.ellipse((x - radius, y - radius, x + radius, y + radius), fill=0)
     foreground = source.convert("RGBA")
     foreground.putalpha(matte)
-    return Image.alpha_composite(backing, filter_sample(foreground, filters)).convert("RGB")
+    return Image.alpha_composite(backing, filter_sample(foreground, f"setpts=PTS+{time}/TB,{filters}")).convert("RGB")
 
 
 def composite_cut(outgoing, incoming, reveal):
@@ -199,10 +200,17 @@ def cut_preview(a, b, cut, p, effect_specs):
                 return filter_sample(image.convert("RGBA"), "format=gbrap," + spatial_filter(shape, str(p)))
             return composite_cut(face(a, out), face(b, incoming), 1)
         amount = math.sin(math.pi * p) ** cut["power"]
+        if cut.get("audio"):
+            amount *= .38+.61*abs(math.sin(math.pi*3.36*p))**3
         parts = ["format=gbrap"]
         if cut.get("effect"):
-            field = effect_specs[cut["effect"]]["geometry"]
-            parts.append(spatial_filter(field, str(p * cut["rate"]), str(amount)))
+            effect = effect_specs[cut["effect"]]
+            if effect.get("geometry"):
+                parts.append(spatial_filter(effect["geometry"], str(p * cut["rate"]), str(amount)))
+            if effect.get("fringe"):
+                parts.append(fringe_filter(effect["fringe"], str(amount)))
+        if cut.get("print"):
+            parts.append(print_filter(effect_specs[cut["print"]]["print"],str(amount)))
         if cut.get("blur"):
             band = math.ceil(amount * 3) / 3
             width, height = [max(1, round(value * SIZE[1] * band / 1080)) for value in cut["blur"]]
@@ -221,6 +229,29 @@ def cut_preview(a, b, cut, p, effect_specs):
                 chain.insert(2 if cut.get("effect") else 1, spatial_filter(camera, "0", str(amount)))
             return filter_sample(image.convert("RGBA"), ",".join(chain))
         return composite_cut(plate(a, 1), plate(b, -1) if reveal else None, reveal)
+    if mode == "mix":
+        output = []
+        for channel, left, right in zip((-1,0,1),a.split(),b.split()):
+            x = 1-p
+            y = p
+            if cut["formula"] == "additive":
+                x, y = x**.66,y**.66
+            else:
+                y = min(1,max(0,p+channel*.26*math.sin(math.pi*p)))
+                x = 1-y
+            component = Image.new("L",SIZE)
+            component.putdata([round(min(255,before*x+after*y)) for before,after in zip(left.getdata(),right.getdata())])
+            output.append(component)
+        return Image.merge("RGB",output)
+    if mode == "edit":
+        return a if p < .5 else b
+    if mode == "luma":
+        ranks = (0.5 + ((value if cut["reverse"] else 1-value) - 0.5) * cut["span"]
+                 for value in (sample / 255 for sample in a.convert("L").getdata()))
+        values = (max(0,min(1,(p*(1+cut["soft"])-rank)/cut["soft"])) for rank in ranks)
+        alpha = Image.new("L",SIZE)
+        alpha.putdata([round(255*(cut["blend"]*p+(1-cut["blend"])*value)) for value in values])
+        return Image.composite(b,a,alpha)
     if mode == "grade":
         weight = math.sin(math.pi*p)
         curve = cut["curve"]
@@ -526,7 +557,10 @@ def build(destination, require_complete=False):
         assert_complete(recipes, plans)
     advanced = {key: recipe for key, recipe in recipes["text"].items()
                 if TITLE_MOTION.get(recipe.get("visual", {}).get("animation", {}).get("id", ""), {}).get("renderer") == "canvas"}
-    pictures = render_canvas_previews(advanced)
+    effect_specs = json.loads((ROOT / "src/preset-effects.json").read_text(encoding="utf-8"))
+    programs = {key: dict(program=True, duration=3.4) for key, spec in effect_specs.items() if spec.get("program")}
+    programs.update({key: dict(program=True, cut=True, duration=spec["duration"]) for key, spec in cut_specs.items() if spec.get("program")})
+    pictures = render_canvas_previews({**advanced, **programs})
     destination.mkdir(parents=True, exist_ok=True)
     names = {
         "chapter-card": "Chapter Card · Simple", "iris-open": "Iris Open", "center-wipe": "Center Wipe",
@@ -534,9 +568,10 @@ def build(destination, require_complete=False):
         "cold": "Cold Shift", "wash": "Color Wash", "dark": "Low Light", "half-tone": "Soft Monochrome",
     }
     a, b, motion, photo = (art(name) for name in ("color", "photo", "motion", "coast"))
-    effect_specs = json.loads((ROOT / "src/preset-effects.json").read_text(encoding="utf-8"))
     moving_effects = {key for key, definition in effect_specs.items()
-                      if definition.get("particles") or definition.get("pulse") or definition.get("geometry", {}).get("dynamic")}
+                      if definition.get("particles") or definition.get("pulse") or definition.get("program") or definition.get("audio")
+                      or any(glow.get("pulse") for glow in definition.get("glow", []))
+                      or definition.get("silhouette", {}).get("drift") or definition.get("geometry", {}).get("dynamic")}
     atlases = {}
     for kind, definitions in recipes.items():
         index = {entry["id"]: entry for entry in plans[kind]}
@@ -577,6 +612,9 @@ def build(destination, require_complete=False):
                     cut_preview(a, b, spec, progress, effect_specs) if spec else transition_frame(a, b, operation, progress)
                     for progress in progress_steps
                 ]
+                if key in programs:
+                    sample = [Image.alpha_composite(base.convert("RGBA"), overlay).convert("RGB")
+                              for base, overlay in zip(sample, pictures[key])]
             elif kind == "text":
                 recipe = record
                 if key in pictures:
@@ -591,7 +629,11 @@ def build(destination, require_complete=False):
                 else:
                     operation, filters = record
                 recipe = dict(operation=operation, duration=4)
-                sample = [matte_sample(a, filters)] if effect_specs.get(key, {}).get("matte") else filtered("color", filters, frames)
+                if key in programs:
+                    sample = [Image.alpha_composite(a.convert("RGBA"), overlay).convert("RGB") for overlay in pictures[key]]
+                else:
+                    matte = effect_specs.get(key, {}).get("matte") or effect_specs.get(key, {}).get("silhouette")
+                    sample = [matte_sample(a, filters, frame * .4) for frame in range(frames)] if matte else filtered("color", filters, frames)
             if key not in index:
                 if not name:
                     raise ValueError(f"Unknown preset {kind}/{key}")

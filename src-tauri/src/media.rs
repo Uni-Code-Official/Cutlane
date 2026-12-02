@@ -1,12 +1,19 @@
 #[path = "masks.rs"]
 mod masks;
 
+#[path = "audio_analysis.rs"]
+mod audio_analysis;
+
 #[path = "grading.rs"]
 mod grading;
 
 #[path = "library_cuts.rs"]
 mod library_cuts;
 use library_cuts::LibraryCut;
+#[path = "print_effect.rs"]
+mod print_effect;
+#[path = "silhouette_effect.rs"]
+mod silhouette_effect;
 #[path = "spatial_effect.rs"]
 mod spatial_effect;
 
@@ -41,6 +48,8 @@ pub struct Asset {
     pub peaks: Option<Vec<f32>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub beats: Option<Vec<f64>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    signal: Option<audio_analysis::AudioSignal>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub alpha_video: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -234,6 +243,7 @@ struct RenderLayer<'a> {
     outgoing_cut: Option<CutTransition>,
     head_hold: f64,
     tail_hold: f64,
+    window: (f64, f64),
     groups: Vec<RenderGroup<'a>>,
 }
 
@@ -261,12 +271,13 @@ fn render_layers<'a>(
                     from.track_id == clip.track_id
                         && from.start < clip.start
                         && (from.start + from.length - clip.start
-                            - if cut.centered() { 0.0 } else { cut.duration })
+                            - if cut.centered() || library_cuts::edit(&cut.kind).is_some() { 0.0 } else { cut.duration })
                             .abs() < 0.002
                 })
         }) {
             cuts.insert(clip.id.as_str(), cut);
             outgoing_cuts.insert(cut.from.as_str(), cut);
+            if library_cuts::edit(&cut.kind).is_some() { continue; }
             let (map, length) = if cut.centered() {
                 (&mut holds, cut.duration / 2.0)
             } else {
@@ -287,7 +298,8 @@ fn render_layers<'a>(
         for clip in entries {
             let start = clip.start + shift;
             let cut = cuts.get(clip.id.as_str()).copied();
-            let head_hold = cut.filter(|cut| cut.centered()).map_or(0.0, |cut| cut.duration / 2.0);
+            let head_hold = cut.filter(|cut| cut.centered() && library_cuts::edit(&cut.kind).is_none())
+                .map_or(0.0, |cut| cut.duration / 2.0);
             let tail_hold = holds.get(clip.id.as_str()).copied().unwrap_or_default();
             let from = (start - head_hold).max(window.0);
             let to = (start + clip.length + tail_hold).min(window.1);
@@ -325,6 +337,7 @@ fn render_layers<'a>(
                     transition: cut.cloned(),
                     head_hold,
                     tail_hold,
+                    window,
                     outgoing_cut: outgoing_cuts.get(clip.id.as_str()).map(|cut| (**cut).clone()),
                     audio_tail: tails.get(clip.id.as_str()).copied().unwrap_or_default(),
                     groups: groups.clone(),
@@ -526,8 +539,8 @@ impl Ffmpeg {
         } else {
             None
         };
-        let (peaks, beats) = audio.then(|| self.waveform(path)).flatten()
-            .map_or((None, None), |(peaks, beats)| (Some(peaks), Some(beats)));
+        let (peaks, beats, signal) = audio.then(|| self.waveform(path, duration)).flatten()
+            .map_or((None, None, None), |(peaks, beats, signal)| (Some(peaks), Some(beats), signal));
         Ok(Asset {
             id,
             name: path
@@ -545,57 +558,23 @@ impl Ffmpeg {
             proxy: None,
             peaks,
             beats,
+            signal,
             alpha_video: false,
             original_asset_id: None,
         })
     }
 
-    fn waveform(&self, path: &Path) -> Option<(Vec<f32>, Vec<f64>)> {
-        // A low-rate envelope keeps memory bounded and is sufficient for the timeline.
-        let output = quiet_cmd(&self.ffmpeg)
+    fn waveform(&self, path: &Path, duration: f64) -> Option<(Vec<f32>, Vec<f64>, Option<audio_analysis::AudioSignal>)> {
+        let mut process = quiet_cmd(&self.ffmpeg)
             .args(["-nostdin", "-v", "error", "-i"])
             .arg(path)
-            .args([
-                "-vn", "-ac", "1", "-ar", "400", "-t", "14400", "-f", "s16le", "pipe:1",
-            ])
-            .output()
+            .args(["-map", "0:a:0", "-vn", "-ac", "1", "-ar", "8000", "-t", "14400", "-f", "s16le", "pipe:1"])
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
             .ok()?;
-        if !output.status.success() {
-            return None;
-        }
-        let total = output.stdout.len() / 2;
-        let step = (total / 256).max(1);
-        let peaks = output
-                .stdout
-                .chunks(step * 2)
-                .take(256)
-                .map(|chunk| {
-                    chunk
-                        .chunks_exact(2)
-                        .map(|x| i16::from_le_bytes([x[0], x[1]]).unsigned_abs())
-                        .max()
-                        .unwrap_or(0) as f32
-                        / 32768.0
-                })
-                .collect();
-        let mut beats = Vec::new();
-        let mut floor = 0.0;
-        let mut previous = 0.0;
-        let mut last = -1.0;
-        for (bucket, block) in output.stdout.chunks_exact(32).enumerate() {
-            let energy = (block.chunks_exact(2).map(|x| {
-                let sample = i16::from_le_bytes([x[0], x[1]]) as f64 / 32768.0;
-                sample * sample
-            }).sum::<f64>() / 16.0).sqrt();
-            let time = (bucket as f64 + 0.5) / 25.0;
-            if time - last >= 0.23 && energy > (floor * 1.55 + 0.005) && energy > previous * 1.23 {
-                beats.push(time);
-                last = time;
-            }
-            floor = floor * 0.90 + energy * 0.10;
-            previous = energy;
-        }
-        Some((peaks, beats))
+        let result = audio_analysis::analyze(process.stdout.take()?, duration);
+        process.wait().ok()?.success().then_some(result)
     }
 
     pub fn encoders(&self) -> Result<Vec<&'static str>> {
@@ -724,14 +703,35 @@ fn grade(brightness: f64, contrast: f64, saturation: f64) -> String {
 struct LibraryEffect {
     filters: Vec<String>,
     geometry: Option<spatial_effect::Geometry>,
+    program: Option<String>,
+    print: Option<print_effect::Print>,
+    silhouette: Option<silhouette_effect::Silhouette>,
+    fringe: Option<Fringe>,
+    audio: Option<String>,
     #[serde(default)]
     glow: Vec<Glow>,
+}
+
+#[derive(Deserialize)]
+struct Fringe {
+    offsets: [[f64; 2]; 3],
+}
+
+impl Fringe {
+    fn filter(&self, strength: &str) -> String {
+        let channel = |plane, index: usize| {
+            let [x, y] = self.offsets[index];
+            format!("{plane}='{plane}(X-({x})*W*({strength}),Y-({y})*H*({strength}))'")
+        };
+        format!("geq={}:{}:{}:a='alpha(X,Y)'",channel("r",0),channel("g",1),channel("b",2))
+    }
 }
 
 #[derive(Deserialize)]
 struct Glow {
     filters: Vec<String>,
     opacity: f64,
+    pulse: Option<[f64; 2]>,
 }
 
 fn library_effects() -> &'static HashMap<String, LibraryEffect> {
@@ -742,7 +742,20 @@ fn library_effects() -> &'static HashMap<String, LibraryEffect> {
     })
 }
 
-fn visual_filters(look: &str, effects: &[String]) -> Vec<String> {
+struct VisualClock<'a> {
+    sources: &'a [audio_analysis::AudioWindow<'a>],
+    start: f64,
+    span: f64,
+    zero: f64,
+}
+
+impl VisualClock<'_> {
+    fn strength(&self, control: &str) -> String {
+        audio_analysis::envelope(self.sources,control,self.start,self.span,self.zero)
+    }
+}
+
+fn visual_filters(look: &str, effects: &[String], clock: &VisualClock<'_>) -> Vec<String> {
     let mut filters = match look {
         "blue" => vec!["hue=h=12:s=1.22".into(), grade(0.0, 1.12, 1.0)],
         "frost" => vec![grade(0.07, 0.91, 0.66)],
@@ -760,8 +773,21 @@ fn visual_filters(look: &str, effects: &[String]) -> Vec<String> {
     for effect in effects {
         if let Some(record) = library_effects().get(effect) {
             filters.extend(record.filters.iter().cloned());
+            if let Some(fringe) = &record.fringe {
+                filters.push("format=gbrap".into());
+                filters.push(fringe.filter("1"));
+            }
+            if let Some(effect) = &record.silhouette {
+                filters.push("format=gbrap".into());
+                filters.push(effect.filter());
+            }
+            if let Some(print) = &record.print {
+                filters.push("format=gbrap".into());
+                filters.push(print.filter("1"));
+            }
             if let Some(geometry) = &record.geometry {
-                filters.push(geometry.filter("T", "1"));
+                let strength = record.audio.as_deref().map_or_else(|| "1".into(),|key| clock.strength(key));
+                filters.push(geometry.filter("T", &strength));
             }
             continue;
         }
@@ -818,6 +844,7 @@ fn render_effects(
     look: &str,
     effects: &[String],
     enable: Option<&str>,
+    clock: &VisualClock<'_>,
 ) -> String {
     let append = |graph: &mut Vec<String>, source: &str, filter: &str, output: &str| {
         let clause = enable.filter(|_| !filter.starts_with("format=")).map_or_else(String::new, |expression| {
@@ -826,13 +853,13 @@ fn render_effects(
         });
         graph.push(format!("[{source}]{filter}{clause}[{output}]"));
     };
-    for (index, filter) in visual_filters(look, &[]).iter().enumerate() {
+    for (index, filter) in visual_filters(look, &[],clock).iter().enumerate() {
         let output = format!("{tag}_look{index}");
         append(graph, &source, filter, &output);
         source = output;
     }
     for (index, effect) in effects.iter().enumerate() {
-        for (part, filter) in visual_filters("", std::slice::from_ref(effect)).iter().enumerate() {
+        for (part, filter) in visual_filters("", std::slice::from_ref(effect),clock).iter().enumerate() {
             let output = format!("{tag}_{index}_{part}");
             append(graph, &source, filter, &output);
             source = output;
@@ -853,23 +880,36 @@ fn render_effects(
             graph.push(format!("[{node}_copy]{branch},format=gbrap[{node}_light]"));
             let amount = glow.opacity.clamp(0.0, 1.0);
             let clause = enable.map_or_else(String::new, |expression| format!(":enable='{expression}'"));
-            graph.push(format!("[{node}_base][{node}_light]blend=c0_mode=screen:c1_mode=screen:c2_mode=screen:c0_opacity={amount}:c1_opacity={amount}:c2_opacity={amount}:c3_expr='A'{clause}[{node}]"));
+            let blend = glow.pulse.map_or_else(
+                || format!("c0_mode=screen:c1_mode=screen:c2_mode=screen:c0_opacity={amount}:c1_opacity={amount}:c2_opacity={amount}"),
+                |[hz, minimum]| {
+                    let value = format!("A+(255-A)*B/255*{amount}*({minimum}+(1-{minimum})*(.5+.5*sin(2*PI*{hz}*T)))");
+                    format!("c0_expr='{value}':c1_expr='{value}':c2_expr='{value}'")
+                },
+            );
+            graph.push(format!("[{node}_base][{node}_light]blend={blend}:c3_expr='A'{clause}[{node}]"));
             source = node;
         }
     }
     source
 }
 
-fn transition_field(cut: &LibraryCut, duration: f64, start: f64, height: u32, outgoing: bool) -> Vec<String> {
-    let LibraryCut::Field { effect, rate, power, blur, pan, spin, surfaces, .. } = cut else { return Vec::new(); };
+fn transition_field(cut: &LibraryCut, duration: f64, start: f64, height: u32, outgoing: bool,
+    clock: &VisualClock<'_>) -> Vec<String> {
+    let LibraryCut::Field { effect, rate, power, blur, pan, spin, surfaces, print, audio, .. } = cut else { return Vec::new(); };
     let progress = |clock| format!("clip(({clock}-({start:.8}))/{duration:.8},0,1)");
     let weight = |clock| format!("pow(max(0,sin(PI*{})),{power})", progress(clock));
     let end = start + duration;
     let enable = format!(":enable='gte(t,{start:.8})*lt(t,{end:.8})'");
     let mut filters = Vec::new();
+    let strength = audio.as_deref().map_or_else(|| weight("T"), |control| format!("({})*({})",weight("T"),clock.strength(control)));
     if let Some(field) = effect.as_ref().and_then(|id| library_effects().get(id)).and_then(|record| record.geometry.as_ref()) {
-        let warp = field.filter(&format!("{rate}*{}", progress("T")), &weight("T"));
+        let warp = field.filter(&format!("{rate}*{}", progress("T")), &strength);
         filters.push(format!("{warp}{enable}"));
+    }
+    if let Some(fringe) = effect.as_ref().and_then(|id| library_effects().get(id)).and_then(|record| record.fringe.as_ref()) {
+        filters.push("format=gbrap".into());
+        filters.push(format!("{}{enable}",fringe.filter(&weight("T"))));
     }
     if pan.is_some() || spin.is_some() {
         let direction = if outgoing { 1.0 } else { -1.0 };
@@ -884,6 +924,10 @@ fn transition_field(cut: &LibraryCut, duration: f64, start: f64, height: u32, ou
         let face = if outgoing { exit } else { enter };
         let warp = face.filter(&progress("T"), "1");
         filters.push(format!("{warp}{enable}"));
+    }
+    if let Some(print) = print.as_ref().and_then(|id| library_effects().get(id)).and_then(|record| record.print.as_ref()) {
+        filters.push("format=gbrap".into());
+        filters.push(format!("{}{enable}", print.filter(&weight("T"))));
     }
     if let Some([horizontal,vertical])=blur {
         let amount=weight("t");
@@ -998,16 +1042,49 @@ fn frame_window(from: f64, to: f64, fps: u32, range: Option<ExportRange>) -> (us
     (frame(from), frame(to))
 }
 
+fn program_span(layer: &RenderLayer<'_>) -> Option<(f64, f64)> {
+    if layer.hidden || !matches!(layer.track.kind.as_str(), "video" | "effect") {
+        return None;
+    }
+    if layer.clip.effects.iter().any(|id| library_effects().get(id).is_some_and(|fx| fx.program.is_some())) {
+        return Some((layer.from, layer.to));
+    }
+    let cut = layer.transition.as_ref().filter(|cut| library_cuts::has_program(&cut.kind))?;
+    let start = layer.start - if cut.centered() { cut.duration / 2.0 } else { 0.0 };
+    Some((layer.from.max(start), layer.to.min(start + cut.duration)))
+}
+
 pub fn title_frame_plan(project: &Project, range: Option<ExportRange>) -> Vec<TitleFramePlan> {
     project_layers(project).into_iter().enumerate().filter_map(|(i, layer)| {
-        if layer.track.kind != "text" || layer.hidden || !needs_title_frames(project, layer.clip)
-            || layer.clip.text.as_deref().unwrap_or(&layer.clip.label).trim().is_empty() {
-            return None;
-        }
-        let (first, end) = frame_window(layer.from, layer.to, project.fps, range);
+        let span = if layer.track.kind == "text" && !layer.hidden && needs_title_frames(project, layer.clip)
+            && !layer.clip.text.as_deref().unwrap_or(&layer.clip.label).trim().is_empty() {
+            (layer.from, layer.to)
+        } else {
+            program_span(&layer)?
+        };
+        let (first, end) = frame_window(span.0, span.1, project.fps, range);
         (end > first).then(|| TitleFramePlan { layer: i, clip_id: layer.clip.id.clone(),
             origin: layer.start, first, count: end - first })
     }).collect()
+}
+
+fn overlay_program(
+    graph: &mut Vec<String>, inputs: &mut Vec<(PathBuf, InputMode)>, source: &mut String,
+    index: usize, fps: u32, span: Option<(f64, f64)>, range: Option<ExportRange>,
+    frames: &HashMap<usize, PreparedTitle>,
+) -> Result<()> {
+    let Some((from, to)) = span else { return Ok(()); };
+    let (first, end) = frame_window(from, to, fps, range);
+    if end <= first { return Ok(()); }
+    let entry = frames.get(&index).ok_or("Preset overlay frames are missing from this export.")?;
+    if entry.first != first { return Err("Preset overlay timing changed during export.".into()); }
+    let input = inputs.len();
+    inputs.push((entry.path.clone(), InputMode::FrameSequence));
+    graph.push(format!("[{input}:v:0]format=rgba,settb=1/{fps},setpts=PTS+{first}[program{index}]"));
+    let out = format!("programstage{index}");
+    graph.push(format!("[{source}][program{index}]overlay=format=auto:eof_action=pass:repeatlast=0[{out}]"));
+    *source = out;
+    Ok(())
 }
 
 struct Graph {
@@ -1033,8 +1110,19 @@ impl Graph {
         let mut audio = vec![];
         let mut previous = "base".to_owned();
         let layers = project_layers(project);
+        let active_audio = layers.iter().filter_map(|layer| {
+            let asset = assets.get(layer.clip.asset_id.as_deref()?)?;
+            let signal = asset.signal.as_ref()?;
+            let clip = layer.clip;
+            if !asset.audio || layer.muted || clip.volume <= 0.0 { return None; }
+            Some(audio_analysis::AudioWindow {
+                signal, from:layer.from.max(layer.start), to:layer.to.min(layer.start+clip.length),
+                start:layer.start, source:clip.source, rate:clip.rate, volume:clip.volume.clamp(0.0,200.0)/100.0,
+            })
+        }).collect::<Vec<_>>();
         let mut groups: Vec<(RenderGroup<'_>, String)> = Vec::new();
         for (i, layer) in layers.into_iter().enumerate() {
+            let program = program_span(&layer);
             let RenderLayer {
                 track,
                 clip,
@@ -1048,6 +1136,7 @@ impl Graph {
                 outgoing_cut,
                 head_hold,
                 tail_hold,
+                window,
                 groups: target_groups,
             } = layer;
             let prefix = groups
@@ -1268,7 +1357,9 @@ impl Graph {
                 continue;
             }
             if track.kind == "effect" && !hidden {
-                previous = render_effects(&mut graph, previous, &format!("effect{i}"), &clip.look, &clip.effects, Some(&enable));
+                let clock = VisualClock { sources:&active_audio,start:from,span:to-from,zero:0.0 };
+                previous = render_effects(&mut graph, previous, &format!("effect{i}"), &clip.look, &clip.effects, Some(&enable), &clock);
+                overlay_program(&mut graph, &mut inputs, &mut previous, i, fps, program, range, title_frames)?;
                 continue;
             }
             let Some(asset) = clip
@@ -1279,8 +1370,19 @@ impl Graph {
                 continue;
             };
             let render_video = track.kind == "video" && asset.kind != "audio" && !hidden;
-            let audio_from = from.max(start);
-            let audio_to = to.min(start + length);
+            let incoming_edit = transition.as_ref().and_then(|cut| library_cuts::edit(&cut.kind).map(|action| (cut, action)));
+            let outgoing_edit = outgoing_cut.as_ref().and_then(|cut| library_cuts::edit(&cut.kind).map(|action| (cut, action)));
+            let lead = incoming_edit.filter(|(_, action)| matches!(*action, "lead" | "bridge"))
+                .map_or(0.0, |(cut, action)| (cut.duration * if action == "bridge" { 0.5 } else { 1.0 }).min(source / rate));
+            let follow = outgoing_edit.filter(|(_, action)| matches!(*action, "tail" | "bridge"))
+                .map_or(0.0, |(cut, action)| (cut.duration * if action == "bridge" { 0.5 } else { 1.0 })
+                    .min(((asset.duration - source) / rate - length).max(0.0)));
+            let freeze = outgoing_edit.filter(|(_, action)| *action == "freeze")
+                .map_or(0.0, |(cut, _)| cut.duration.min((length - 1.0 / fps as f64).max(0.0)));
+            let audio_base = start - lead;
+            let audio_length = lead + length + follow - freeze;
+            let audio_from = if lead > 0.0 { audio_base.max(window.0) } else { from.max(start) };
+            let audio_to = if follow > 0.0 { (start + length + follow).min(window.1) } else { to.min(start + length - freeze) };
             let render_audio =
                 asset.audio && !muted && clip.volume > 0.0 && audio_to > audio_from;
             if !render_video && !render_audio {
@@ -1297,10 +1399,13 @@ impl Graph {
             if render_video {
                 let src_at = if image { 0.0 } else { source };
                 let mut edits = vec![
-                    format!("trim=start={src_at:.6}:duration={:.6}", length * rate),
+                    format!("trim=start={src_at:.6}:duration={:.6}", (length - freeze) * rate),
                     format!("setpts=(PTS-STARTPTS)/{rate:.6}"),
                     format!("fps={fps}"),
                 ];
+                if freeze > 0.0 {
+                    edits.push(format!("tpad=stop_mode=clone:stop_duration={freeze:.6}"));
+                }
                 if let Some(key) = clip.chroma_key.as_ref().and_then(ChromaKey::filter) {
                     edits.push("format=rgba".into());
                     edits.push(key);
@@ -1330,14 +1435,15 @@ impl Graph {
                     edits.push(scaled.clone());
                 }
                 let mut source = format!("{input}:v:0");
+                let clock = VisualClock { sources:&active_audio,start,span:length,zero:start };
                 let branched = clip.effects.iter().any(|id| library_effects().get(id).is_some_and(|entry| !entry.glow.is_empty()));
                 if branched {
                     let base = format!("vid{i}_base");
                     graph.push(format!("[{source}]{}[{base}]", edits.join(",")));
-                    source = render_effects(&mut graph, base, &format!("vid{i}_fx"), &clip.look, &clip.effects, None);
+                    source = render_effects(&mut graph, base, &format!("vid{i}_fx"), &clip.look, &clip.effects, None,&clock);
                     edits.clear();
                 } else {
-                    edits.extend(visual_filters(&clip.look, &clip.effects));
+                    edits.extend(visual_filters(&clip.look, &clip.effects,&clock));
                 }
                 edits.extend(grading::filters(&clip.grades));
                 let exposure = clip.exposure.unwrap_or(0.0).clamp(-100.0, 100.0) * 0.0025;
@@ -1443,7 +1549,8 @@ impl Graph {
                 let visual_start = start - head_hold;
                 let library_cut = transition.as_ref().and_then(|cut| library_cuts::lookup(&cut.kind).map(|look| (cut, look)));
                 if let Some((cut, look)) = library_cut {
-                    edits.extend(transition_field(look, cut.duration, 0.0, h, false));
+                    let clock = VisualClock { sources:&active_audio,start:visual_start,span:cut.duration,zero:visual_start };
+                    edits.extend(transition_field(look, cut.duration, 0.0, h, false,&clock));
                     if let Some(filter) = library_cuts::color_filter(look, cut.duration, 0.0) {
                         edits.push(filter);
                     }
@@ -1465,7 +1572,8 @@ impl Graph {
                     if let Some(look) = library_cuts::lookup(&cut.kind) {
                         let overlap = cut.duration * if cut.centered() { 0.5 } else { 1.0 };
                         let cut_start = start + length - overlap - visual_start;
-                        edits.extend(transition_field(look, cut.duration, cut_start, h, true));
+                        let clock = VisualClock { sources:&active_audio,start:visual_start+cut_start,span:cut.duration,zero:visual_start };
+                        edits.extend(transition_field(look, cut.duration, cut_start, h, true,&clock));
                         if let Some(filter) = library_cuts::color_filter(look, cut.duration, cut_start) {
                             edits.push(filter);
                         }
@@ -1492,13 +1600,37 @@ impl Graph {
                 } else {
                     ":format=auto"
                 };
-                graph.push(format!("[{previous}][vid{i}]overlay=x='(W-w)/2+W*({x})/100':y='(H-h)/2+H*({y})/100':eof_action=pass:repeatlast=0{format}:enable='{enable}'[stage{i}]"));
+                let placement = format!("x='(W-w)/2+W*({x})/100':y='(H-h)/2+H*({y})/100'");
+                let source_matte = library_cut.and_then(|(cut, look)| library_cuts::luma_matte(look, visual_start, cut.duration));
+                let mixer = library_cut.and_then(|(cut, look)| library_cuts::mix_filter(look,visual_start,cut.duration));
+                if let Some(matte) = source_matte {
+                    graph.push(format!("[{previous}]split=2[lumaA{i}][lumaSrc{i}]"));
+                    graph.push(format!("[lumaSrc{i}]{matte}[lumaMatte{i}]"));
+                    graph.push(format!("color=c=black@0:s={w}x{h}:r={fps}:d={duration:.6},format=rgba[lumaBlank{i}]"));
+                    graph.push(format!("[lumaBlank{i}][vid{i}]overlay={placement}:eof_action=pass:repeatlast=0:format=auto,format=gbrap,split=2[lumaB{i}][lumaAlphaIn{i}]"));
+                    graph.push(format!("[lumaAlphaIn{i}]alphaextract[lumaAlpha{i}]"));
+                    graph.push(format!("[lumaAlpha{i}][lumaMatte{i}]blend=all_mode=multiply:shortest=1[lumaMask{i}]"));
+                    graph.push(format!("[lumaB{i}][lumaMask{i}]alphamerge[lumaBMask{i}]"));
+                    graph.push(format!("[lumaA{i}][lumaBMask{i}]overlay=eof_action=pass:repeatlast=0{format}:enable='{enable}'[stage{i}]"));
+                } else if let Some(mix) = mixer {
+                    graph.push(format!("[{previous}]split=2[mixBack{i}][mixAraw{i}]"));
+                    graph.push(format!("[mixAraw{i}]format=gbrap[mixA{i}]"));
+                    graph.push(format!("color=c=black@0:s={w}x{h}:r={fps}:d={duration:.6},format=rgba[mixBlank{i}]"));
+                    graph.push(format!("[mixBlank{i}][vid{i}]overlay={placement}:eof_action=pass:repeatlast=0:format=auto,format=gbrap,split=2[mixB{i}][mixBraw{i}]"));
+                    graph.push(format!("[mixBraw{i}]alphaextract[mixAlpha{i}]"));
+                    graph.push(format!("[mixA{i}][mixB{i}]{mix}[mixRGB{i}]"));
+                    graph.push(format!("[mixRGB{i}][mixAlpha{i}]alphamerge[mixed{i}]"));
+                    graph.push(format!("[mixBack{i}][mixed{i}]overlay=eof_action=pass:repeatlast=0{format}:enable='{enable}'[stage{i}]"));
+                } else {
+                    graph.push(format!("[{previous}][vid{i}]overlay={placement}:eof_action=pass:repeatlast=0{format}:enable='{enable}'[stage{i}]"));
+                }
                 previous = format!("stage{i}");
+                overlay_program(&mut graph, &mut inputs, &mut previous, i, fps, program, range, title_frames)?;
             }
 
             if render_audio {
                 let mut edits = vec![
-                    format!("atrim=start={source:.6}:duration={:.6}", length * rate),
+                    format!("atrim=start={:.6}:duration={:.6}", source - lead * rate, audio_length * rate),
                     "asetpts=PTS-STARTPTS".into(),
                 ];
                 if rate < 0.5 {
@@ -1519,27 +1651,28 @@ impl Graph {
                 }
                 let fade_in = clip
                     .fade_in
-                    .max(transition.as_ref().filter(|cut| !cut.centered()).map_or(0.0, |cut| cut.duration))
+                    .max(transition.as_ref().filter(|cut| !cut.centered() && library_cuts::edit(&cut.kind).is_none()).map_or(0.0, |cut| cut.duration))
+                    .max((lead * 0.57).min(0.20))
                     .min(length);
-                let fade_out = clip.fade_out.max(audio_tail).min(length);
+                let fade_out = clip.fade_out.max(audio_tail).max((follow * 0.57).min(0.2)).min(length);
                 if fade_in > 0.0 {
                     edits.push(format!("afade=t=in:d={fade_in:.6}"));
                 }
                 if fade_out > 0.0 {
                     edits.push(format!(
                         "afade=t=out:st={:.6}:d={fade_out:.6}",
-                        length - fade_out
+                        audio_length - fade_out
                     ));
                 }
                 edits.push(format!(
                     "volume={:.5}",
                     clip.volume.clamp(0.0, 200.0) / 100.0
                 ));
-                if audio_from > start || audio_to < start + length {
+                if audio_from > audio_base || audio_to < audio_base + audio_length {
                     edits.push(format!(
                         "atrim=start={:.6}:end={:.6}",
-                        audio_from - start,
-                        audio_to - start
+                        audio_from - audio_base,
+                        audio_to - audio_base
                     ));
                     edits.push("asetpts=PTS-STARTPTS".into());
                 }
