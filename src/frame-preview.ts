@@ -1,15 +1,16 @@
 import { useEffect, useRef, useState } from "react";
+import type { ProgramAudio } from "./timeline-signal";
 import { makeFrameReader } from "./frame-reader";
 import type { Asset, Clip } from "./model";
 
 export function useFramePreview(asset: Asset, assets: Asset[], clip: Clip, at: number, active: boolean,
-  width: number, height: number, fps: number, playing: boolean) {
+  width: number, height: number, fps: number, playing: boolean, audio?:ProgramAudio, reduced=false) {
   const surface = useRef<HTMLCanvasElement>(null);
   const [ready,setReady] = useState(false);
-  const state = useRef({ clip,at,playing });
+  const state = useRef({ clip,at,playing,audio });
   const wake = useRef<() => void>(() => {});
   const assetInputs = useRef(assets);
-  state.current = { clip,at,playing };
+  state.current = { clip,at,playing,audio };
   assetInputs.current = assets;
   useEffect(() => {
     setReady(false);
@@ -26,9 +27,9 @@ export function useFramePreview(asset: Asset, assets: Asset[], clip: Clip, at: n
       working=true;
       while (pending && !disposed) {
         pending=false;
-        const {clip,at,playing} = state.current;
+        const {clip,at,playing,audio} = state.current;
         try {
-          await renderer.paint(clip,at,!playing);
+          await renderer.paint(clip,at,!playing,audio,reduced);
           if (disposed) break;
           output!.clearRect(0,0,canvas!.width,canvas!.height);
           output!.drawImage(renderer.picture,0,0);
@@ -46,7 +47,7 @@ export function useFramePreview(asset: Asset, assets: Asset[], clip: Clip, at: n
       renderer.dispose();
       wake.current=()=>{};
     };
-  },[active,asset,width,height,fps]);
+  },[active,asset,width,height,fps,reduced]);
   useEffect(()=>{ wake.current(); },[at,clip,playing]);
   return {surface,ready:active && ready};
 }

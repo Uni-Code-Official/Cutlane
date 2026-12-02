@@ -7,7 +7,7 @@ permissions:
   contents: write
 
 concurrency:
-  group: cutlane-presets-v4
+  group: cutlane-presets-v5
   cancel-in-progress: false
 
 jobs:
@@ -45,8 +45,8 @@ jobs:
           }
 
           for kind in text effect transition animation filter; do
-            tag="presets-v4-$kind"
-            ensure_release "$tag" "Cutlane Presets v4 · $kind"
+            tag="presets-v5-$kind"
+            ensure_release "$tag" "Cutlane Presets v5 · $kind"
             gh release view "$tag" --json assets --jq '.assets[].name' > "$RUNNER_TEMP/cutlane-assets"
             assets=()
             for path in preset-release/"$kind"/*; do
@@ -63,7 +63,7 @@ jobs:
             fi
           done
 
-          tag=presets-v4
-          ensure_release "$tag" 'Cutlane Presets v4'
+          tag=presets-v5
+          ensure_release "$tag" 'Cutlane Presets v5'
           gh release upload "$tag" preset-release/catalog.json --clobber
           gh release view "$tag" --json url --jq .url

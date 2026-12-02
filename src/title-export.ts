@@ -1,3 +1,4 @@
+import { effectStyleUsesAudio } from "./effect-styles";
 import { makeSceneReader } from "./scene-reader";
 import { cutScene } from "./preset-cut-preview";
 import { makeFrameReader } from "./frame-reader";
@@ -68,6 +69,7 @@ export async function prepareExportTitles(project: Project, start: ExportStart) 
     const scene=sceneMode ? makeSceneReader(project,layers,item,720) : undefined;
     if(sceneMode && !scene) throw new Error("A transition source is offline.");
     const raster=rasterSource ? makeFrameReader(rasterSource,project.assets,canvas.width,canvas.height,project.fps,720) : undefined;
+    const rasterAudio = item.clip.effects.some(effectStyleUsesAudio);
     const reactive = item.clip.effects.some((effect) => programUsesAudio(effectProgram(effect)))
       || programUsesAudio(cutProgram(item.cut?.kind));
     let previous: Uint8Array | undefined;
@@ -102,7 +104,7 @@ export async function prepareExportTitles(project: Project, start: ExportStart) 
         ctx.clearRect(0,0,canvas.width,canvas.height);
         const time = (plan.first + index) / project.fps - (raster ? 0 : plan.origin);
         if (raster) {
-          await raster.paint(item.clip,time);
+          await raster.paint(item.clip,time,false,rasterAudio ? audioAt(project,layers,time+plan.origin) : undefined,project.reduceClipMotion);
           ctx.drawImage(raster.picture,0,0,canvas.width,canvas.height);
         } else if (scene && item.cut && time >= (item.cut.centered ? -item.cut.duration/2 : 0) &&
             time < item.cut.duration*(item.cut.centered ? .5 : 1)) {

@@ -217,4 +217,4 @@ jobs:
             exit 1
           fi
           gh release create "v$version" windows-setup/*-setup.exe --target "$GITHUB_SHA" \
-            --title "Cutlane $version" --notes 'Complete library with 200 text presets, 500 effects, 500 transitions, and the 100 document text animations.'
+            --title "Cutlane $version" --notes 'Adds 76 clip animations, 9 transitions, and 69 effects from the supplemental style documents. The existing preset libraries are included.'

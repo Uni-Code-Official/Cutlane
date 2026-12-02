@@ -1,3 +1,5 @@
+import { effectStyle, paintEffectStyle } from "./effect-styles";
+import type { ProgramAudio } from "./timeline-signal";
 import records from "./preset-effects.json";
 import { maskAlphaAt, type Mask } from "./mask";
 import type { Key } from "./model";
@@ -7,6 +9,7 @@ export type FrameInput = {
   amount?: number; asset?: string; blend?: string; channel?: string; mode?: string;
   x?: number; y?: number; radius?: number; reverse?: boolean; mask?: Mask; lut?: Cube;
   mesh?: number[][]; brush?: number[][]; track?: Key[];
+  mix?: number; speed?:number; seed?:number; options?:Record<string,number|string|boolean>;
 };
 type Catalog = Record<string, { frame?: string; frameMap?: string }>;
 const library = records as Catalog;
@@ -77,7 +80,7 @@ type FrameView = { at:number; pixels:ImageData };
 export type FrameMemory = { previous:FrameView[]; feedback?:ImageData; at?:number };
 export function resetMemory(): FrameMemory { return { previous:[] }; }
 export const frameHistoryNeeded = (ids:string[]) => ids.some((id)=>
-  ["glowtrail","mosh","chroma","lightness","feedback","slits"].includes(frameType(id) ?? ""));
+  effectStyle(id)?.history || ["glowtrail","mosh","chroma","lightness","feedback","slits"].includes(frameType(id) ?? ""));
 
 export function frameClock(ids: string[], time: number, fps: number) {
   const frame = Math.max(0,Math.floor(time*fps+.001));
@@ -138,7 +141,7 @@ function alignedPrior(current: ImageData, previous: ImageData) {
 }
 
 export function paintFrameEffects(ctx: Context, effects: string[], inputs: Record<string,FrameInput> | undefined,
-  maps: Map<string,ImageData>, time: number, memory: FrameMemory, fps: number) {
+  maps: Map<string,ImageData>, time: number, memory: FrameMemory, fps: number, audio?: ProgramAudio) {
   const {width:w,height:h} = ctx.canvas;
   if (memory.at !== undefined && (time < memory.at-.0001 || time-memory.at>.32)) {
     memory.previous.length=0; memory.feedback=undefined;
@@ -158,6 +161,10 @@ export function paintFrameEffects(ctx: Context, effects: string[], inputs: Recor
     const settings=inputs?.[id] ?? {};
     const amount=unit(settings.amount ?? .7);
     const current = ctx.getImageData(0,0,w,h);
+    if(kind==="style") {
+      paintEffectStyle(ctx,id,current,settings,maps.get(id),time,fps,history,audio);
+      continue;
+    }
     if (kind==="ascii") { tile(ctx,current,w,h,amount); continue; }
     if (kind==="reticle") {
       const keys=settings.track ?? [];

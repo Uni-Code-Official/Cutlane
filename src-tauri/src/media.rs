@@ -176,6 +176,8 @@ pub struct Clip {
     pub effects: Vec<String>,
     #[serde(default, skip_serializing_if = "HashMap::is_empty")]
     pub frame_inputs: HashMap<String, serde_json::Value>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub motions: Vec<serde_json::Value>,
     pub fade_in: f64,
     pub fade_out: f64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -401,6 +403,8 @@ pub struct Project {
     pub fps: u32,
     #[serde(default)]
     pub reduce_text_motion: bool,
+    #[serde(default)]
+    pub reduce_clip_motion: bool,
     pub assets: Vec<Asset>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub sequences: Vec<Sequence>,
@@ -1070,7 +1074,7 @@ fn program_span(layer: &RenderLayer<'_>) -> Option<(f64, f64)> {
 const RASTER_LAYER_BASE: usize = 1 << 30;
 
 fn uses_raster(clip: &Clip) -> bool {
-    clip.effects.iter().any(|id| library_effects().get(id).is_some_and(|effect| effect.frame.is_some()))
+    !clip.motions.is_empty() || clip.effects.iter().any(|id| library_effects().get(id).is_some_and(|effect| effect.frame.is_some()))
 }
 
 pub fn title_frame_plan(project: &Project, range: Option<ExportRange>) -> Vec<TitleFramePlan> {

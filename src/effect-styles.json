@@ -1,0 +1,1444 @@
+{
+  "fx001": {
+    "name": "RGB Split",
+    "behavior": "audio",
+    "options": [
+      {
+        "key": "a",
+        "label": "Offset (px)",
+        "default": 8,
+        "min": 1,
+        "max": 40,
+        "step": 1
+      },
+      {
+        "key": "b",
+        "label": "Angle (°)",
+        "default": 0,
+        "min": -180,
+        "max": 180,
+        "step": 1
+      }
+    ],
+    "cost": "L"
+  },
+  "fx002": {
+    "name": "Chromatic Aberration · Lens Edges",
+    "behavior": "static",
+    "options": [
+      {
+        "key": "a",
+        "label": "Edge strength (%)",
+        "default": 65,
+        "min": 0,
+        "max": 100,
+        "step": 1
+      }
+    ],
+    "cost": "L"
+  },
+  "fx003": {
+    "name": "Pixel Sort · Drift",
+    "behavior": "animated",
+    "options": [
+      {
+        "key": "a",
+        "label": "Brightness threshold (%)",
+        "default": 40,
+        "min": 0,
+        "max": 100,
+        "step": 1
+      },
+      {
+        "key": "mode",
+        "label": "Direction",
+        "default": "Vertical",
+        "choices": [
+          "Vertical",
+          "Horizontal"
+        ]
+      }
+    ],
+    "cost": "M"
+  },
+  "fx005": {
+    "name": "Scanline Tear",
+    "behavior": "animated",
+    "options": [
+      {
+        "key": "a",
+        "label": "Bands",
+        "default": 4,
+        "min": 2,
+        "max": 8,
+        "step": 1
+      },
+      {
+        "key": "b",
+        "label": "Shift (px)",
+        "default": 30,
+        "min": 4,
+        "max": 110,
+        "step": 1
+      }
+    ],
+    "cost": "L"
+  },
+  "fx006": {
+    "name": "Noise Burst",
+    "behavior": "animated",
+    "options": [
+      {
+        "key": "a",
+        "label": "Bursts per second",
+        "default": 2,
+        "min": 1,
+        "max": 3,
+        "step": 1
+      },
+      {
+        "key": "b",
+        "label": "Block size (px)",
+        "default": 28,
+        "min": 8,
+        "max": 120,
+        "step": 1
+      }
+    ],
+    "cost": "L"
+  },
+  "fx007": {
+    "name": "Block Corruption",
+    "behavior": "animated",
+    "options": [
+      {
+        "key": "a",
+        "label": "Patch size (px)",
+        "default": 16,
+        "min": 8,
+        "max": 100,
+        "step": 1
+      },
+      {
+        "key": "b",
+        "label": "Bursts per second",
+        "default": 3,
+        "min": 1,
+        "max": 7,
+        "step": 1
+      }
+    ],
+    "history": true,
+    "cost": "M"
+  },
+  "fx008": {
+    "name": "Stutter Echo",
+    "behavior": "audio",
+    "options": [
+      {
+        "key": "a",
+        "label": "Echo frames",
+        "default": 2,
+        "min": 1,
+        "max": 8,
+        "step": 1
+      }
+    ],
+    "history": true,
+    "cost": "M"
+  },
+  "fx009": {
+    "name": "3D Depth Tear",
+    "behavior": "animated",
+    "options": [
+      {
+        "key": "a",
+        "label": "Depth offset (px)",
+        "default": 30,
+        "min": 5,
+        "max": 160,
+        "step": 1
+      },
+      {
+        "key": "b",
+        "label": "Burst rate",
+        "default": 2,
+        "min": 0.4,
+        "max": 3,
+        "step": 0.1
+      }
+    ],
+    "map": "Depth map",
+    "cost": "H"
+  },
+  "fx010": {
+    "name": "TV Static",
+    "behavior": "animated",
+    "options": [
+      {
+        "key": "a",
+        "label": "Static opacity (%)",
+        "default": 62,
+        "min": 0,
+        "max": 100,
+        "step": 1
+      },
+      {
+        "key": "b",
+        "label": "Roll interval (s)",
+        "default": 2.7,
+        "min": 0.6,
+        "max": 6,
+        "step": 0.1
+      }
+    ],
+    "cost": "L"
+  },
+  "fx011": {
+    "name": "Hue Flicker",
+    "behavior": "animated",
+    "options": [
+      {
+        "key": "a",
+        "label": "Hue range (°)",
+        "default": 90,
+        "min": 10,
+        "max": 180,
+        "step": 1
+      },
+      {
+        "key": "b",
+        "label": "Bursts per second",
+        "default": 2,
+        "min": 1,
+        "max": 3,
+        "step": 1
+      }
+    ],
+    "cost": "L"
+  },
+  "fx012": {
+    "name": "Glitch Mirror",
+    "behavior": "animated",
+    "options": [
+      {
+        "key": "a",
+        "label": "Rectangles",
+        "default": 5,
+        "min": 1,
+        "max": 12,
+        "step": 1
+      },
+      {
+        "key": "b",
+        "label": "Size (%)",
+        "default": 34,
+        "min": 10,
+        "max": 72,
+        "step": 1
+      }
+    ],
+    "cost": "L"
+  },
+  "fx013": {
+    "name": "VHS · Tape Wear",
+    "behavior": "animated",
+    "options": [
+      {
+        "key": "a",
+        "label": "Tape wear (%)",
+        "default": 63,
+        "min": 0,
+        "max": 100,
+        "step": 1
+      },
+      {
+        "key": "b",
+        "label": "Tracking (%)",
+        "default": 50,
+        "min": 0,
+        "max": 100,
+        "step": 1
+      },
+      {
+        "key": "stamp",
+        "label": "Date stamp",
+        "default": true
+      }
+    ],
+    "cost": "M"
+  },
+  "fx014": {
+    "name": "90s Camcorder",
+    "behavior": "animated",
+    "options": [
+      {
+        "key": "stamp",
+        "label": "Timestamp",
+        "default": true
+      },
+      {
+        "key": "a",
+        "label": "Wobble (%)",
+        "default": 45,
+        "min": 0,
+        "max": 100,
+        "step": 1
+      }
+    ],
+    "cost": "M"
+  },
+  "fx015": {
+    "name": "Super 8 · Gate Weave",
+    "behavior": "animated",
+    "options": [
+      {
+        "key": "a",
+        "label": "Grain (%)",
+        "default": 45,
+        "min": 0,
+        "max": 100,
+        "step": 1
+      },
+      {
+        "key": "b",
+        "label": "Leaks (%)",
+        "default": 56,
+        "min": 0,
+        "max": 100,
+        "step": 1
+      }
+    ],
+    "cost": "M"
+  },
+  "fx016": {
+    "name": "16mm Film",
+    "behavior": "animated",
+    "options": [
+      {
+        "key": "a",
+        "label": "Grain size",
+        "default": 24,
+        "min": 0,
+        "max": 100,
+        "step": 1
+      },
+      {
+        "key": "b",
+        "label": "Halation (%)",
+        "default": 48,
+        "min": 0,
+        "max": 100,
+        "step": 1
+      }
+    ],
+    "cost": "M"
+  },
+  "fx017": {
+    "name": "Silent Film",
+    "behavior": "animated",
+    "options": [
+      {
+        "key": "a",
+        "label": "Flicker (%)",
+        "default": 40,
+        "min": 0,
+        "max": 100,
+        "step": 1
+      },
+      {
+        "key": "b",
+        "label": "Frame rate",
+        "default": 12,
+        "min": 8,
+        "max": 20,
+        "step": 1
+      }
+    ],
+    "cost": "M"
+  },
+  "fx018": {
+    "name": "Reel-Change Burn",
+    "behavior": "animated",
+    "options": [
+      {
+        "key": "a",
+        "label": "Interval (s)",
+        "default": 6,
+        "min": 4,
+        "max": 14,
+        "step": 0.25
+      }
+    ],
+    "cost": "M"
+  },
+  "fx019": {
+    "name": "CRT Monitor",
+    "behavior": "animated",
+    "options": [
+      {
+        "key": "a",
+        "label": "Scanline pitch (px)",
+        "default": 6,
+        "min": 2,
+        "max": 18,
+        "step": 1
+      },
+      {
+        "key": "b",
+        "label": "Curvature (%)",
+        "default": 38,
+        "min": 0,
+        "max": 100,
+        "step": 1
+      }
+    ],
+    "cost": "M"
+  },
+  "fx020": {
+    "name": "Early Digicam",
+    "behavior": "static",
+    "options": [
+      {
+        "key": "a",
+        "label": "Sharpness (%)",
+        "default": 64,
+        "min": 0,
+        "max": 100,
+        "step": 1
+      },
+      {
+        "key": "stamp",
+        "label": "Date stamp",
+        "default": true
+      }
+    ],
+    "cost": "L"
+  },
+  "fx021": {
+    "name": "Polaroid Develop",
+    "behavior": "animated",
+    "options": [
+      {
+        "key": "a",
+        "label": "Develop time (s)",
+        "default": 2,
+        "min": 0.5,
+        "max": 6,
+        "step": 0.1
+      },
+      {
+        "key": "b",
+        "label": "Tilt (°)",
+        "default": 5,
+        "min": -18,
+        "max": 18,
+        "step": 1
+      }
+    ],
+    "cost": "L"
+  },
+  "fx022": {
+    "name": "Aged Photo",
+    "behavior": "static",
+    "options": [
+      {
+        "key": "a",
+        "label": "Age (%)",
+        "default": 68,
+        "min": 0,
+        "max": 100,
+        "step": 1
+      }
+    ],
+    "cost": "M"
+  },
+  "fx023": {
+    "name": "70s Fade",
+    "behavior": "static",
+    "options": [
+      {
+        "key": "a",
+        "label": "Fade (%)",
+        "default": 55,
+        "min": 0,
+        "max": 100,
+        "step": 1
+      }
+    ],
+    "cost": "L"
+  },
+  "fx024": {
+    "name": "Y2K Gloss",
+    "behavior": "animated",
+    "options": [
+      {
+        "key": "a",
+        "label": "Sparkles (%)",
+        "default": 45,
+        "min": 0,
+        "max": 100,
+        "step": 1
+      }
+    ],
+    "cost": "M"
+  },
+  "fx025": {
+    "name": "Lens Flare Sweep",
+    "behavior": "animated",
+    "options": [
+      {
+        "key": "b",
+        "label": "Path slope (°)",
+        "default": 18,
+        "min": -120,
+        "max": 120,
+        "step": 1
+      },
+      {
+        "key": "color",
+        "label": "Flare color",
+        "default": "#ffbe84",
+        "color": true
+      }
+    ],
+    "cost": "M"
+  },
+  "fx028": {
+    "name": "Dream Glow",
+    "behavior": "static",
+    "options": [
+      {
+        "key": "a",
+        "label": "Diffusion radius (px)",
+        "default": 28,
+        "min": 2,
+        "max": 100,
+        "step": 1
+      }
+    ],
+    "cost": "M"
+  },
+  "fx029": {
+    "name": "God Rays",
+    "behavior": "animated",
+    "options": [
+      {
+        "key": "x",
+        "label": "Source X (%)",
+        "default": 50,
+        "min": 0,
+        "max": 100,
+        "step": 1
+      },
+      {
+        "key": "y",
+        "label": "Source Y (%)",
+        "default": 50,
+        "min": 0,
+        "max": 100,
+        "step": 1
+      },
+      {
+        "key": "a",
+        "label": "Length (%)",
+        "default": 70,
+        "min": 0,
+        "max": 100,
+        "step": 1
+      }
+    ],
+    "cost": "H"
+  },
+  "fx031": {
+    "name": "Prism Refraction",
+    "behavior": "animated",
+    "options": [
+      {
+        "key": "a",
+        "label": "Offset (px)",
+        "default": 43,
+        "min": 8,
+        "max": 150,
+        "step": 1
+      }
+    ],
+    "cost": "M"
+  },
+  "fx033": {
+    "name": "Sun Glare",
+    "behavior": "animated",
+    "options": [
+      {
+        "key": "x",
+        "label": "Sun X (%)",
+        "default": 50,
+        "min": 0,
+        "max": 100,
+        "step": 1
+      },
+      {
+        "key": "y",
+        "label": "Sun Y (%)",
+        "default": 50,
+        "min": 0,
+        "max": 100,
+        "step": 1
+      },
+      {
+        "key": "a",
+        "label": "Haze (%)",
+        "default": 60,
+        "min": 0,
+        "max": 100,
+        "step": 1
+      }
+    ],
+    "cost": "M"
+  },
+  "fx034": {
+    "name": "Shine Sweep",
+    "behavior": "animated",
+    "options": [
+      {
+        "key": "a",
+        "label": "Angle (°)",
+        "default": 37,
+        "min": 0,
+        "max": 360,
+        "step": 1
+      },
+      {
+        "key": "b",
+        "label": "Interval (s, 0 = once)",
+        "default": 3,
+        "min": 0,
+        "max": 9,
+        "step": 0.1
+      }
+    ],
+    "cost": "L"
+  },
+  "fx035": {
+    "name": "Beat Strobe",
+    "behavior": "audio",
+    "options": [
+      {
+        "key": "color",
+        "label": "Flash color",
+        "default": "#ffffff",
+        "color": true
+      },
+      {
+        "key": "a",
+        "label": "Rate cap (Hz)",
+        "default": 2,
+        "min": 1,
+        "max": 3,
+        "step": 1
+      }
+    ],
+    "cost": "L"
+  },
+  "fx036": {
+    "name": "Moving Spotlight",
+    "behavior": "animated",
+    "options": [
+      {
+        "key": "x",
+        "label": "Center X (%)",
+        "default": 50,
+        "min": 0,
+        "max": 100,
+        "step": 1
+      },
+      {
+        "key": "y",
+        "label": "Center Y (%)",
+        "default": 50,
+        "min": 0,
+        "max": 100,
+        "step": 1
+      },
+      {
+        "key": "a",
+        "label": "Size (%)",
+        "default": 43,
+        "min": 12,
+        "max": 93,
+        "step": 1
+      },
+      {
+        "key": "b",
+        "label": "Softness (%)",
+        "default": 35,
+        "min": 0,
+        "max": 100,
+        "step": 1
+      }
+    ],
+    "track": true,
+    "cost": "M"
+  },
+  "fx038": {
+    "name": "Water Ripple",
+    "behavior": "animated",
+    "options": [
+      {
+        "key": "x",
+        "label": "Origin X (%)",
+        "default": 50,
+        "min": 0,
+        "max": 100,
+        "step": 1
+      },
+      {
+        "key": "y",
+        "label": "Origin Y (%)",
+        "default": 50,
+        "min": 0,
+        "max": 100,
+        "step": 1
+      },
+      {
+        "key": "a",
+        "label": "Waves",
+        "default": 5,
+        "min": 1,
+        "max": 12,
+        "step": 1
+      }
+    ],
+    "cost": "M"
+  },
+  "fx039": {
+    "name": "Wave Warp",
+    "behavior": "animated",
+    "options": [
+      {
+        "key": "a",
+        "label": "Wavelength (%)",
+        "default": 38,
+        "min": 9,
+        "max": 80,
+        "step": 1
+      }
+    ],
+    "cost": "L"
+  },
+  "fx040": {
+    "name": "Bulge-Pinch",
+    "behavior": "animated",
+    "options": [
+      {
+        "key": "x",
+        "label": "Origin X (%)",
+        "default": 50,
+        "min": 0,
+        "max": 100,
+        "step": 1
+      },
+      {
+        "key": "y",
+        "label": "Origin Y (%)",
+        "default": 50,
+        "min": 0,
+        "max": 100,
+        "step": 1
+      },
+      {
+        "key": "a",
+        "label": "Radius (%)",
+        "default": 45,
+        "min": 12,
+        "max": 85,
+        "step": 1
+      },
+      {
+        "key": "mode",
+        "label": "Direction",
+        "default": "Bulge",
+        "choices": [
+          "Bulge",
+          "Pinch"
+        ]
+      }
+    ],
+    "cost": "L"
+  },
+  "fx041": {
+    "name": "Swirl",
+    "behavior": "animated",
+    "options": [
+      {
+        "key": "a",
+        "label": "Angle (°)",
+        "default": 130,
+        "min": -480,
+        "max": 480,
+        "step": 1
+      }
+    ],
+    "cost": "L"
+  },
+  "fx042": {
+    "name": "Liquid Flow",
+    "behavior": "animated",
+    "options": [
+      {
+        "key": "a",
+        "label": "Flow scale (%)",
+        "default": 43,
+        "min": 10,
+        "max": 100,
+        "step": 1
+      }
+    ],
+    "cost": "M"
+  },
+  "fx044": {
+    "name": "Kaleidoscope · Rotating",
+    "behavior": "animated",
+    "options": [
+      {
+        "key": "a",
+        "label": "Segments",
+        "default": 8,
+        "min": 6,
+        "max": 12,
+        "step": 1
+      }
+    ],
+    "cost": "M"
+  },
+  "fx045": {
+    "name": "Mirror Split",
+    "behavior": "static",
+    "options": [
+      {
+        "key": "mode",
+        "label": "Axis",
+        "default": "Horizontal",
+        "choices": [
+          "Horizontal",
+          "Vertical"
+        ]
+      },
+      {
+        "key": "a",
+        "label": "Offset (%)",
+        "default": 50,
+        "min": 15,
+        "max": 85,
+        "step": 1
+      }
+    ],
+    "cost": "L"
+  },
+  "fx046": {
+    "name": "Tile Mirror",
+    "behavior": "static",
+    "options": [
+      {
+        "key": "a",
+        "label": "Grid size",
+        "default": 2,
+        "min": 2,
+        "max": 3,
+        "step": 1
+      }
+    ],
+    "cost": "L"
+  },
+  "fx047": {
+    "name": "Beat Blur",
+    "behavior": "audio",
+    "options": [
+      {
+        "key": "a",
+        "label": "Max blur (px)",
+        "default": 12,
+        "min": 2,
+        "max": 48,
+        "step": 1
+      }
+    ],
+    "cost": "M"
+  },
+  "fx049": {
+    "name": "Motion Trail Blur",
+    "behavior": "animated",
+    "options": [
+      {
+        "key": "a",
+        "label": "Shutter angle (°)",
+        "default": 220,
+        "min": 30,
+        "max": 360,
+        "step": 1
+      }
+    ],
+    "history": true,
+    "cost": "M"
+  },
+  "fx051": {
+    "name": "Portrait Depth Blur",
+    "behavior": "static",
+    "options": [
+      {
+        "key": "a",
+        "label": "Blur size (px)",
+        "default": 20,
+        "min": 3,
+        "max": 60,
+        "step": 1
+      },
+      {
+        "key": "b",
+        "label": "Focus depth (%)",
+        "default": 80,
+        "min": 0,
+        "max": 100,
+        "step": 1
+      }
+    ],
+    "map": "Depth map",
+    "cost": "H"
+  },
+  "fx052": {
+    "name": "Echo Trails",
+    "behavior": "animated",
+    "options": [
+      {
+        "key": "a",
+        "label": "Copies",
+        "default": 6,
+        "min": 2,
+        "max": 9,
+        "step": 1
+      },
+      {
+        "key": "b",
+        "label": "Decay (%)",
+        "default": 65,
+        "min": 0,
+        "max": 100,
+        "step": 1
+      }
+    ],
+    "history": true,
+    "cost": "M"
+  },
+  "fx053": {
+    "name": "Soft Diffusion",
+    "behavior": "static",
+    "options": [
+      {
+        "key": "a",
+        "label": "Diffusion (%)",
+        "default": 57,
+        "min": 0,
+        "max": 100,
+        "step": 1
+      }
+    ],
+    "cost": "M"
+  },
+  "fx054": {
+    "name": "Rack Focus",
+    "behavior": "animated",
+    "options": [
+      {
+        "key": "a",
+        "label": "Start depth (%)",
+        "default": 20,
+        "min": 0,
+        "max": 100,
+        "step": 1
+      },
+      {
+        "key": "b",
+        "label": "End depth (%)",
+        "default": 80,
+        "min": 0,
+        "max": 100,
+        "step": 1
+      }
+    ],
+    "map": "Depth map",
+    "cost": "H"
+  },
+  "fx055": {
+    "name": "Cartoon",
+    "behavior": "static",
+    "options": [
+      {
+        "key": "a",
+        "label": "Outline weight (%)",
+        "default": 56,
+        "min": 0,
+        "max": 100,
+        "step": 1
+      },
+      {
+        "key": "b",
+        "label": "Color levels",
+        "default": 5,
+        "min": 2,
+        "max": 12,
+        "step": 1
+      }
+    ],
+    "cost": "M"
+  },
+  "fx060": {
+    "name": "Pixel Art",
+    "behavior": "static",
+    "options": [
+      {
+        "key": "a",
+        "label": "Grid width",
+        "default": 64,
+        "min": 24,
+        "max": 192,
+        "step": 1
+      },
+      {
+        "key": "mode",
+        "label": "Palette",
+        "default": "Cool",
+        "choices": [
+          "Cool",
+          "Warm",
+          "Arcade"
+        ]
+      }
+    ],
+    "cost": "L"
+  },
+  "fx063": {
+    "name": "Neon Outline",
+    "behavior": "static",
+    "options": [
+      {
+        "key": "color",
+        "label": "Line color",
+        "default": "#24efcf",
+        "color": true
+      }
+    ],
+    "cost": "M"
+  },
+  "fx064": {
+    "name": "Posterize Pop",
+    "behavior": "static",
+    "options": [
+      {
+        "key": "a",
+        "label": "Levels",
+        "default": 4,
+        "min": 2,
+        "max": 12,
+        "step": 1
+      },
+      {
+        "key": "mode",
+        "label": "Palette",
+        "default": "Candy",
+        "choices": [
+          "Candy",
+          "Heat",
+          "Earth"
+        ]
+      }
+    ],
+    "cost": "L"
+  },
+  "fx065": {
+    "name": "Risograph",
+    "behavior": "static",
+    "options": [
+      {
+        "key": "color",
+        "label": "First ink",
+        "default": "#244ba7",
+        "color": true
+      },
+      {
+        "key": "other",
+        "label": "Second ink",
+        "default": "#ed5a75",
+        "color": true
+      },
+      {
+        "key": "a",
+        "label": "Misregistration (px)",
+        "default": 7,
+        "min": 1,
+        "max": 32,
+        "step": 1
+      }
+    ],
+    "cost": "M"
+  },
+  "fx066": {
+    "name": "Cutout Collage",
+    "behavior": "animated",
+    "options": [
+      {
+        "key": "a",
+        "label": "Outline width (px)",
+        "default": 12,
+        "min": 2,
+        "max": 36,
+        "step": 1
+      },
+      {
+        "key": "b",
+        "label": "Wobble rate",
+        "default": 10,
+        "min": 4,
+        "max": 16,
+        "step": 1
+      }
+    ],
+    "map": "Subject matte",
+    "cost": "H"
+  },
+  "fx068": {
+    "name": "Color Pop",
+    "behavior": "static",
+    "options": [
+      {
+        "key": "a",
+        "label": "Hue (°)",
+        "default": 28,
+        "min": 0,
+        "max": 360,
+        "step": 1
+      },
+      {
+        "key": "b",
+        "label": "Range (°)",
+        "default": 56,
+        "min": 10,
+        "max": 150,
+        "step": 1
+      }
+    ],
+    "cost": "L"
+  },
+  "fx069": {
+    "name": "Invert Flash",
+    "behavior": "audio",
+    "options": [
+      {
+        "key": "mode",
+        "label": "Hit source",
+        "default": "Transient",
+        "choices": [
+          "Transient",
+          "Bass"
+        ]
+      }
+    ],
+    "cost": "L"
+  },
+  "fx072": {
+    "name": "Sunset Gradient Map",
+    "behavior": "static",
+    "options": [
+      {
+        "key": "color",
+        "label": "Shadows",
+        "default": "#331466",
+        "color": true
+      },
+      {
+        "key": "other",
+        "label": "Highlights",
+        "default": "#f7a949",
+        "color": true
+      }
+    ],
+    "cost": "L"
+  },
+  "fx073": {
+    "name": "Noir",
+    "behavior": "static",
+    "options": [
+      {
+        "key": "a",
+        "label": "Contrast (%)",
+        "default": 67,
+        "min": 0,
+        "max": 100,
+        "step": 1
+      },
+      {
+        "key": "b",
+        "label": "Grain (%)",
+        "default": 25,
+        "min": 0,
+        "max": 100,
+        "step": 1
+      }
+    ],
+    "cost": "L"
+  },
+  "fx075": {
+    "name": "Cyberpunk Split-Tone",
+    "behavior": "static",
+    "options": [
+      {
+        "key": "a",
+        "label": "Color balance (%)",
+        "default": 50,
+        "min": 0,
+        "max": 100,
+        "step": 1
+      }
+    ],
+    "cost": "M"
+  },
+  "fx076": {
+    "name": "Beat-Drop Hue Shift",
+    "behavior": "audio",
+    "options": [
+      {
+        "key": "a",
+        "label": "Hue shift (°)",
+        "default": 40,
+        "min": -180,
+        "max": 180,
+        "step": 1
+      }
+    ],
+    "cost": "L"
+  },
+  "fx079": {
+    "name": "Rain on Lens",
+    "behavior": "animated",
+    "options": [
+      {
+        "key": "a",
+        "label": "Drop size (px)",
+        "default": 34,
+        "min": 6,
+        "max": 105,
+        "step": 1
+      }
+    ],
+    "cost": "H"
+  },
+  "fx080": {
+    "name": "Confetti Burst",
+    "behavior": "animated",
+    "options": [
+      {
+        "key": "a",
+        "label": "Confetti count",
+        "default": 60,
+        "min": 10,
+        "max": 130,
+        "step": 1
+      },
+      {
+        "key": "color",
+        "label": "Base color",
+        "default": "#ec82a9",
+        "color": true
+      }
+    ],
+    "cost": "M"
+  },
+  "fx081": {
+    "name": "Sparkle Twinkle",
+    "behavior": "animated",
+    "options": [
+      {
+        "key": "a",
+        "label": "Size (%)",
+        "default": 55,
+        "min": 0,
+        "max": 100,
+        "step": 1
+      },
+      {
+        "key": "b",
+        "label": "Density (%)",
+        "default": 48,
+        "min": 0,
+        "max": 100,
+        "step": 1
+      }
+    ],
+    "cost": "M"
+  },
+  "fx085": {
+    "name": "Floating Hearts",
+    "behavior": "animated",
+    "options": [
+      {
+        "key": "a",
+        "label": "Hearts",
+        "default": 18,
+        "min": 3,
+        "max": 45,
+        "step": 1
+      },
+      {
+        "key": "color",
+        "label": "Colors",
+        "default": "#ff688e",
+        "color": true
+      }
+    ],
+    "cost": "L"
+  },
+  "fx087": {
+    "name": "Lightning Flash",
+    "behavior": "animated",
+    "options": [
+      {
+        "key": "a",
+        "label": "Interval (s)",
+        "default": 3,
+        "min": 1,
+        "max": 9,
+        "step": 0.2
+      }
+    ],
+    "cost": "M"
+  },
+  "fx089": {
+    "name": "Starfield Warp",
+    "behavior": "animated",
+    "options": [
+      {
+        "key": "a",
+        "label": "Speed (%)",
+        "default": 60,
+        "min": 10,
+        "max": 150,
+        "step": 1
+      }
+    ],
+    "cost": "M"
+  },
+  "fx091": {
+    "name": "Cinematic Bars",
+    "behavior": "animated",
+    "options": [
+      {
+        "key": "a",
+        "label": "Aspect ratio",
+        "default": 2.39,
+        "min": 1.33,
+        "max": 4,
+        "step": 0.01
+      }
+    ],
+    "cost": "L"
+  },
+  "fx092": {
+    "name": "Vignette Pulse",
+    "behavior": "audio",
+    "options": [
+      {
+        "key": "a",
+        "label": "Strength (%)",
+        "default": 75,
+        "min": 0,
+        "max": 100,
+        "step": 1
+      }
+    ],
+    "cost": "L"
+  },
+  "fx094": {
+    "name": "Film-Strip Frame",
+    "behavior": "animated",
+    "options": [
+      {
+        "key": "a",
+        "label": "Scroll speed (%)",
+        "default": 55,
+        "min": 0,
+        "max": 150,
+        "step": 1
+      }
+    ],
+    "cost": "L"
+  },
+  "fx095": {
+    "name": "Anime Speed Lines",
+    "behavior": "animated",
+    "options": [
+      {
+        "key": "a",
+        "label": "Line count",
+        "default": 34,
+        "min": 8,
+        "max": 95,
+        "step": 1
+      }
+    ],
+    "cost": "L"
+  },
+  "fx099": {
+    "name": "Shockwave Ring",
+    "behavior": "animated",
+    "options": [
+      {
+        "key": "x",
+        "label": "Origin X (%)",
+        "default": 50,
+        "min": 0,
+        "max": 100,
+        "step": 1
+      },
+      {
+        "key": "y",
+        "label": "Origin Y (%)",
+        "default": 50,
+        "min": 0,
+        "max": 100,
+        "step": 1
+      },
+      {
+        "key": "a",
+        "label": "Ring count",
+        "default": 2,
+        "min": 1,
+        "max": 6,
+        "step": 1
+      }
+    ],
+    "cost": "M"
+  },
+  "fx100": {
+    "name": "Tracking Reticle",
+    "behavior": "animated",
+    "options": [
+      {
+        "key": "label",
+        "label": "Label",
+        "default": "TARGET",
+        "text": true
+      },
+      {
+        "key": "mode",
+        "label": "Style",
+        "default": "Brackets",
+        "choices": [
+          "Brackets",
+          "Circle",
+          "Crosshair"
+        ]
+      }
+    ],
+    "track": true,
+    "cost": "M"
+  }
+}

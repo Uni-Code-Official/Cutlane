@@ -1,3 +1,6 @@
+import { styleSourceTime } from "./effect-styles";
+import type { ProgramAudio } from "./timeline-signal";
+import { createClipMotionPainter, motionSourceTime } from "./clip-motion";
 import { mediaUrl } from "./desktop";
 import { paintChroma } from "./chroma";
 import { frameClock, frameHistoryNeeded, frameType, paintFrameEffects, resetMemory } from "./frame-effects";
@@ -77,9 +80,12 @@ export function makeFrameReader(asset: Asset, assets: Asset[], width: number, he
   const mapContext = map.getContext("2d",{willReadFrequently:true})!;
   const keyed = document.createElement("canvas");
   let memory = resetMemory();
+  const paintMotion = createClipMotionPainter();
 
-  async function drawSource(clip: Clip, ids: string[], time: number) {
-    await primary.seek(clip.source + frameClock(ids,time,fps)*clip.rate);
+  async function drawSource(clip: Clip, ids: string[], time: number, reduced:boolean) {
+    const motionTime=reduced?time:motionSourceTime(clip.motions,time,clip.length,fps);
+    const clock=ids.reduce((at,id)=>styleSourceTime(id,at,clip.frameInputs?.[id]),motionTime);
+    await primary.seek(clip.source + frameClock(ids,clock,fps)*clip.rate);
     let source: HTMLImageElement | HTMLVideoElement | HTMLCanvasElement = primary.source;
     if (clip.chromaKey) {
       paintChroma(keyed,primary.source,clip.chromaKey,size);
@@ -90,9 +96,13 @@ export function makeFrameReader(asset: Asset, assets: Asset[], width: number, he
 
   return {
     picture,
-    async paint(clip: Clip, time: number, prepareHistory = false) {
+    async paint(clip: Clip, time: number, prepareHistory = false, audio?:ProgramAudio, reduced=false) {
       const ids = clip.effects.filter(frameType);
-      const activeAssets = new Set(ids.map(id=>clip.frameInputs?.[id]?.asset));
+      const mapEntries:[string,string|undefined][] = [
+        ...ids.map((id):[string,string|undefined]=>[id,clip.frameInputs?.[id]?.asset]),
+        ...(clip.motions ?? []).map((motion):[string,string|undefined]=>[motion.id,motion.asset]),
+      ];
+      const activeAssets = new Set(mapEntries.map(([,asset])=>asset));
       for (const [id,input] of mapReaders) {
         if (!activeAssets.has(id)) { input.dispose(); mapReaders.delete(id); }
       }
@@ -102,14 +112,13 @@ export function makeFrameReader(asset: Asset, assets: Asset[], width: number, he
         for (let n=7;n>=1;n--) {
           const at = time-n/fps;
           if (at<0) continue;
-          await drawSource(clip,ids,at);
+          await drawSource(clip,ids,at,reduced);
           paintFrameEffects(context,ids,clip.frameInputs,maps,at,memory,fps);
         }
       }
-      await drawSource(clip,ids,time);
+      await drawSource(clip,ids,time,reduced);
       maps.clear();
-      for (const id of ids) {
-        const assetId = clip.frameInputs?.[id]?.asset;
+      for (const [id,assetId] of mapEntries) {
         const auxiliary = assets.find((item)=>item.id===assetId && item.kind!=="audio");
         if (!auxiliary) continue;
         let input = mapReaders.get(auxiliary.id);
@@ -118,7 +127,8 @@ export function makeFrameReader(asset: Asset, assets: Asset[], width: number, he
         draw(mapContext,input.source,"stretch");
         maps.set(id,mapContext.getImageData(0,0,map.width,map.height));
       }
-      paintFrameEffects(context,ids,clip.frameInputs,maps,time,memory,fps);
+      if (ids.length) paintFrameEffects(context,ids,clip.frameInputs,maps,time,memory,fps,audio);
+      if (clip.motions?.length) paintMotion(context,clip.motions,time,clip.length,fps,clip.masks,maps,reduced);
     },
     dispose() {
       abort.abort();

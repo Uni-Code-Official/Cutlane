@@ -1,5 +1,6 @@
 import type { TextVisual } from "./preset-text";
 import type { CutKind } from "./preset-downloads";
+import type { ClipMotion } from "./clip-motion";
 import type { FrameInput } from "./frame-effects";
 import type { ChromaKey } from "./chroma";
 import { cutEdit } from "./preset-cut-preview";
@@ -65,7 +66,7 @@ export type CutTransition = {
   matteAsset?: string;
   matteText?: string;
   matteShape?: Mask;
-  scene?: { anchor?: [number,number]; target?: [number,number]; track?: Key[] };
+  scene?: { anchor?: [number,number]; target?: [number,number]; track?: Key[]; options?: Record<string, number | string> };
 };
 export const keyChannels: KeyChannel[] = [
   "x",
@@ -98,6 +99,7 @@ export type Clip = {
   look: string;
   effects: string[];
   frameInputs?: Record<string, FrameInput>;
+  motions?: ClipMotion[];
   fadeIn: number;
   fadeOut: number;
   visualFadeIn?: number;
@@ -264,6 +266,7 @@ export type Project = {
   height: number;
   fps: number;
   reduceTextMotion?: boolean;
+  reduceClipMotion?: boolean;
   assets: Asset[];
   sequences?: Sequence[];
   tracks: Track[];

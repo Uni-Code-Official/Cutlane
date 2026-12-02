@@ -1,0 +1,1409 @@
+{
+  "a001": {
+    "name": "Pop-In",
+    "duration": 0.4,
+    "phase": "enter",
+    "ease": "Out",
+    "options": [
+      {
+        "key": "over",
+        "label": "Overshoot (%)",
+        "default": 10,
+        "min": 0,
+        "max": 55,
+        "step": 1
+      }
+    ]
+  },
+  "a002": {
+    "name": "Slide-In",
+    "duration": 0.5,
+    "phase": "enter",
+    "ease": "Out",
+    "options": [
+      {
+        "key": "dir",
+        "label": "Direction",
+        "default": "Left",
+        "choices": [
+          "Left",
+          "Right",
+          "Top",
+          "Bottom"
+        ]
+      },
+      {
+        "key": "dist",
+        "label": "Distance (%)",
+        "default": 105,
+        "min": 5,
+        "max": 160,
+        "step": 1
+      }
+    ]
+  },
+  "a003": {
+    "name": "Fade-Up",
+    "duration": 0.6,
+    "phase": "enter",
+    "ease": "Out",
+    "options": [
+      {
+        "key": "dist",
+        "label": "Rise (px)",
+        "default": 40,
+        "min": 5,
+        "max": 220,
+        "step": 1
+      }
+    ]
+  },
+  "a004": {
+    "name": "Zoom-Settle",
+    "duration": 0.5,
+    "phase": "enter",
+    "ease": "Out",
+    "options": [
+      {
+        "key": "size",
+        "label": "Start scale (%)",
+        "default": 150,
+        "min": 100,
+        "max": 260,
+        "step": 1
+      }
+    ]
+  },
+  "a005": {
+    "name": "Spin-In",
+    "duration": 0.7,
+    "phase": "enter",
+    "ease": "Out",
+    "options": [
+      {
+        "key": "turns",
+        "label": "Turns",
+        "default": 1,
+        "min": 0.25,
+        "max": 3,
+        "step": 0.25
+      },
+      {
+        "key": "dir",
+        "label": "Direction",
+        "default": "Clockwise",
+        "choices": [
+          "Clockwise",
+          "Counterclockwise"
+        ]
+      }
+    ]
+  },
+  "a006": {
+    "name": "Bounce-Drop",
+    "duration": 0.9,
+    "phase": "enter",
+    "ease": "Out",
+    "options": [
+      {
+        "key": "dist",
+        "label": "Drop height (%)",
+        "default": 92,
+        "min": 8,
+        "max": 140,
+        "step": 1
+      },
+      {
+        "key": "bounce",
+        "label": "Bounce (%)",
+        "default": 65,
+        "min": 0,
+        "max": 100,
+        "step": 1
+      }
+    ]
+  },
+  "a007": {
+    "name": "Elastic Stretch-In",
+    "duration": 0.6,
+    "phase": "enter",
+    "ease": "Out",
+    "options": [
+      {
+        "key": "size",
+        "label": "Stretch (%)",
+        "default": 160,
+        "min": 110,
+        "max": 250,
+        "step": 1
+      }
+    ]
+  },
+  "a008": {
+    "name": "Swing-In",
+    "duration": 0.8,
+    "phase": "enter",
+    "ease": "Out",
+    "options": [
+      {
+        "key": "dir",
+        "label": "Anchor edge",
+        "default": "Top",
+        "choices": [
+          "Left",
+          "Right",
+          "Top",
+          "Bottom"
+        ]
+      }
+    ]
+  },
+  "a009": {
+    "name": "Blur-Resolve",
+    "duration": 0.6,
+    "phase": "enter",
+    "ease": "Out",
+    "options": [
+      {
+        "key": "blur",
+        "label": "Blur (px)",
+        "default": 24,
+        "min": 0,
+        "max": 96,
+        "step": 1
+      }
+    ]
+  },
+  "a010": {
+    "name": "Whip-In",
+    "duration": 0.25,
+    "phase": "enter",
+    "ease": "Out",
+    "options": [
+      {
+        "key": "dir",
+        "label": "Direction",
+        "default": "Right",
+        "choices": [
+          "Left",
+          "Right",
+          "Top",
+          "Bottom"
+        ]
+      },
+      {
+        "key": "blur",
+        "label": "Blur (px)",
+        "default": 42,
+        "min": 0,
+        "max": 96,
+        "step": 1
+      }
+    ]
+  },
+  "a011": {
+    "name": "Unfold-Up",
+    "duration": 0.5,
+    "phase": "enter",
+    "ease": "Out",
+    "options": [
+      {
+        "key": "dir",
+        "label": "Anchor edge",
+        "default": "Bottom",
+        "choices": [
+          "Left",
+          "Right",
+          "Top",
+          "Bottom"
+        ]
+      }
+    ]
+  },
+  "a012": {
+    "name": "Strobe-In",
+    "duration": 0.2,
+    "phase": "enter",
+    "ease": "Linear",
+    "options": [
+      {
+        "key": "count",
+        "label": "Blinks",
+        "default": 3,
+        "min": 1,
+        "max": 4,
+        "step": 1
+      }
+    ]
+  },
+  "a013": {
+    "name": "Drift-Out",
+    "duration": 0.5,
+    "phase": "exit",
+    "ease": "In",
+    "options": [
+      {
+        "key": "dist",
+        "label": "Drift (px)",
+        "default": 30,
+        "min": 0,
+        "max": 200,
+        "step": 1
+      }
+    ]
+  },
+  "a014": {
+    "name": "Pop-Out",
+    "duration": 0.35,
+    "phase": "exit",
+    "ease": "In",
+    "options": [
+      {
+        "key": "over",
+        "label": "Swell (%)",
+        "default": 8,
+        "min": 0,
+        "max": 35,
+        "step": 1
+      }
+    ]
+  },
+  "a015": {
+    "name": "Slide-Out",
+    "duration": 0.4,
+    "phase": "exit",
+    "ease": "In",
+    "options": [
+      {
+        "key": "dir",
+        "label": "Direction",
+        "default": "Right",
+        "choices": [
+          "Left",
+          "Right",
+          "Top",
+          "Bottom"
+        ]
+      }
+    ]
+  },
+  "a016": {
+    "name": "Zoom-Away",
+    "duration": 0.5,
+    "phase": "exit",
+    "ease": "In",
+    "options": [
+      {
+        "key": "size",
+        "label": "End scale (%)",
+        "default": 180,
+        "min": 110,
+        "max": 300,
+        "step": 1
+      }
+    ]
+  },
+  "a017": {
+    "name": "Spin-Out",
+    "duration": 0.6,
+    "phase": "exit",
+    "ease": "In",
+    "options": [
+      {
+        "key": "dir",
+        "label": "Direction",
+        "default": "Clockwise",
+        "choices": [
+          "Clockwise",
+          "Counterclockwise"
+        ]
+      }
+    ]
+  },
+  "a018": {
+    "name": "Drop-Out",
+    "duration": 0.6,
+    "phase": "exit",
+    "ease": "In",
+    "options": [
+      {
+        "key": "gravity",
+        "label": "Gravity (%)",
+        "default": 100,
+        "min": 25,
+        "max": 175,
+        "step": 1
+      },
+      {
+        "key": "angle",
+        "label": "Tilt (°)",
+        "default": 12,
+        "min": -30,
+        "max": 30,
+        "step": 1
+      }
+    ]
+  },
+  "a019": {
+    "name": "Collapse-to-Point",
+    "duration": 0.4,
+    "phase": "exit",
+    "ease": "In",
+    "options": [
+      {
+        "key": "x",
+        "label": "Anchor X (%)",
+        "default": 50,
+        "min": 0,
+        "max": 100,
+        "step": 1
+      },
+      {
+        "key": "y",
+        "label": "Anchor Y (%)",
+        "default": 50,
+        "min": 0,
+        "max": 100,
+        "step": 1
+      }
+    ]
+  },
+  "a020": {
+    "name": "Blur-Dissolve",
+    "duration": 0.6,
+    "phase": "exit",
+    "ease": "In",
+    "options": [
+      {
+        "key": "blur",
+        "label": "Blur (px)",
+        "default": 30,
+        "min": 0,
+        "max": 96,
+        "step": 1
+      }
+    ]
+  },
+  "a021": {
+    "name": "Float",
+    "duration": 3.0,
+    "phase": "loop",
+    "ease": "Out",
+    "options": [
+      {
+        "key": "dist",
+        "label": "Height (px)",
+        "default": 12,
+        "min": 1,
+        "max": 90,
+        "step": 1
+      }
+    ]
+  },
+  "a022": {
+    "name": "Pulse",
+    "duration": 1.2,
+    "phase": "loop",
+    "ease": "Out",
+    "options": [
+      {
+        "key": "size",
+        "label": "Pulse (%)",
+        "default": 6,
+        "min": 1,
+        "max": 45,
+        "step": 1
+      }
+    ]
+  },
+  "a023": {
+    "name": "Wiggle",
+    "duration": 1,
+    "phase": "loop",
+    "ease": "Out",
+    "options": [
+      {
+        "key": "rate",
+        "label": "Wiggle changes/s",
+        "default": 8,
+        "min": 1,
+        "max": 20,
+        "step": 1
+      }
+    ]
+  },
+  "a024": {
+    "name": "Sway",
+    "duration": 2.5,
+    "phase": "loop",
+    "ease": "Out",
+    "options": [
+      {
+        "key": "angle",
+        "label": "Angle (°)",
+        "default": 6,
+        "min": 1,
+        "max": 25,
+        "step": 1
+      }
+    ]
+  },
+  "a025": {
+    "name": "Spin-Loop",
+    "duration": 1,
+    "phase": "loop",
+    "ease": "Linear",
+    "options": [
+      {
+        "key": "period",
+        "label": "Turn time (s)",
+        "default": 4,
+        "min": 0.3,
+        "max": 12,
+        "step": 0.1
+      },
+      {
+        "key": "dir",
+        "label": "Direction",
+        "default": "Clockwise",
+        "choices": [
+          "Clockwise",
+          "Counterclockwise"
+        ]
+      }
+    ]
+  },
+  "a026": {
+    "name": "Breathe",
+    "duration": 4.0,
+    "phase": "loop",
+    "ease": "Out",
+    "options": [
+      {
+        "key": "light",
+        "label": "Brightness lift (%)",
+        "default": 9,
+        "min": 0,
+        "max": 60,
+        "step": 1
+      }
+    ]
+  },
+  "a027": {
+    "name": "Orbit",
+    "duration": 3.0,
+    "phase": "loop",
+    "ease": "Out",
+    "options": [
+      {
+        "key": "dist",
+        "label": "Radius (px)",
+        "default": 30,
+        "min": 5,
+        "max": 180,
+        "step": 1
+      }
+    ]
+  },
+  "a028": {
+    "name": "Heartbeat",
+    "duration": 1.0,
+    "phase": "loop",
+    "ease": "Out",
+    "options": [
+      {
+        "key": "size",
+        "label": "Beat strength (%)",
+        "default": 8,
+        "min": 1,
+        "max": 35,
+        "step": 1
+      }
+    ]
+  },
+  "a029": {
+    "name": "Alert Shake",
+    "duration": 2.0,
+    "phase": "loop",
+    "ease": "Out",
+    "options": [
+      {
+        "key": "rest",
+        "label": "Rest time (s)",
+        "default": 1.5,
+        "min": 0.2,
+        "max": 4,
+        "step": 0.1
+      }
+    ]
+  },
+  "a030": {
+    "name": "Rock",
+    "duration": 1.6,
+    "phase": "loop",
+    "ease": "Out",
+    "options": [
+      {
+        "key": "angle",
+        "label": "Angle (°)",
+        "default": 8,
+        "min": 1,
+        "max": 30,
+        "step": 1
+      }
+    ]
+  },
+  "a031": {
+    "name": "Punch-Zoom",
+    "duration": 0.3,
+    "phase": "hit",
+    "ease": "Out",
+    "options": [
+      {
+        "key": "size",
+        "label": "Punch scale (%)",
+        "default": 115,
+        "min": 105,
+        "max": 220,
+        "step": 1
+      }
+    ]
+  },
+  "a032": {
+    "name": "Shake-Hit",
+    "duration": 0.4,
+    "phase": "hit",
+    "ease": "Out",
+    "options": [
+      {
+        "key": "dist",
+        "label": "Shake amplitude (px)",
+        "default": 20,
+        "min": 2,
+        "max": 90,
+        "step": 1
+      }
+    ]
+  },
+  "a033": {
+    "name": "Flash-Hit",
+    "duration": 0.27,
+    "phase": "hit",
+    "ease": "Out",
+    "options": [
+      {
+        "key": "tint",
+        "label": "Flash color",
+        "default": "#ffffff",
+        "color": true
+      }
+    ]
+  },
+  "a034": {
+    "name": "Squash-and-Stretch",
+    "duration": 0.45,
+    "phase": "hit",
+    "ease": "Out",
+    "options": [
+      {
+        "key": "size",
+        "label": "Squash (%)",
+        "default": 20,
+        "min": 1,
+        "max": 55,
+        "step": 1
+      }
+    ]
+  },
+  "a035": {
+    "name": "Jelly Wobble",
+    "duration": 0.8,
+    "phase": "hit",
+    "ease": "Out",
+    "options": [
+      {
+        "key": "size",
+        "label": "Wobble (%)",
+        "default": 18,
+        "min": 1,
+        "max": 45,
+        "step": 1
+      }
+    ]
+  },
+  "a036": {
+    "name": "Blink-Flash",
+    "duration": 0.3,
+    "phase": "hit",
+    "ease": "Linear",
+    "options": [
+      {
+        "key": "count",
+        "label": "Blinks",
+        "default": 3,
+        "min": 1,
+        "max": 4,
+        "step": 1
+      }
+    ]
+  },
+  "a037": {
+    "name": "Tada",
+    "duration": 0.7,
+    "phase": "hit",
+    "ease": "Out",
+    "options": [
+      {
+        "key": "angle",
+        "label": "Wiggle angle (°)",
+        "default": 12,
+        "min": 1,
+        "max": 45,
+        "step": 1
+      }
+    ]
+  },
+  "a038": {
+    "name": "Rubber Band",
+    "duration": 0.6,
+    "phase": "hit",
+    "ease": "Out",
+    "options": [
+      {
+        "key": "size",
+        "label": "Stretch (%)",
+        "default": 140,
+        "min": 105,
+        "max": 230,
+        "step": 1
+      }
+    ]
+  },
+  "a039": {
+    "name": "Slow Push-In",
+    "duration": 2,
+    "phase": "camera",
+    "ease": "Smooth",
+    "options": [
+      {
+        "key": "size",
+        "label": "End scale (%)",
+        "default": 112,
+        "min": 102,
+        "max": 210,
+        "step": 1
+      }
+    ]
+  },
+  "a040": {
+    "name": "Pull-Back Reveal",
+    "duration": 1.5,
+    "phase": "camera",
+    "ease": "Out",
+    "options": [
+      {
+        "key": "size",
+        "label": "Start scale (%)",
+        "default": 130,
+        "min": 105,
+        "max": 250,
+        "step": 1
+      }
+    ]
+  },
+  "a041": {
+    "name": "Ken Burns Pan",
+    "duration": 2,
+    "phase": "camera",
+    "ease": "Smooth",
+    "options": [
+      {
+        "key": "dir",
+        "label": "Pan direction",
+        "default": "Right",
+        "choices": [
+          "Left",
+          "Right",
+          "Top",
+          "Bottom"
+        ]
+      }
+    ]
+  },
+  "a042": {
+    "name": "Whip Pan",
+    "duration": 0.3,
+    "phase": "camera",
+    "ease": "Smooth",
+    "options": [
+      {
+        "key": "dir",
+        "label": "Direction",
+        "default": "Right",
+        "choices": [
+          "Left",
+          "Right",
+          "Top",
+          "Bottom"
+        ]
+      },
+      {
+        "key": "blur",
+        "label": "Blur (px)",
+        "default": 45,
+        "min": 0,
+        "max": 96,
+        "step": 1
+      }
+    ]
+  },
+  "a043": {
+    "name": "Snap Zoom",
+    "duration": 0.13,
+    "phase": "camera",
+    "ease": "Out",
+    "options": [
+      {
+        "key": "size",
+        "label": "Zoom scale (%)",
+        "default": 140,
+        "min": 105,
+        "max": 260,
+        "step": 1
+      }
+    ]
+  },
+  "a044": {
+    "name": "Dolly Zoom",
+    "duration": 1.2,
+    "phase": "camera",
+    "ease": "Smooth",
+    "options": [
+      {
+        "key": "size",
+        "label": "Dolly intensity (%)",
+        "default": 100,
+        "min": 0,
+        "max": 175,
+        "step": 1
+      }
+    ],
+    "depth": true
+  },
+  "a045": {
+    "name": "Handheld Drift",
+    "duration": 2,
+    "phase": "loop",
+    "ease": "Out",
+    "options": [
+      {
+        "key": "size",
+        "label": "Roughness (%)",
+        "default": 100,
+        "min": 5,
+        "max": 175,
+        "step": 1
+      }
+    ]
+  },
+  "a046": {
+    "name": "Crash Zoom Out",
+    "duration": 0.17,
+    "phase": "camera",
+    "ease": "Out",
+    "options": [
+      {
+        "key": "size",
+        "label": "Start scale (%)",
+        "default": 140,
+        "min": 105,
+        "max": 290,
+        "step": 1
+      }
+    ]
+  },
+  "a047": {
+    "name": "Card Flip-In",
+    "duration": 0.5,
+    "phase": "enter",
+    "ease": "Out",
+    "options": [
+      {
+        "key": "axis",
+        "label": "Axis",
+        "default": "Vertical",
+        "choices": [
+          "Vertical",
+          "Horizontal"
+        ]
+      },
+      {
+        "key": "perspective",
+        "label": "Perspective (%)",
+        "default": 42,
+        "min": 0,
+        "max": 85,
+        "step": 1
+      }
+    ]
+  },
+  "a048": {
+    "name": "Card Flip-Out",
+    "duration": 0.5,
+    "phase": "exit",
+    "ease": "In",
+    "options": [
+      {
+        "key": "axis",
+        "label": "Axis",
+        "default": "Vertical",
+        "choices": [
+          "Vertical",
+          "Horizontal"
+        ]
+      }
+    ]
+  },
+  "a049": {
+    "name": "Tumble-In",
+    "duration": 0.8,
+    "phase": "enter",
+    "ease": "Out",
+    "options": [
+      {
+        "key": "angle",
+        "label": "Spin (°)",
+        "default": 180,
+        "min": 90,
+        "max": 360,
+        "step": 1
+      }
+    ]
+  },
+  "a050": {
+    "name": "Carousel Spin",
+    "duration": 4.0,
+    "phase": "loop",
+    "ease": "Linear",
+    "options": [
+      {
+        "key": "count",
+        "label": "Copies",
+        "default": 5,
+        "min": 2,
+        "max": 9,
+        "step": 1
+      },
+      {
+        "key": "dist",
+        "label": "Radius (%)",
+        "default": 31,
+        "min": 10,
+        "max": 55,
+        "step": 1
+      }
+    ]
+  },
+  "a051": {
+    "name": "Perspective Tilt",
+    "duration": 0.6,
+    "phase": "enter",
+    "ease": "Out",
+    "options": [
+      {
+        "key": "angle",
+        "label": "Tilt (°)",
+        "default": 35,
+        "min": 5,
+        "max": 80,
+        "step": 1
+      }
+    ]
+  },
+  "a052": {
+    "name": "Swing Door",
+    "duration": 0.6,
+    "phase": "enter",
+    "ease": "Out",
+    "options": [
+      {
+        "key": "dir",
+        "label": "Hinge side",
+        "default": "Left",
+        "choices": [
+          "Left",
+          "Right"
+        ]
+      }
+    ]
+  },
+  "a053": {
+    "name": "Fly-Through",
+    "duration": 0.9,
+    "phase": "enter",
+    "ease": "Out",
+    "options": [
+      {
+        "key": "dir",
+        "label": "Pass side",
+        "default": "Left",
+        "choices": [
+          "Left",
+          "Right"
+        ]
+      }
+    ]
+  },
+  "a054": {
+    "name": "Depth Parallax",
+    "duration": 3.0,
+    "phase": "loop",
+    "ease": "Out",
+    "options": [
+      {
+        "key": "dist",
+        "label": "Depth spread (%)",
+        "default": 13,
+        "min": 2,
+        "max": 45,
+        "step": 1
+      }
+    ],
+    "depth": true
+  },
+  "a055": {
+    "name": "Cube Spin",
+    "duration": 3.0,
+    "phase": "loop",
+    "ease": "Out",
+    "options": [
+      {
+        "key": "rest",
+        "label": "Pause (s)",
+        "default": 0.5,
+        "min": 0,
+        "max": 0.68,
+        "step": 0.02
+      }
+    ]
+  },
+  "a056": {
+    "name": "Page Peel-Out",
+    "duration": 0.8,
+    "phase": "exit",
+    "ease": "In",
+    "options": [
+      {
+        "key": "dir",
+        "label": "Corner",
+        "default": "Right",
+        "choices": [
+          "Left",
+          "Right",
+          "Top",
+          "Bottom"
+        ]
+      }
+    ]
+  },
+  "a057": {
+    "name": "Hologram Tilt",
+    "duration": 3.0,
+    "phase": "loop",
+    "ease": "Out",
+    "options": [
+      {
+        "key": "light",
+        "label": "Sheen strength (%)",
+        "default": 50,
+        "min": 0,
+        "max": 100,
+        "step": 1
+      }
+    ]
+  },
+  "a058": {
+    "name": "Gyro Spin",
+    "duration": 4,
+    "phase": "loop",
+    "ease": "Linear",
+    "options": [
+      {
+        "key": "rx",
+        "label": "X speed (°/s)",
+        "default": 40,
+        "min": -180,
+        "max": 180,
+        "step": 1
+      },
+      {
+        "key": "ry",
+        "label": "Y speed (°/s)",
+        "default": 60,
+        "min": -180,
+        "max": 180,
+        "step": 1
+      },
+      {
+        "key": "rz",
+        "label": "Z speed (°/s)",
+        "default": 20,
+        "min": -180,
+        "max": 180,
+        "step": 1
+      }
+    ]
+  },
+  "a059": {
+    "name": "Glitch-In",
+    "duration": 0.3,
+    "phase": "enter",
+    "ease": "Linear",
+    "options": [
+      {
+        "key": "count",
+        "label": "Slices",
+        "default": 9,
+        "min": 2,
+        "max": 24,
+        "step": 1
+      }
+    ]
+  },
+  "a060": {
+    "name": "Glitch-Out",
+    "duration": 0.3,
+    "phase": "exit",
+    "ease": "Linear",
+    "options": [
+      {
+        "key": "noise",
+        "label": "Noise (%)",
+        "default": 70,
+        "min": 0,
+        "max": 100,
+        "step": 1
+      }
+    ]
+  },
+  "a061": {
+    "name": "Datamosh Smear",
+    "duration": 0.33,
+    "phase": "hit",
+    "ease": "Out",
+    "options": [
+      {
+        "key": "dist",
+        "label": "Smear (px)",
+        "default": 32,
+        "min": 3,
+        "max": 110,
+        "step": 1
+      }
+    ]
+  },
+  "a062": {
+    "name": "3D Glitch Shatter",
+    "duration": 0.5,
+    "phase": "enter",
+    "ease": "Out",
+    "options": [
+      {
+        "key": "count",
+        "label": "Slices",
+        "default": 12,
+        "min": 2,
+        "max": 24,
+        "step": 1
+      },
+      {
+        "key": "dist",
+        "label": "Depth (px)",
+        "default": 200,
+        "min": 20,
+        "max": 420,
+        "step": 1
+      }
+    ]
+  },
+  "a063": {
+    "name": "Jitter Stutter",
+    "duration": 0.4,
+    "phase": "loop",
+    "ease": "Linear",
+    "options": [
+      {
+        "key": "dist",
+        "label": "Jitter (px)",
+        "default": 10,
+        "min": 1,
+        "max": 60,
+        "step": 1
+      }
+    ]
+  },
+  "a064": {
+    "name": "Scan-Line Roll",
+    "duration": 0.6,
+    "phase": "enter",
+    "ease": "Linear",
+    "options": [
+      {
+        "key": "dist",
+        "label": "Band height (%)",
+        "default": 13,
+        "min": 2,
+        "max": 40,
+        "step": 1
+      }
+    ]
+  },
+  "a065": {
+    "name": "Pixel Dissolve",
+    "duration": 0.6,
+    "phase": "exit",
+    "ease": "In",
+    "options": [
+      {
+        "key": "size",
+        "label": "Block size (px)",
+        "default": 16,
+        "min": 6,
+        "max": 100,
+        "step": 1
+      },
+      {
+        "key": "dir",
+        "label": "Play as",
+        "default": "Exit",
+        "choices": [
+          "Exit",
+          "Entrance"
+        ]
+      }
+    ]
+  },
+  "a066": {
+    "name": "Signal Loss",
+    "duration": 0.8,
+    "phase": "exit",
+    "ease": "In",
+    "options": [
+      {
+        "key": "count",
+        "label": "Roll count",
+        "default": 2,
+        "min": 1,
+        "max": 6,
+        "step": 1
+      }
+    ]
+  },
+  "a067": {
+    "name": "Channel Slide",
+    "duration": 0.4,
+    "phase": "hit",
+    "ease": "Out",
+    "options": [
+      {
+        "key": "dist",
+        "label": "Channel distance (px)",
+        "default": 18,
+        "min": 2,
+        "max": 100,
+        "step": 1
+      }
+    ]
+  },
+  "a068": {
+    "name": "Freeze-Skip",
+    "duration": 0.5,
+    "phase": "hit",
+    "ease": "Linear",
+    "options": [
+      {
+        "key": "count",
+        "label": "Freeze frames",
+        "default": 3,
+        "min": 2,
+        "max": 7,
+        "step": 1
+      }
+    ]
+  },
+  "a069": {
+    "name": "Line Wipe",
+    "duration": 0.5,
+    "phase": "enter",
+    "ease": "Smooth",
+    "options": [
+      {
+        "key": "angle",
+        "label": "Angle (°)",
+        "default": 0,
+        "min": 0,
+        "max": 360,
+        "step": 1
+      },
+      {
+        "key": "soft",
+        "label": "Edge softness (%)",
+        "default": 4,
+        "min": 0,
+        "max": 30,
+        "step": 1
+      }
+    ]
+  },
+  "a070": {
+    "name": "Circle Iris",
+    "duration": 0.6,
+    "phase": "enter",
+    "ease": "Out",
+    "options": [
+      {
+        "key": "x",
+        "label": "Origin X (%)",
+        "default": 50,
+        "min": 0,
+        "max": 100,
+        "step": 1
+      },
+      {
+        "key": "y",
+        "label": "Origin Y (%)",
+        "default": 50,
+        "min": 0,
+        "max": 100,
+        "step": 1
+      }
+    ]
+  },
+  "a071": {
+    "name": "Clock Wipe",
+    "duration": 0.8,
+    "phase": "enter",
+    "ease": "Linear",
+    "options": [
+      {
+        "key": "angle",
+        "label": "Start angle (°)",
+        "default": 0,
+        "min": 0,
+        "max": 360,
+        "step": 1
+      }
+    ]
+  },
+  "a072": {
+    "name": "Blinds",
+    "duration": 0.6,
+    "phase": "enter",
+    "ease": "Out",
+    "options": [
+      {
+        "key": "count",
+        "label": "Strips",
+        "default": 8,
+        "min": 2,
+        "max": 16,
+        "step": 1
+      },
+      {
+        "key": "dir",
+        "label": "Direction",
+        "default": "Left",
+        "choices": [
+          "Left",
+          "Right",
+          "Top",
+          "Bottom"
+        ]
+      }
+    ]
+  },
+  "a073": {
+    "name": "Brush-Stroke Reveal",
+    "duration": 0.7,
+    "phase": "enter",
+    "ease": "Out",
+    "options": [
+      {
+        "key": "size",
+        "label": "Brush size (%)",
+        "default": 100,
+        "min": 30,
+        "max": 165,
+        "step": 1
+      }
+    ]
+  },
+  "a074": {
+    "name": "Ink Bleed",
+    "duration": 1.0,
+    "phase": "enter",
+    "ease": "Out",
+    "options": [
+      {
+        "key": "x",
+        "label": "Origin X (%)",
+        "default": 50,
+        "min": 0,
+        "max": 100,
+        "step": 1
+      },
+      {
+        "key": "y",
+        "label": "Origin Y (%)",
+        "default": 50,
+        "min": 0,
+        "max": 100,
+        "step": 1
+      },
+      {
+        "key": "rough",
+        "label": "Roughness (%)",
+        "default": 32,
+        "min": 0,
+        "max": 85,
+        "step": 1
+      }
+    ]
+  },
+  "a075": {
+    "name": "Shape Burst",
+    "duration": 0.6,
+    "phase": "enter",
+    "ease": "Out",
+    "options": [
+      {
+        "key": "shape",
+        "label": "Shape",
+        "default": "Star",
+        "choices": [
+          "Star",
+          "Heart",
+          "Hexagon",
+          "Custom mask"
+        ]
+      }
+    ]
+  },
+  "a076": {
+    "name": "Split Open",
+    "duration": 0.5,
+    "phase": "enter",
+    "ease": "Smooth",
+    "options": [
+      {
+        "key": "dir",
+        "label": "Direction",
+        "default": "Horizontal",
+        "choices": [
+          "Horizontal",
+          "Vertical"
+        ]
+      }
+    ]
+  }
+}

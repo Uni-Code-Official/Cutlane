@@ -1,3 +1,4 @@
+import { effectStyleUsesAudio } from "./effect-styles";
 import { makeFrameReader } from "./frame-reader";
 import { createScenePainter, sampleAnchor, type CutScene } from "./scene-cuts";
 import { cutScene } from "./preset-cut-preview";
@@ -122,7 +123,7 @@ export function makeSceneReader(project:Project,layers:RenderClip[],incoming:Ren
   let last:ImageData|undefined;
   const boundary=incoming.clip.start;
   const start=boundary-(cut.centered?cut.duration/2:0);
-  const source:CutScene={ target:cut.scene?.target };
+  const source:CutScene={ target:cut.scene?.target, options:cut.scene?.options };
   const fps=project.fps;
   const warm=["mosh","chroma","luma","echo"].includes(mode);
   if(mode==="morph") {
@@ -151,7 +152,9 @@ export function makeSceneReader(project:Project,layers:RenderClip[],incoming:Ren
       }
       source.trail=trail;
     }
-    const reads=[readerA.paint(outgoing!.clip,aAge),readerB.paint(incoming.clip,bAge)];
+    const soundtrack=outgoing!.clip.effects.some(effectStyleUsesAudio)||incoming.clip.effects.some(effectStyleUsesAudio)
+      ? audioAt(project,layers,time):undefined;
+    const reads=[readerA.paint(outgoing!.clip,aAge,false,soundtrack,project.reduceClipMotion),readerB.paint(incoming.clip,bAge,false,soundtrack,project.reduceClipMotion)];
     if(matteReader) reads.push(matteReader.paint({...incoming.clip,source:0,rate:1,fit:"cover",chromaKey:undefined,effects:[]},Math.max(0,time-start)));
     await Promise.all(reads);
     drawClip(first,readerA,outgoing!,aAge);drawClip(second,readerB,incoming,bAge);

@@ -1,3 +1,5 @@
+import { clipMotionProfile, createClipMotionPainter, motionSourceTime } from "../src/clip-motion";
+import { effectStyle, styleSourceTime } from "../src/effect-styles";
 import { createScenePainter } from "../src/scene-cuts";
 import { frameClock, frameType, paintFrameEffects, resetMemory, type FrameInput } from "../src/frame-effects";
 import { paintAdvancedTitle } from "../src/title-canvas";
@@ -6,6 +8,7 @@ import type { TitleAnimation } from "../src/title-motion";
 import type { Clip } from "../src/model";
 import { cutProgram, effectProgram, paintProgram, programCutWeight, programUsesAudio } from "../src/preset-programs";
 
+type ClipMotionRecipe = { clipMotion: true; duration: number };
 type FrameRecipe = { raster: true };
 type SceneRecipe = { scene: string; duration: number };
 type ProgramRecipe = { program: true; cut?: boolean; duration: number };
@@ -14,7 +17,7 @@ type TextRecipe = {
   visual: { animation: TitleAnimation; font?: "mono" };
 };
 
-const source = JSON.parse(document.getElementById("title-recipes")!.textContent!) as Record<string, TextRecipe | ProgramRecipe | FrameRecipe | SceneRecipe>;
+const source = JSON.parse(document.getElementById("title-recipes")!.textContent!) as Record<string, TextRecipe | ProgramRecipe | FrameRecipe | SceneRecipe | ClipMotionRecipe>;
 const canvas = document.createElement("canvas");
 canvas.width = 160;
 canvas.height = 90;
@@ -25,6 +28,25 @@ async function paint() {
   const nextPlate = document.querySelector<HTMLImageElement>("#preset-next");
   await Promise.all([plate?.decode(), nextPlate?.decode()]);
   for (const [id, recipe] of Object.entries(source)) {
+    if ("clipMotion" in recipe) {
+      if (!plate) throw new Error("Missing clip animation preview footage");
+      const profile=clipMotionProfile(id)!;
+      const settings={id,seed:31};
+      const program=createClipMotionPainter();
+      const duration=recipe.duration;
+      const length=profile.phase==="exit"?duration+.55:duration;
+      const {width:w,height:h}=canvas;
+      output[id]=[0,.24,.52,.89].map((progress)=>{
+        const time=progress*duration+(profile.phase==="exit"?.55:0);
+        const sourceTime=motionSourceTime([settings],time,length,30);
+        ctx.clearRect(0,0,w,h);
+        const offset=id==="a068" || id==="a063" ? sourceTime*6 : 0;
+        ctx.drawImage(plate,w*.10-offset,h*.10,w*.80+2*offset,h*.80);
+        program(ctx,[settings],time,length,30);
+        return canvas.toDataURL("image/png").split(",")[1];
+      });
+      continue;
+    }
     if ("scene" in recipe) {
       if (!plate || !nextPlate) throw new Error("Missing transition preview footage");
       const {width:w,height:h}=canvas;
@@ -66,10 +88,12 @@ async function paint() {
       const maps=new Map<string,ImageData>();
       const inputs:Record<string,FrameInput> = { [id]:{ amount:.73 } };
       const {width:w,height:h}=canvas;
-      const sample=[5,11,17,25];
+      const style=effectStyle(id);
+      const sample=style ? [0,9,20,34] : [5,11,17,25];
+      const end=sample.at(-1)!;
       const frames=[];
-      for (let i=0;i<26;i++) {
-        const p=frameClock([id],i/30,30)*30;
+      for (let i=0;i<=end;i++) {
+        const p=frameClock([id],styleSourceTime(id,i/30,inputs[id]),30)*30;
         ctx.clearRect(0,0,w,h);
         ctx.drawImage(plate,0,0,w,h);
         const secondary=ctx.getImageData(0,0,w,h);
@@ -98,7 +122,10 @@ async function paint() {
         const zoom=.065+.005*p;
         ctx.drawImage(plate,(-.042-.0021*p)*w,-.027*h,w*(1+zoom),h*(1+zoom));
         ctx.restore();
-        paintFrameEffects(ctx,[id],inputs,maps,i/30,memory,30);
+        const pulse=(1-(i%15)/15)**4;
+        const signal=style?.behavior==="audio" ? {available:true,bands:Array(12).fill(pulse*.62),waveform:Array(24).fill(0),
+          energy:pulse,kick:pulse,snare:pulse,hat:pulse,transient:pulse} : undefined;
+        paintFrameEffects(ctx,[id],inputs,maps,i/30,memory,30,signal);
         if (sample.includes(i)) frames.push(canvas.toDataURL("image/png").split(",")[1]);
       }
       output[id]=frames;

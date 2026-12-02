@@ -1,3 +1,4 @@
+import { createCutStylePainter } from "./cut-styles";
 import { frameType, paintFrameEffects, resetMemory, type FrameInput } from "./frame-effects";
 import type { CutTransition } from "./model";
 import type { ProgramAudio } from "./timeline-signal";
@@ -13,6 +14,7 @@ export type CutScene = {
   contours?: [number[],number[]];
   audio?: ProgramAudio;
   beat?: number;
+  options?: Record<string,number|string>;
 };
 
 const unit=(n:number)=>Math.min(1,Math.max(0,n));
@@ -57,11 +59,13 @@ function reticle(ctx:Context,w:number,h:number,x:number,y:number,radius:number,o
 export function createScenePainter(w:number,h:number) {
   const a=canvas(w,h),b=canvas(w,h),layer=canvas(w,h),processed=canvas(w,h);
   let history=resetMemory();
+  const paintStyle=createCutStylePainter();
   let previousMode="";
   const load=(ctx:Context,picture:Picture)=>{ctx.clearRect(0,0,w,h);ctx.drawImage(picture,0,0,w,h);};
   return (ctx:Context,mode:string,p:number,outgoing:Picture,incoming:Picture,source:CutScene,time:number,fps:number)=>{
     ctx.clearRect(0,0,w,h);
     if(p<=0 || p>=1) {fill(ctx,p<=0?outgoing:incoming,w,h);return;}
+    if(paintStyle(ctx,mode,p,outgoing,incoming,w,h,source.options,time,fps)) return;
     const q=ease(p), intensity=Math.sin(Math.PI*p);
     const wave=source.audio;
     const [x0,y0]=source.anchor ?? [.5,.5], [x1,y1]=source.target ?? [.5,.5];

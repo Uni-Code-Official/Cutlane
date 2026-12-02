@@ -1,3 +1,4 @@
+import { effectStyleUsesAudio } from "./effect-styles";
 import { ScenePreview } from "./scene-preview";
 import { frameType } from "./frame-effects";
 import { useFramePreview } from "./frame-preview";
@@ -137,6 +138,7 @@ function Stream({
   splitAudio,
   matteAsset,
   projectAssets,
+  reducedMotion,
   quality,
   hitKey,
   focused,
@@ -151,6 +153,7 @@ function Stream({
   splitAudio?: boolean;
   matteAsset?: Asset;
   projectAssets: Asset[];
+  reducedMotion?:boolean;
   quality: string;
   asset: Asset;
   offset: number;
@@ -415,9 +418,9 @@ function Stream({
     };
   }, [key, url, previewSize]);
 
-  const rasterActive = visible && !sampling && asset.kind !== "audio" && clip.effects.some(frameType);
+  const rasterActive = visible && !sampling && asset.kind !== "audio" && (clip.effects.some(frameType) || !!clip.motions?.length);
   const raster = useFramePreview(asset,projectAssets,clip,frozen ? Math.max(0,freezeAt-1/fps) : local,
-    rasterActive,width,height,fps,playing);
+    rasterActive,width,height,fps,playing,audio,reducedMotion);
   const transitionMask = !sampling && cut?.mode === "mask" && transition && progress < 1
     ? cutMask(transition.kind, cut, progress)
     : undefined;
@@ -565,7 +568,7 @@ export function Viewer({
       const visual = cutVisual(item?.kind);
       return visual?.mode === "field" && !!visual.audio;
     });
-    return driven || clip.effects.some((id) => programUsesAudio(effectProgram(id)) || geometryAudio(id))
+    return driven || clip.effects.some((id) => programUsesAudio(effectProgram(id)) || geometryAudio(id) || effectStyleUsesAudio(id))
       || programUsesAudio(cutProgram(cut?.kind));
   }) ? audioAt(project, entries, time) : undefined;
   const assets = useMemo(
@@ -918,6 +921,7 @@ export function Viewer({
                   proxy={quality !== "Full"}
                   transition={cut}
                   projectAssets={project.assets}
+                  reducedMotion={project.reduceClipMotion}
                   matteAsset={cut?.matteAsset ? assets.get(cut.matteAsset) : undefined}
                   audioTail={audioTail}
                   outgoingCut={outgoingCut}

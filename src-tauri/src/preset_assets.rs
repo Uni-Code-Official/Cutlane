@@ -8,12 +8,12 @@ const MAX_BUNDLE: u64 = MAX_RECIPE * 50;
 
 fn release_tag(shard: &str, file: &str) -> Option<&'static str> {
     match (shard, file == "catalog.json") {
-        ("catalog", true) => Some("presets-v4"),
-        ("text", false) => Some("presets-v4-text"),
-        ("effect", false) => Some("presets-v4-effect"),
-        ("transition", false) => Some("presets-v4-transition"),
-        ("animation", false) => Some("presets-v4-animation"),
-        ("filter", false) => Some("presets-v4-filter"),
+        ("catalog", true) => Some("presets-v5"),
+        ("text", false) => Some("presets-v5-text"),
+        ("effect", false) => Some("presets-v5-effect"),
+        ("transition", false) => Some("presets-v5-transition"),
+        ("animation", false) => Some("presets-v5-animation"),
+        ("filter", false) => Some("presets-v5-filter"),
         _ => None,
     }
 }

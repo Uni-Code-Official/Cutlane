@@ -1,3 +1,4 @@
+import { cutStyleControl } from "./cut-styles";
 import { cutEdit, cutScene } from "./preset-cut-preview";
 import { endOf, poseAt, type Clip, type CutTransition, type Project } from "./model";
 import { Select } from "./select";
@@ -65,7 +66,17 @@ export function SceneCutControls({clip,project,change,editClip,track}:{
     </>;
   }
   if(!mode) return null;
+  const style = cutStyleControl(mode);
+  const setOption = (value: number|string) => {
+    if (style) change({scene:{...cut.scene,options:{...cut.scene?.options,[style.key]:value}}});
+  };
   return <>
+    {style && <label className="field"><span>{style.label}</span>
+      {typeof style.default === "string" ? <input type="color" value={String(cut.scene?.options?.[style.key] ?? style.default)}
+        onChange={(event)=>setOption(event.currentTarget.value)} /> :
+        <input type="number" min={style.min} max={style.max} step={style.step ?? 1} value={cut.scene?.options?.[style.key] ?? style.default}
+          onChange={(event)=>setOption(Number(event.currentTarget.value))} />}
+    </label>}
     {depthModes.has(mode) && <label className="field">
       <span>{mode==="occluder"?"Occluder matte":"Depth map"}</span>
       <Select value={cut.matteAsset ?? ""} onChange={(asset)=>change({matteAsset:asset || undefined})}>

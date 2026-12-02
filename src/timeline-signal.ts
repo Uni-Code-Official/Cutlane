@@ -5,6 +5,7 @@ const cache = new WeakMap<Asset, Uint8Array>();
 const zeroWave = Array.from({ length:24 }, () => 0);
 
 export type ProgramAudio = {
+  available?: boolean;
   bands: number[]; waveform: number[]; energy: number;
   kick: number; snare: number; hat: number; transient: number;
 };
@@ -43,6 +44,7 @@ export function audioAt(timeline: Project, layers: RenderClip[], time: number): 
     const gain = (time < clip.start || time >= clip.start+clip.length ? 1 : fade) * Math.min(2, clip.volume / 100);
     const offset = frameBytes * frame;
     if (offset < 0 || offset + frameBytes > bytes.length) continue;
+    signal.available = true;
     const last = Math.max(0,frame - 1) * frameBytes;
     const older = Math.max(0,frame - 3) * frameBytes;
     const fraction = source / grid.step - frame;

@@ -486,5 +486,14 @@
   "t455": {"mode": "field", "name": "Drop Impact", "duration": 0.16, "scene": "impact", "rate": 1, "power": 1, "fade": "cut"},
   "t487": {"mode": "field", "name": "Targeting", "duration": 0.21, "scene": "target", "rate": 1, "power": 1, "fade": "cut"},
   "t492": {"mode": "field", "name": "Wireframe", "duration": 0.42, "scene": "wire", "rate": 1, "power": 1, "fade": "smooth"},
-  "t496": {"mode": "field", "name": "ASCII Wipe", "duration": 0.42, "scene": "ascii", "rate": 1, "power": 1, "fade": "smooth"}
+  "t496": {"mode": "field", "name": "ASCII Wipe", "duration": 0.42, "scene": "ascii", "rate": 1, "power": 1, "fade": "smooth"},
+  "a079": {"name": "Dip to White Flash", "duration": 0.4, "mode": "field", "scene": "flash-dip", "rate": 1, "power": 1, "fade": "smooth"},
+  "a082": {"name": "Zoom-Through", "duration": 0.5, "mode": "field", "scene": "radial-through", "rate": 1, "power": 1, "fade": "smooth"},
+  "a083": {"name": "Spin Transition", "duration": 0.6, "mode": "field", "scene": "spin-blur", "rate": 1, "power": 1, "fade": "smooth"},
+  "a084": {"name": "Glitch Transition", "duration": 0.27, "mode": "field", "scene": "glitch-switch", "rate": 1, "power": 1, "fade": "smooth"},
+  "a091": {"name": "Double Doors (3D)", "duration": 0.8, "mode": "field", "scene": "double-doors", "rate": 1, "power": 1, "fade": "smooth"},
+  "a094": {"name": "Pixelate Swap", "duration": 0.6, "mode": "field", "scene": "pixelate", "rate": 1, "power": 1, "fade": "smooth"},
+  "a097": {"name": "Zoom-Blur Punch", "duration": 0.35, "mode": "field", "scene": "zoom-punch", "rate": 1, "power": 1, "fade": "smooth"},
+  "a098": {"name": "Slice Slide", "duration": 0.7, "mode": "field", "scene": "slice-slide", "rate": 1, "power": 1, "fade": "smooth"},
+  "a100": {"name": "Shatter (3D)", "duration": 1.0, "mode": "field", "scene": "tri-shatter", "rate": 1, "power": 1, "fade": "smooth"}
 }

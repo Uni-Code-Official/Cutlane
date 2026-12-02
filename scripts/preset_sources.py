@@ -13,6 +13,7 @@ ROOT = Path(__file__).resolve().parents[1]
 SOURCE = ROOT / "preset-packs/v2"
 ANIMATED_TRANSITIONS = {"t023", "t024"}
 TEXT_ANIMATION_PLAN = SOURCE / "100-TEXT-ANIMATION-STYLES.md"
+STYLE_SOURCE = ROOT / "preset-packs/v3"
 
 
 def read_plan(pattern, kind, prefix, count):
@@ -46,6 +47,54 @@ def text_animation_entries():
         raise ValueError("Incomplete 100-style text animation document")
     return entries
 
+
+
+def style_entries(name, source_prefix, output_prefix):
+    category = ""
+    items = []
+    for line in (STYLE_SOURCE / name).read_text(encoding="utf-8").splitlines():
+        section = re.match(r"^## \d+ · (.+?) \(\w\d{3}–\w\d{3}\)$", line)
+        if section:
+            category = section[1]
+        row = re.match(rf"^- \*\*{source_prefix}(\d{{3}}) · (.+?)\*\* — (.+)$", line)
+        if row:
+            items.append(dict(id=f"{output_prefix}{row[1]}", name=row[2], description=row[3],
+                              category=f"Style library · {category}"))
+    if [item["id"] for item in items] != [f"{output_prefix}{i:03}" for i in range(1, 101)]:
+        raise ValueError(f"Incomplete style document: {name}")
+    return items
+
+
+def add_style_sources(recipes, plans):
+    clip_styles = json.loads((ROOT / "src/clip-motion-styles.json").read_text(encoding="utf-8"))
+    effect_styles = json.loads((ROOT / "src/effect-styles.json").read_text(encoding="utf-8"))
+    existing = json.loads((STYLE_SOURCE / "existing-styles.json").read_text(encoding="utf-8"))
+    for item in style_entries("100-ANIMATION-STYLES.md", "A", "a"):
+        key = item["id"]
+        kind = "animation" if int(key[1:]) <= 76 else "transition"
+        reused = existing["animation"].get(key)
+        if reused:
+            if key in clip_styles or key in recipes["transition"] or reused not in recipes[kind]:
+                raise ValueError(f"Invalid equivalent animation for {key}: {reused}")
+            continue
+        if kind == "animation" and key in clip_styles:
+            style = clip_styles[key]
+            if style["name"] != item["name"]:
+                raise ValueError(f"Animation name differs from the document: {key}")
+            recipes[kind][key] = dict(operation=key, duration=style["duration"])
+        if key not in recipes[kind]:
+            raise ValueError(f"Missing animation recipe: {key}")
+        plans[kind].append(dict(item, kind=kind))
+    for item in style_entries("100-EFFECT-STYLES.md", "E", "fx"):
+        key = item["id"]
+        reused = existing["effect"].get("e" + key[2:])
+        if reused:
+            if key in effect_styles or reused not in recipes["effect"]:
+                raise ValueError(f"Invalid equivalent effect for {key}: {reused}")
+            continue
+        if key not in effect_styles or key not in recipes["effect"]:
+            raise ValueError(f"Missing effect recipe: {key}")
+        plans["effect"].append(dict(item, kind="effect", name=effect_styles[key]["name"]))
 
 def text_motion_profiles():
     return json.loads((ROOT / "src/text-animations.json").read_text(encoding="utf-8"))
@@ -139,6 +188,7 @@ def load_sources():
         "transition": read_plan("500-TRANSITIONS-*.md", "transition", "T", 500),
         "animation": [], "filter": [],
     }
+    add_style_sources(recipes, plans)
     return recipes, cut_specs, plans
 
 
@@ -175,7 +225,7 @@ if __name__ == "__main__":
         print(error, file=sys.stderr)
         complete = False
     else:
-        print("The original 1,200 preset IDs and all 100 document text animations have recipes.")
+        print("The master libraries and all 300 entries in the supplemental style documents are covered.")
         complete = True
     if args.github_output:
         with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as output:

@@ -1,3 +1,6 @@
+import { effectStyle } from "./effect-styles";
+import { ClipMotionControls } from "./clip-motion-controls";
+import { clipMotionProfile } from "./clip-motion";
 import { SceneCutControls } from "./scene-cut-controls";
 import { FrameControls } from "./frame-controls";
 import { frameType } from "./frame-effects";
@@ -694,6 +697,20 @@ function Inspector({
                   })}>Remove clip animation</button>
                 </>
               ) : null}
+            {!!clip.motions?.length && <ClipMotionControls motions={clip.motions} length={clip.length} assets={project.assets}
+              snap={(settings)=> {
+                const style=clipMotionProfile(settings.id);
+                const desired=clip.start+(settings.delay ?? 0)+(style?.duration ?? 0)*.25;
+                const beats=renderClips(project).flatMap((layer)=>{
+                  const source=project.assets.find(asset=>asset.id===layer.clip.assetId);
+                  if(layer.track.muted || !source?.beats?.length || !layer.clip.volume) return [];
+                  return source.beats.map(at=>layer.clip.start+(at-layer.clip.source)/layer.clip.rate)
+                    .filter(at=>at>=layer.from && at<layer.to && at>=clip.start && at<endOf(clip));
+                });
+                const closest=beats.sort((a,b)=>Math.abs(a-desired)-Math.abs(b-desired))[0];
+                return closest===undefined ? undefined : Math.max(0,closest-clip.start-(style?.duration ?? 0)*.25);
+              }}
+              change={(motions)=>patch({motions})} />}
             <div className="section-label">Transform keyframes</div>
             <label className="field">
               <span>Interpolation</span>
@@ -2027,14 +2044,15 @@ function App() {
   }
 
   async function followEffectPoint(id: string) {
-    if (!clip || isLocked || busy || !clip.effects.includes(id) || frameType(id) !== "reticle") return;
+    if (!clip || isLocked || busy || !clip.effects.includes(id) || (frameType(id) !== "reticle" && !effectStyle(id)?.track)) return;
     const owner = clip;
     const footage = project.assets.find(({id})=>id===owner.assetId);
     const url = footage?.kind === "video" && io.mediaUrl(footage.path);
     if (!url) { setNotice("Choose a video clip to track a reticle."); return; }
     const settings = owner.frameInputs?.[id];
     const plate = { ...owner, x:0,y:0,scale:100,rotation:0,keys:[], flipX:false,flipY:false,zoomIn:undefined,zoomOut:undefined };
-    const target = { ...plate,x:((settings?.x ?? .5)-.5)*100,y:((settings?.y ?? .5)-.5)*100 };
+    const target = { ...plate,x:(settings?.x ?? Number(settings?.options?.x ?? 50)/100)*100-50,
+      y:(settings?.y ?? Number(settings?.options?.y ?? 50)/100)*100-50 };
     const epoch = projectEpoch.current;
     setPlaying(false);
     seek(owner.start);
@@ -2601,6 +2619,24 @@ function App() {
         recipe.operation as CutTransition["kind"] | "remove",
         recipe.duration,
       );
+      return;
+    }
+    const profile = clipMotionProfile(recipe.operation);
+    if (profile && recipe.operation) {
+      const id = recipe.operation;
+      const stack = item.motions ?? [];
+      const existing = stack.find((motion)=>motion.id===id);
+      const slot = profile.phase;
+      const delay = slot === "hit" ? clamp(time-item.start,0,Math.max(0,item.length-profile.duration)) : 0;
+      const others=stack.filter((motion)=>motion.id!==id &&
+        (slot==="hit" || clipMotionProfile(motion.id)?.phase!==slot));
+      patchClip(item.id,{motions:[...others,existing ?? {id,delay}],
+        ...(slot==="enter" ? {visualFadeIn:undefined,zoomIn:undefined} : {}),
+        ...(slot==="exit" ? {visualFadeOut:undefined,zoomOut:undefined} : {}),
+      },false);
+      setClipSelection(item.id);
+      setPanel("Motion");
+      seek(item.start+(slot==="exit" ? Math.max(0,item.length-profile.duration*.65) : delay+Math.min(profile.duration*.42,item.length*.5)));
       return;
     }
     const length = Math.min(recipe.duration, item.length / 2);
@@ -4310,6 +4346,14 @@ function App() {
                   >
                     <Keyboard size={15} /> Keyboard shortcuts
                   </button>
+                  <label className="field">
+                    <span>Reduce clip animation motion</span>
+                    <input type="checkbox" checked={!!project.reduceClipMotion}
+                      onChange={(event) => {
+                        const reduceClipMotion = event.currentTarget.checked;
+                        commit((p) => ({ ...p, reduceClipMotion }));
+                      }} />
+                  </label>
                   <button
                     className="primary wide"
                     onClick={() => setDialog(null)}

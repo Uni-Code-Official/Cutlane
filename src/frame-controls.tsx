@@ -1,3 +1,5 @@
+import { effectStyle } from "./effect-styles";
+import { EffectStyleControls } from "./effect-style-controls";
 import { useState, type PointerEvent } from "react";
 import { frameMap, frameType, readCube, type FrameInput } from "./frame-effects";
 import { Select } from "./select";
@@ -10,6 +12,7 @@ export function FrameControls({id,clip,assets,change,trackPoint}: {
   const input = clip.frameInputs?.[id] ?? {};
   const [error,setError] = useState("");
   if (!kind) return null;
+  if (effectStyle(id)) return <EffectStyleControls id={id} clip={clip} assets={assets} change={change} trackPoint={trackPoint} />;
   const update = (patch: Partial<FrameInput>)=>change({...input,...patch});
   const unit=(value:number)=>Math.max(0,Math.min(1,value));
   const geometry=(event:PointerEvent<HTMLElement>)=>{

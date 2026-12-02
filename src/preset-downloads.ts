@@ -1,5 +1,6 @@
 import { invoke } from "@tauri-apps/api/core";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { clipMotionProfile } from "./clip-motion";
 import presetCuts from "./preset-cuts.json";
 import presetEffects from "./preset-effects.json";
 import { desktop } from "./desktop";
@@ -12,7 +13,7 @@ const kinds: PresetKind[] = ["text", "transition", "animation", "effect", "filte
 type Shard = PresetKind | "catalog";
 
 function assetUrl(shard: Shard, file: string) {
-  const tag = shard === "catalog" ? "presets-v4" : `presets-v4-${shard}`;
+  const tag = shard === "catalog" ? "presets-v5" : `presets-v5-${shard}`;
   return `${releases}${tag}/${file}`;
 }
 
@@ -53,7 +54,7 @@ type AtlasPages = Partial<Record<PresetKind, Atlas[]>>;
 type Catalog = { version: 4; entries: Preset[]; atlases: AtlasPages };
 export type PresetStatus = "ready" | "loading" | "download" | "unavailable";
 
-const catalogKey = "cutlane.catalog.v4";
+const catalogKey = "cutlane.catalog.v5";
 const recipesKey = "cutlane.recipes.v2";
 const safeFile = /^(?:catalog\.json|recipes-[0-9a-f]{64}\.bin|atlas-[0-9a-f]{64}\.webp)$/;
 const safeBundle = /^recipes-[0-9a-f]{64}\.bin$/;
@@ -161,7 +162,7 @@ function validRecipe(kind: PresetKind, value: unknown): value is Recipe {
       && (recipe.box === undefined || typeof recipe.box === "boolean")
       && (recipe.motion === undefined || ["scale", "slide", "rise", "drop", "crawl", "roll"].includes(recipe.motion));
   if (kind === "animation")
-    return (recipe.style === "fade" || recipe.style === "zoom")
+    return !!clipMotionProfile(recipe.operation) || (recipe.style === "fade" || recipe.style === "zoom")
       && typeof recipe.enter === "boolean" && typeof recipe.exit === "boolean"
       && (recipe.enter || recipe.exit);
   if (kind === "transition")
@@ -176,6 +177,7 @@ async function atlasBlob(shard: Shard, file: string) {
   try { cache = await caches.open("cutlane-previews-v2"); } catch { /* Cache is optional. */ }
   const request = new Request(assetUrl(shard, file));
   const cached = await cache?.match(request).catch(() => undefined)
+    ?? await cache?.match(`${releases}presets-v4-${shard}/${file}`).catch(() => undefined)
     ?? await cache?.match(`${releases}presets-v3/${file}`).catch(() => undefined)
     ?? await cache?.match(`${releases}presets-v2/${file}`).catch(() => undefined);
   if (cached) return cached.blob();

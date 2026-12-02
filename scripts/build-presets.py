@@ -588,8 +588,11 @@ def build(destination, require_complete=False):
     raster = {key: dict(raster=True) for key, spec in effect_specs.items() if spec.get("frame")}
     scenes = {key: dict(scene=spec["scene"], duration=spec["duration"])
               for key, spec in cut_specs.items() if spec.get("scene")}
+    clip_motion = {key: dict(clipMotion=True, duration=record["duration"])
+                   for key, record in recipes["animation"].items() if isinstance(record, dict)}
     pictures = render_canvas_previews({**advanced, **programs, **raster, **scenes},
                                       art("color") if raster or scenes else None, art("photo") if scenes else None)
+    pictures.update(render_canvas_previews(clip_motion, art("motion")))
     destination.mkdir(parents=True, exist_ok=True)
     names = {
         "chapter-card": "Chapter Card · Simple", "iris-open": "Iris Open", "center-wipe": "Center Wipe",
@@ -629,9 +632,14 @@ def build(destination, require_complete=False):
                 atlas = Image.new("RGB", (cols * frames * SIZE[0], rows * SIZE[1]), "#10171b")
             name, category = names.get(key), "Cutlane"
             if kind == "animation":
-                name, category, style, enter, exit_ = record
-                recipe = dict(duration=.65, style=style, enter=enter, exit=exit_)
-                sample = [animation_frame(motion, recipe, progress) for progress in (0, .35, .75, 1)]
+                if key in clip_motion:
+                    recipe = record
+                    backing = Image.new("RGBA", SIZE, "#172027")
+                    sample = [Image.alpha_composite(backing, frame).convert("RGB") for frame in pictures[key]]
+                else:
+                    name, category, style, enter, exit_ = record
+                    recipe = dict(duration=.65, style=style, enter=enter, exit=exit_)
+                    sample = [animation_frame(motion, recipe, progress) for progress in (0, .35, .75, 1)]
             elif kind == "transition":
                 operation, duration = record
                 recipe = dict(operation=operation, duration=duration)
