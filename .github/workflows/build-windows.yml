@@ -217,4 +217,4 @@ jobs:
             exit 1
           fi
           gh release create "v$version" windows-setup/*-setup.exe --target "$GITHUB_SHA" \
-            --title "Cutlane $version" --notes 'Adds 76 clip animations, 9 transitions, and 69 effects from the supplemental style documents. The existing preset libraries are included.'
+            --title "Cutlane $version" --notes 'Fixes downloads for Match Cut, Smash Cut, Time Cut, Action Cut, and Eyeline Cut.'

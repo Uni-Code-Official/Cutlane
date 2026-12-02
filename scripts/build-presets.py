@@ -18,6 +18,7 @@ from print_effect import print_filter
 SIZE = (160, 90)
 COLUMNS = 5
 TILES_PER_ATLAS = 50
+RECIPE_DURATION_RANGE = (0.05, 30)
 FFMPEG = os.environ.get("CUTLANE_PREVIEW_FFMPEG", "ffmpeg")
 FONT = os.environ.get("CUTLANE_PREVIEW_FONT", "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf")
 TITLE_MOTION = text_motion_profiles()
@@ -642,8 +643,11 @@ def build(destination, require_complete=False):
                     sample = [animation_frame(motion, recipe, progress) for progress in (0, .35, .75, 1)]
             elif kind == "transition":
                 operation, duration = record
-                recipe = dict(operation=operation, duration=duration)
                 spec = cut_specs.get(operation)
+                if spec and spec["mode"] == "edit":
+                    # Released clients validate the nominal duration before applying an editorial cut.
+                    duration = max(duration, RECIPE_DURATION_RANGE[0])
+                recipe = dict(operation=operation, duration=duration)
                 progress_steps = (0, .37, .53, 1) if spec and spec["mode"] == "grade" else (0, .3, .6, 1)
                 if key in scenes:
                     sample = [image.convert("RGB") for image in pictures[key]]
@@ -684,6 +688,8 @@ def build(destination, require_complete=False):
                     raise ValueError(f"Unknown preset {kind}/{key}")
                 index[key] = dict(id=key, kind=kind, name=name, category=category)
                 plans[kind].append(index[key])
+            if not RECIPE_DURATION_RANGE[0] <= recipe["duration"] <= RECIPE_DURATION_RANGE[1]:
+                raise ValueError(f"Preset {key} has a duration the catalog client will reject.")
             raw = json_bytes(recipe)
             if len(raw) > 8192:
                 raise ValueError(f"Preset {key} exceeds the recipe size limit.")
