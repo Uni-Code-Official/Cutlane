@@ -644,9 +644,9 @@ def build(destination, require_complete=False):
             elif kind == "transition":
                 operation, duration = record
                 spec = cut_specs.get(operation)
-                if spec and spec["mode"] == "edit":
-                    # Released clients validate the nominal duration before applying an editorial cut.
-                    duration = max(duration, RECIPE_DURATION_RANGE[0])
+                if spec and spec["mode"] == "edit" and 0 < duration < RECIPE_DURATION_RANGE[0]:
+                    # The catalog needs a supported nominal duration. The editor chooses the cut length in frames.
+                    duration = RECIPE_DURATION_RANGE[0]
                 recipe = dict(operation=operation, duration=duration)
                 progress_steps = (0, .37, .53, 1) if spec and spec["mode"] == "grade" else (0, .3, .6, 1)
                 if key in scenes:
@@ -689,7 +689,7 @@ def build(destination, require_complete=False):
                 index[key] = dict(id=key, kind=kind, name=name, category=category)
                 plans[kind].append(index[key])
             if not RECIPE_DURATION_RANGE[0] <= recipe["duration"] <= RECIPE_DURATION_RANGE[1]:
-                raise ValueError(f"Preset {key} has a duration the catalog client will reject.")
+                raise ValueError(f"Preset {kind}/{key} has unsupported duration {recipe['duration']} s.")
             raw = json_bytes(recipe)
             if len(raw) > 8192:
                 raise ValueError(f"Preset {key} exceeds the recipe size limit.")
