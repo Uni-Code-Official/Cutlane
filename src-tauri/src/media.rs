@@ -43,6 +43,16 @@ pub struct Asset {
     pub width: u32,
     pub height: u32,
     pub audio: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    fps: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    video_codec: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    audio_codec: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    channels: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) bytes: Option<u64>,
     pub poster: Option<PathBuf>,
     pub proxy: Option<PathBuf>,
     pub peaks: Option<Vec<f32>>,
@@ -201,6 +211,8 @@ pub struct Clip {
     pub flip_y: Option<bool>,
     pub crop: Option<f64>,
     pub text: Option<String>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub caption: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub word_timing: Option<Vec<CaptionWord>>,
     pub text_box: Option<bool>,
@@ -401,6 +413,8 @@ pub struct Project {
     pub width: u32,
     pub height: u32,
     pub fps: u32,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub match_first_clip: bool,
     #[serde(default)]
     pub reduce_text_motion: bool,
     #[serde(default)]
@@ -508,9 +522,10 @@ impl Ffmpeg {
         let video = streams
             .iter()
             .find(|v| v["codec_type"] == "video" && v["disposition"]["attached_pic"] != 1);
-        let audio = streams.iter().any(|v| v["codec_type"] == "audio");
+        let audio_stream = streams.iter().find(|v| v["codec_type"] == "audio");
+        let audio = audio_stream.is_some();
         let image = path.extension().and_then(OsStr::to_str).is_some_and(|ext| {
-            ["jpg", "jpeg", "png", "webp", "bmp", "tiff"]
+            ["jpg", "jpeg", "png", "webp", "bmp", "tif", "tiff"]
                 .contains(&ext.to_ascii_lowercase().as_str())
         });
         let kind = if image {
@@ -556,6 +571,13 @@ impl Ffmpeg {
         };
         let (peaks, beats, signal) = audio.then(|| self.waveform(path, duration)).flatten()
             .map_or((None, None, None), |(peaks, beats, signal)| (Some(peaks), Some(beats), signal));
+        let fps = video.filter(|_| !image).and_then(|stream| {
+            ["avg_frame_rate", "r_frame_rate"].into_iter().find_map(|key| {
+                let (numerator, denominator) = stream[key].as_str()?.split_once('/')?;
+                let value = numerator.parse::<f64>().ok()? / denominator.parse::<f64>().ok()?;
+                (value.is_finite() && value > 0.0).then_some(value)
+            })
+        });
         Ok(Asset {
             id,
             name: path
@@ -569,6 +591,11 @@ impl Ffmpeg {
             width: video.and_then(|v| v["width"].as_u64()).unwrap_or(0) as u32,
             height: video.and_then(|v| v["height"].as_u64()).unwrap_or(0) as u32,
             audio,
+            fps,
+            video_codec: video.and_then(|v| v["codec_name"].as_str()).map(str::to_owned),
+            audio_codec: audio_stream.and_then(|v| v["codec_name"].as_str()).map(str::to_owned),
+            channels: audio_stream.and_then(|v| v["channels"].as_u64()),
+            bytes: fs::metadata(path).ok().map(|metadata| metadata.len()),
             poster,
             proxy: None,
             peaks,

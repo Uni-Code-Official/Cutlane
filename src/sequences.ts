@@ -84,6 +84,7 @@ export function changeTimeline(
     width: next.width,
     height: next.height,
     fps: next.fps,
+    matchFirstClip: next.matchFirstClip,
     assets: next.assets,
   };
   const sequence = root.sequences?.find(({ id }) => id === address.sequence);

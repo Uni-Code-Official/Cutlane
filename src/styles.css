@@ -3304,3 +3304,43 @@ button.home-create:is(:hover, :focus-visible):not(:disabled) {
   background-color: #56482f;
 }
 .frame-warp-grid i { pointer-events: none; }
+
+.viewer-pair { display: grid; min-height: 0; min-width: 0; }
+.viewer-pair.with-source { grid-template-columns: minmax(0, 42%) minmax(0, 1fr); }
+.viewer-body { min-width: 0; min-height: 0; }
+.source-viewer {
+  min-width: 0;
+  min-height: 0;
+  display: grid;
+  grid-template-rows: auto minmax(26px, 1fr) auto;
+  overflow: auto;
+  background: var(--panel-head);
+  border-right: 1px solid var(--edge);
+}
+.source-viewer header { display: flex; align-items: center; justify-content: space-between; gap: 5px; padding: 3px 6px 3px 9px; }
+.source-viewer header strong, .media-metadata strong { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.source-screen { display: grid; place-items: center; overflow: hidden; background: #0e0f12; color: var(--muted); }
+.source-screen img, .source-screen video, .source-screen audio {
+  display: block; width: 100%; height: 100%; min-width: 0; min-height: 0; object-fit: contain;
+}
+.source-tools { display: grid; gap: 5px; padding: 5px; }
+.source-tools button { min-height: 23px; padding: 2px 5px; }
+.source-tools input { width: 100%; min-width: 0; }
+.source-marks { display: flex; align-items: center; flex-wrap: wrap; gap: 4px; }
+.source-marks span, .source-tools small { font-variant-numeric: tabular-nums; font-size: 10px; }
+.source-edit summary { cursor: pointer; }
+.source-edit select { display: block; margin: 4px 0; max-width: 100%; }
+.source-edit button + button { margin-left: 4px; }
+.timecode > button { background: transparent; border: 0; min-height: 21px; padding: 0 2px; color: var(--gold); font: inherit; font-weight: 600; }
+.media-metadata { display: grid; gap: 5px; padding: 8px; margin: 8px 0; border: 1px solid var(--edge); border-radius: 6px; }
+.media-metadata > span { color: var(--muted); font-size: 11px; }
+.offline-label { display: block; color: var(--gold); font-size: 9px; }
+.editor-form { display: grid; gap: 12px; }
+.editor-search, .editor-search-results { display: grid; gap: 4px; }
+.editor-search-controls { display: flex; align-items: center; gap: 8px; margin-bottom: 7px; }
+.editor-search-controls .search { flex: 1; min-width: 0; }
+.editor-search-results { max-height: min(54vh, 440px); overflow: auto; }
+.editor-search-results > button { display: flex; min-height: 34px; align-items: center; gap: 8px; justify-content: flex-start; text-align: left; }
+.editor-search-results > button[aria-selected="true"] { border-color: var(--gold); }
+.editor-search-results > button > span { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.editor-search-results > button > small, .editor-search > small { color: var(--muted); }

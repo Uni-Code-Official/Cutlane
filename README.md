@@ -16,6 +16,14 @@ Use **Ctrl+C**, **Ctrl+V**, **Ctrl+D** and **Ctrl+A** for timeline copy, paste, 
 
 The **Color** workspace supports serial grades on individual visual clips and compounds. It includes lift, gamma and gain wheels and RGB values, exposure, contrast, temperature, tint, saturation, hue, linked and per-channel curves, a preview bypass and four source scopes. Scopes sample source media available to the viewer.
 
+## Project, source and timeline tools
+
+- Use **Ctrl+K** to find a command or preset. **Ctrl+F** searches the active timeline for clips, captions, effects and markers. **Ctrl+J** jumps to a timecode.
+- Double-click media to open the Source viewer. Mark **In** and **Out**, then drag the range to the timeline or use **Edit at playhead** for a targeted insert or overwrite. **Shift+F** matches a selected timeline clip to its source frame. **Alt-drag** compatible media onto a clip to replace its source while keeping timeline timing and attributes.
+- **Ctrl+B** splits selected clips and **Ctrl+Shift+B** splits all unlocked tracks. Use the clip context menu to detach audio or copy and paste attributes. Export can render selected clips. The command palette can copy a chapter list from markers.
+- Open **Caption files** from the project menu to import or export SRT or WebVTT. Imports start at the active playhead and become editable caption clips.
+- On Windows, use **Import media folder** for a folder and its subfolders. When sources go missing, select **Relink missing media from folder**. **Collect project with media** creates a movable folder with the project and media copies.
+
 ## Editing
 
 Cutlane supports pointer-based asset drops on Windows. Drag between rows or onto the new-track area to make a layer. The highest visual track renders in front. Drop a Cross Dissolve or Wipe Right on the cut between two adjacent video or image clips. Drag an effect to create a timed layer that affects the tracks below it, or select a visual clip and click the effect to attach it to that clip. Drag a text preset onto a title track, type in the inspector and move the text directly in the viewer. The Ratio button beneath the viewer opens aspect presets, a resolution row and custom dimensions.

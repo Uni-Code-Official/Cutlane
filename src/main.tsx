@@ -32,6 +32,12 @@ import {
   type TimelineAddress,
 } from "./sequences";
 import { Select } from "./select";
+import { EditorSearch, type SearchEntry } from "./editor-search";
+import { PlayheadTimecode, ProjectStart } from "./editor-dialogs";
+import { SourceViewer } from "./source-viewer";
+import { attributeGroups, chaptersFromMarkers, editMarkedRange, matchCanvas, mediaMetadata, pasteClipAttributes,
+  placeSourceOnTrack, selectedExport, sourceReplace, splitAt, type AttributeGroup } from "./editor-tools";
+import { captionClips, parseSubtitles, subtitleImportLimit, writeSubtitles, type SubtitleFormat } from "./subtitles";
 import { TitleMotionControls } from "./title-motion-controls";
 import { titleAnimation } from "./title-motion";
 import { trackPoint } from "./point-tracking";
@@ -44,6 +50,9 @@ import {
   ChevronRight,
   ChevronUp,
   Keyboard,
+  Command,
+  ListFilter,
+  ScanLine,
   Image as ImageIcon,
   House,
   Trash2,
@@ -116,6 +125,7 @@ import {
   timecode,
   uid,
   type Asset,
+  type EditRange,
   type Clip,
   type Job,
   type Key,
@@ -183,6 +193,11 @@ type Dialog =
   | "shortcuts"
   | "track"
   | "marker"
+  | "commands"
+  | "timeline-index"
+  | "captions"
+  | "timecode"
+  | "paste-attributes"
   | null;
 
 const dialogNames: Record<Exclude<Dialog, null>, string> = {
@@ -195,6 +210,11 @@ const dialogNames: Record<Exclude<Dialog, null>, string> = {
   shortcuts: "Keyboard shortcuts",
   track: "Track settings",
   marker: "Timeline marker",
+  commands: "Command palette",
+  "timeline-index": "Timeline index",
+  captions: "Caption files",
+  timecode: "Go to timecode",
+  "paste-attributes": "Paste clip attributes",
   compound: "Compound clips",
   "new-project": "Start a new project",
   "delete-track": "Delete track",
@@ -252,7 +272,7 @@ function addCaptionClips(project: Project, captions: Caption[], anchor: number, 
     lane.end = end;
     clips.push({
       ...newClip(lane.track, start), label: caption.text.split("\n")[0].slice(0, 50),
-      text: caption.text, length: end - start, fontSize: 4.5, y: 37 - Math.min(4, lanes.indexOf(lane))*8,
+      text: caption.text, caption: true, length: end - start, fontSize: 4.5, y: 37 - Math.min(4, lanes.indexOf(lane))*8,
       wordTiming: caption.words?.map((word) => ({
         text: word.text, start: Math.max(0, first + word.start / rate - start),
         end: Math.min(end - start, first + word.end / rate - start),
@@ -861,7 +881,7 @@ function App() {
   const fileMenuRef = useRef<HTMLDivElement>(null);
   const trackMenuRef = useRef<HTMLDivElement>(null);
   const [loopRange, setLoopRange] = useState(false);
-  const [useExportRange, setUseExportRange] = useState(false);
+  const [exportScope, setExportScope] = useState("full");
   const [markerId, setMarkerId] = useState<string>();
   const [activeMaskId, setActiveMaskId] = useState<string>();
   const [maskGuides, setMaskGuides] = useState(true);
@@ -883,6 +903,12 @@ function App() {
     null,
   );
   const [mediaSelected, setMediaSelected] = useState<string | null>(null);
+  const [source, setSource] = useState<{ asset: string; jump?: { time: number }; clip?: string }>();
+  const [mediaFilter, setMediaFilter] = useState("all");
+  const [missingMedia, setMissingMedia] = useState<ReadonlySet<string>>(() => new Set());
+  const captionInput = useRef<HTMLInputElement>(null);
+  const attributesClipboard = useRef<{ clip: Clip; kind: Track["kind"] } | undefined>(undefined);
+  const [attributes, setAttributes] = useState(() => new Set(Object.keys(attributeGroups) as AttributeGroup[]));
   const [panel, setPanel] = useState<Panel>("Video");
   const [tab, setTab] = useState<Tab>("Media");
   const [query, setQuery] = useState("");
@@ -920,6 +946,9 @@ function App() {
   const fileInput = useRef<HTMLInputElement>(null);
   const duration = useMemo(() => durationOf(project), [project]);
   const range = useMemo(() => editRange(project), [project]);
+  const sourceAsset = project.assets.find(({ id }) => id === source?.asset);
+  const timelineCaptions = useMemo(() => captionClips(project), [project]);
+  const exportSelection = exportScope === "selected" ? selectedExport(project, selectedIds) : undefined;
   const loopStart = loopRange ? range?.start : undefined;
   const loopEnd = loopRange ? range?.end : undefined;
   const editingMarker = project.markers?.find(
@@ -933,6 +962,22 @@ function App() {
     (a) =>
       a.id === mediaSelected || (!mediaSelected && a.id === clip?.assetId),
   );
+  const attributeSource = attributesClipboard.current;
+  const attributeTargets = () => project.clips.filter((item) => selectedIds.has(item.id) && item.id !== attributeSource?.clip.id
+    && project.tracks.some(({ id, kind, locked }) => item.trackId === id && !locked && kind === attributeSource?.kind));
+  useEffect(() => {
+    if (!io.desktop) return;
+    if (!rootProject.assets.length) { setMissingMedia(new Set()); return; }
+    let active = true;
+    void io.missingMedia(rootProject.assets.map(({ path }) => path))
+      .then((paths) => {
+        if (!active) return;
+        setMissingMedia(new Set(paths));
+        if (!paths.length) setMediaFilter((value) => value === "missing" ? "all" : value);
+      })
+      .catch((error) => { if (active) setNotice(errorMessage(error)); });
+    return () => { active = false; };
+  }, [rootProject.assets]);
   const mask =
     clip?.masks?.find((item) => item.id === activeMaskId) ??
     clip?.masks?.at(-1);
@@ -1036,12 +1081,13 @@ function App() {
     setWorkspaceTabs((items) => items.filter((item) => timelineKey(item) !== key));
   }
   function switchTimeline(target: TimelineAddress) {
+    setSource(undefined);
     setClipSelection(null);
     setPlaying(false);
     position.current = 0;
     setTime(0);
     setLoopRange(false);
-    setUseExportRange(false);
+    setExportScope("full");
     setBypassGrade(false);
     setAddress(target);
     setWorkspaceTabs((items) =>
@@ -1255,7 +1301,7 @@ function App() {
   function clearRange() {
     commit((p) => ({ ...p, rangeIn: undefined, rangeOut: undefined }));
     setLoopRange(false);
-    setUseExportRange(false);
+    setExportScope("full");
   }
   function addMarker() {
     if (!duration) return;
@@ -1577,20 +1623,24 @@ function App() {
     );
   function newProject() {
     setFileMenu(false);
-    if (dirty) setDialog("new-project");
-    else load(emptyProject(), null, false);
+    setDialog("new-project");
   }
-  function confirmNew() {
+
+  function confirmNew(next: Project) {
+    if (!dirty) {
+      load(next, null, false);
+      return;
+    }
     if (!io.desktop) {
       const snapshot = rootProject;
-      load(emptyProject(), null, false);
+      load(next, null, false);
       setRecover(snapshot);
       return;
     }
     void withBusy("Saving recovery draft", async () => {
       await queueBackup(rootProject);
       const snapshot = rootProject;
-      load(emptyProject(), null, false);
+      load(next, null, false);
       setRecover(snapshot);
     });
   }
@@ -1641,10 +1691,11 @@ function App() {
     setAddress(mainTimeline);
     setWorkspaceTabs([mainTimeline, ...(p.sequences ?? []).map(({ id }) => ({ sequence: id, path: [] }))]);
     clipboard.current = undefined;
+    attributesClipboard.current = undefined;
     setProjectPath(path);
     setSaved(didSave ? p : undefined);
     setLoopRange(false);
-    setUseExportRange(false);
+    setExportScope("full");
     setMaskDraft(null);
     setPlaying(false);
     position.current = 0;
@@ -1654,6 +1705,8 @@ function App() {
     setMaskPath(undefined);
     setTransitionSelected(null);
     setMediaSelected(null);
+    setSource(undefined);
+    setMediaFilter("all");
     setRecover(null);
     setFileMenu(false);
     setNotice("");
@@ -1671,7 +1724,7 @@ function App() {
       if (result) load(result.project, result.path, true);
     });
   }
-  function save(as = false) {
+  function save(as = false, copy = false) {
     if (!io.desktop) {
       setNotice("Use the Cutlane desktop app to save local projects.");
       return;
@@ -1679,9 +1732,10 @@ function App() {
     void withBusy("Saving project", async () => {
       const result = await io.saveProject(
         rootProject,
-        as ? null : projectPath,
+        as || copy ? null : projectPath,
       );
-      if (result) {
+      if (result && copy) setNotice("Project copy saved.");
+      else if (result) {
         setProjectPath(result);
         setSaved(rootProject);
         remember(result, rootProject);
@@ -1703,6 +1757,17 @@ function App() {
       addAssets(await io.localMedia()),
     );
   }
+  function importFolder() {
+    void withBusy("Importing media folder", async () => addAssets(await io.localMediaFolder()));
+  }
+
+  function collectProject() {
+    void withBusy("Collecting project and media", async () => {
+      const output = await io.collectProject(rootProject);
+      if (output) setNotice(`Project copy saved to ${output}`);
+    });
+  }
+
   async function browserImport(event: ChangeEvent<HTMLInputElement>) {
     const files = Array.from(event.currentTarget.files ?? []);
     event.currentTarget.value = "";
@@ -1719,6 +1784,7 @@ function App() {
             const transfer = {
               id: uid(),
               name: file.name,
+              bytes: file.size,
               path,
               kind,
               audio: kind !== "image",
@@ -1786,6 +1852,7 @@ function App() {
     start?: number,
     before?: string,
     magnet = false,
+    sourceRange?: EditRange,
   ) {
     const asset = project.assets.find((item) => item.id === id);
     if (!asset) return;
@@ -1793,6 +1860,11 @@ function App() {
     let lane =
       track ??
       project.tracks.find((item) => item.kind === kind && !item.locked);
+    const canvas = project.matchFirstClip && asset.kind !== "audio" ? matchCanvas(asset, project.fps) : undefined;
+    const fps = canvas?.fps ?? project.fps;
+    const sourceStart = sourceRange ? clamp(sourceRange.start, 0, asset.duration) : 0;
+    const length = sourceRange ? Math.min(sourceRange.end, asset.duration) - sourceStart : asset.duration || 4;
+    if (!Number.isFinite(length) || length <= 0) return;
     let tracks = project.tracks;
     const tail = lane
       ? project.clips.reduce(
@@ -1801,14 +1873,13 @@ function App() {
           0,
         )
       : 0;
-    let at = start == null ? tail : roundTime(Math.max(0, start), project.fps);
+    let at = start == null ? tail : roundTime(Math.max(0, start), fps);
     if (start != null && magnet && before === undefined && lane?.kind === kind) {
       let closest = 12 / pps;
       if (start < closest) {
         at = 0;
         closest = start;
       }
-      const length = asset.duration || 4;
       for (const clip of project.clips) {
         if (clip.trackId !== lane.id) continue;
         for (const edge of [endOf(clip), clip.start - length]) {
@@ -1825,7 +1896,7 @@ function App() {
       project.clips.some(
         (clip) =>
           clip.trackId === lane?.id &&
-          clip.start < at + (asset.duration || 4) - 0.001 &&
+          clip.start < at + length - 0.001 &&
           endOf(clip) > at + 0.001,
       );
     if (before !== undefined || !lane || lane.kind !== kind || overlap) {
@@ -1836,13 +1907,225 @@ function App() {
       setNotice("This track is locked.");
       return;
     }
-    const item = newClip(lane, at, asset);
-    commit((p) => ({ ...p, tracks, clips: [...p.clips, item] }));
+    const item = { ...newClip(lane, at, asset), source: sourceStart, length };
+    commit((p) => ({ ...p, ...canvas, tracks, clips: [...p.clips, item] }));
     setClipSelection(item.id);
     setPlaying(false);
     position.current = at;
     setTime(at);
     setPanel(kind === "audio" ? "Audio" : panel === "Cutout" ? "Cutout" : "Video");
+  }
+
+  function showSource(asset: Asset, from?: Clip) {
+    setMediaSelected(asset.id);
+    const offset = from ? clamp(position.current - from.start, 0, Math.max(0, from.length - 1 / project.fps)) : 0;
+    setSource({ asset: asset.id, clip: from?.id, jump: from ? { time: from.source + offset * from.rate } : undefined });
+  }
+
+  function placeSource(asset: Asset, track: Track, mode: "insert" | "overwrite", sourceRange?: EditRange) {
+    if (track.locked) return;
+    const canvas = project.matchFirstClip && asset.kind !== "audio" ? matchCanvas(asset, project.fps) : undefined;
+    const fps = canvas?.fps ?? project.fps;
+    const source = sourceRange?.start ?? 0;
+    const at = roundTime(position.current, fps);
+    const length = (sourceRange?.end ?? asset.duration) - source;
+    if (length < 1 / fps - 0.00001) {
+      setNotice("Select at least one timeline frame in the source.");
+      return;
+    }
+    const incoming = { ...newClip(track, at, asset), source, length };
+    commit((p) => placeSourceOnTrack({ ...p, ...canvas }, incoming, mode === "overwrite"));
+    seek(at);
+    setClipSelection(incoming.id);
+  }
+
+  function matchFrame() {
+    const asset = project.assets.find(({ id }) => id === clip?.assetId);
+    if (!clip || !asset) {
+      setNotice("Select a clip with source media first.");
+      return;
+    }
+    setPlaying(false);
+    showSource(asset, clip);
+  }
+
+  function revealSourceFrame(id: string, at: number) {
+    const item = project.clips.find((entry) => entry.id === id);
+    if (!item) return;
+    setClipSelection(id);
+    const offset = clamp((at - item.source) / item.rate, 0, Math.max(0, item.length - 1 / project.fps));
+    jumpToTimeline(roundTime(item.start + offset, project.fps));
+  }
+
+  function jumpToTimeline(at: number) {
+    seek(at);
+    const scroller = document.querySelector(".timeline-scroll");
+    if (!scroller) return;
+    const x = Math.max(0, at * pps);
+    if (x < scroller.scrollLeft || x > scroller.scrollLeft + scroller.clientWidth - 160)
+      scroller.scrollLeft = Math.max(0, x - (scroller.clientWidth - 132) / 2);
+  }
+
+  function applyMarkedEdit(extract: boolean) {
+    if (!range) return;
+    try {
+      const next = editMarkedRange(project, range, extract);
+      commit(() => next);
+      setClipSelection(null);
+      seek(range.start);
+    } catch (error) { setNotice(errorMessage(error)); }
+  }
+
+  async function importCaptionFile(event: ChangeEvent<HTMLInputElement>) {
+    const file = event.currentTarget.files?.[0];
+    event.currentTarget.value = "";
+    if (!file) return;
+    const epoch = projectEpoch.current;
+    const anchor = roundTime(position.current, project.fps);
+    try {
+      if (file.size > subtitleImportLimit) throw new Error("Caption file exceeds 256 KB.");
+      const captions = parseSubtitles(await file.text());
+      if (projectEpoch.current !== epoch) return;
+      const next = addCaptionClips(project, captions, anchor);
+      const imported = next.clips.slice(project.clips.length);
+      if (!imported.length) throw new Error("No captions span a full frame at this frame rate.");
+      const tracks = next.tracks.slice(0, next.tracks.length - project.tracks.length);
+      commit((p) => ({ ...p, tracks: [...tracks, ...p.tracks], clips: [...p.clips, ...imported] }));
+      setNotice(`Imported ${imported.length} captions.`);
+    } catch (error) { setNotice(errorMessage(error)); }
+  }
+
+  function saveCaptionFile(format: SubtitleFormat) {
+    if (!timelineCaptions.length) return;
+    void withBusy("Saving captions", async () => {
+      const text = writeSubtitles(timelineCaptions, format);
+      if (io.desktop) {
+        const path = await io.saveSubtitles(project.name, format, text);
+        if (path) setNotice("Caption file saved.");
+      } else {
+        const url = URL.createObjectURL(new Blob([text], { type: "text/plain;charset=utf-8" }));
+        const link = document.createElement("a");
+        link.download = `${project.name}.${format}`;
+        link.href = url;
+        link.click();
+        window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+      }
+    });
+  }
+
+  function copyChapters() {
+    const chapters = chaptersFromMarkers(project.markers ?? []);
+    if (!chapters) return;
+    void navigator.clipboard.writeText(chapters).then(() => setNotice("Chapter list copied."),
+      (error) => setNotice(errorMessage(error)));
+  }
+
+  function copyAttributes(item: Clip) {
+    const track = project.tracks.find(({ id }) => id === item.trackId);
+    if (!track) return;
+    attributesClipboard.current = { clip: item, kind: track.kind };
+    setNotice(`Copied attributes from ${item.label}.`);
+  }
+
+  function applyAttributes() {
+    if (!attributeSource || !attributes.size) return;
+    const targets = new Set(attributeTargets().map(({ id }) => id));
+    if (!targets.size) return;
+    commit((p) => ({ ...p, clips: p.clips.map((item) =>
+      targets.has(item.id) ? pasteClipAttributes(item, attributeSource.clip, attributes) : item) }));
+    setDialog(null);
+    setNotice(`Attributes pasted onto ${targets.size} ${targets.size === 1 ? "clip" : "clips"}.`);
+  }
+
+  function selectMatching(matches: (item: Clip) => boolean) {
+    const ids = project.clips.filter(matches).map(({ id }) => id);
+    setClipSelection(ids.at(-1) ?? null);
+    setSelection(ids);
+    if (!ids.length) setNotice("No matching clips in this timeline.");
+  }
+
+  function searchEntries(commands: boolean): SearchEntry[] {
+    const entries: SearchEntry[] = [];
+    const add = (id: string, label: string, category: string, run: () => void, detail?: string, keywords?: string) => {
+      entries.push({ id, label, category, detail, keywords, run: () => { setDialog(null); run(); } });
+    };
+    const action = (id: string, label: string, run: () => void, shortcut?: keyof KeyMap, keywords?: string) =>
+      add(id, label, "Command", run, shortcut && shortcuts[shortcut], keywords);
+    const effectName = (id: string) => effectStyle(id)?.name
+      ?? effects.find((item) => item.id === id)?.name ?? looks.find((item) => item.id === id)?.name ?? id;
+    if (commands) {
+      action("new", "New project", newProject);
+      action("open", "Open project", open, "open");
+      action("save", "Save project", () => save(), "save");
+      action("save-as", "Save project as", () => save(true), "saveAs");
+      if (io.desktop) {
+        action("save-copy", "Save a project copy", () => save(true, true));
+        action("collect", "Collect project with media", collectProject);
+        action("folder", "Import media folder", importFolder);
+        if (missingMedia.size) action("relink-folder", "Relink missing media from folder", relinkMediaFolder);
+      }
+      action("import", "Import media", importMedia);
+      action("index", "Open timeline index", () => setDialog("timeline-index"), "timelineIndex");
+      action("captions", "Import or export caption files", () => { setNotice(""); setDialog("captions"); }, undefined, "srt webvtt subtitles");
+      action("timecode", "Go to timecode", () => setDialog("timecode"), "goToTimecode");
+      action("fit", "Fit timeline", fitTimeline, "fit");
+      action("split", "Split selection at playhead", () => split(), "split");
+      action("split-all", "Split all unlocked tracks", () => split(true), "splitAll");
+      action("flag", "Add timeline marker", addMarker, "marker");
+      action("sequence", "Add timeline", addTimeline);
+      action("titles", "Select all text clips", () => selectMatching((item) => item.text !== undefined));
+      action("short", "Select clips shorter than one second", () => selectMatching((item) => item.length < 1));
+      if (clip) action("copy-attributes", "Copy clip attributes", () => copyAttributes(clip));
+      if (attributeSource && attributeTargets().length)
+        action("paste-attributes", "Paste clip attributes", () => setDialog("paste-attributes"));
+      if (clip?.assetId) {
+        action("match", "Match source frame", matchFrame, "matchFrame", "reveal source viewer");
+        action("same-source", "Select clips with the same source", () => selectMatching((item) => item.assetId === clip.assetId));
+      }
+      for (const effect of new Set(clip?.effects)) {
+        action(`with-${effect}`, `Select clips with ${effectName(effect)}`, () => selectMatching((item) => item.effects.includes(effect)));
+      }
+      if (clip && clip.volume > 0 && !isLocked
+          && project.tracks.some(({ id, kind }) => id === clip.trackId && kind === "video") && pluginAsset?.audio)
+        action("detach-audio", "Detach audio from selected video", () => detachAudio(clip), undefined, "extract audio");
+      if (history.past.length) action("undo", "Undo", undo, "undo");
+      if (history.future.length) action("redo", "Redo", redo, "redo");
+      if (range) {
+        action("lift", "Lift marked range", () => applyMarkedEdit(false), undefined, "delete leave gap");
+        action("extract", "Extract marked range", () => applyMarkedEdit(true), undefined, "ripple delete");
+      }
+      if (project.markers?.length) action("chapters", "Copy chapters from markers", copyChapters, undefined, "youtube timestamp");
+      if (duration) action("export", "Export MP4", () => setDialog("export"));
+      action("settings", "Project settings", () => setDialog("settings"), undefined, "canvas resolution frame rate");
+      action("preferences", "Editor preferences", () => setDialog("preferences"));
+      action("shortcuts", "Keyboard shortcuts", () => setDialog("shortcuts"));
+    }
+
+    const captionIds = new Set(timelineCaptions.map(({ id }) => id));
+    const tracks = new Map(project.tracks.map(({ id, name }) => [id, name]));
+    for (const item of [...project.clips].sort((a, b) => a.start - b.start)) {
+      const category = captionIds.has(item.id) ? "Caption" : item.text !== undefined ? "Title" : "Clip";
+      const at = timecode(item.start, project.fps);
+      const jump = () => { setClipSelection(item.id); jumpToTimeline(item.start); };
+      add(item.id, item.label, category, jump, at, `${item.text ?? ""} ${tracks.get(item.trackId) ?? ""}`);
+      for (const effect of new Set([...(item.look === "none" ? [] : [item.look]), ...item.effects]))
+        add(`${item.id}/${effect}`, effectName(effect), "Applied effect", jump, at, item.label);
+      if (item.transition)
+        add(`${item.id}/cut`, transitionNames[item.transition.kind] ?? item.transition.kind, "Applied transition", jump, at, item.label);
+    }
+    for (const marker of [...(project.markers ?? [])].sort((a, b) => a.at - b.at))
+      add(marker.id, marker.name, "Marker", () => jumpToTimeline(marker.at), timecode(marker.at, project.fps));
+
+    if (commands) for (const entry of presets.catalog?.entries ?? []) {
+      if (!entry.package) continue;
+      const { id, kind } = entry;
+      add(`${kind}/${id}`, entry.name, "Preset", () => choosePreset(kind, id, () => {
+        if (kind === "text") addText(id);
+        else if (kind === "animation" || kind === "transition") transition(id, kind);
+        else addEffect(id, kind === "filter");
+      }), undefined, `${kind} ${entry.category} ${entry.description ?? ""}`);
+    }
+    return entries;
   }
 
   function updateCanvas(width: number, height: number) {
@@ -1859,7 +2142,7 @@ function App() {
       return false;
     }
     commit((p) =>
-      width === p.width && height === p.height ? p : { ...p, width, height },
+      width === p.width && height === p.height && !p.matchFirstClip ? p : { ...p, width, height, matchFirstClip: undefined },
     );
     return true;
   }
@@ -1872,6 +2155,19 @@ function App() {
     }
     if (item.kind === "effect" && item.look) {
       if (target.clip) addEffect(item.id, true, target.clip);
+      return;
+    }
+    if (item.kind === "media" && target.alt && target.clip) {
+      const current = project.clips.find(({ id }) => id === target.clip);
+      const asset = project.assets.find(({ id }) => id === item.id);
+      const original = project.assets.find(({ id }) => id === current?.assetId);
+      if (!current || !asset || !original || project.tracks.some(({ id, locked }) => id === current.trackId && locked)) return;
+      if (original.kind !== asset.kind) { setNotice("Choose replacement media of the same type."); return; }
+      try {
+        const replacement = sourceReplace(current, asset, item.range);
+        commit((p) => ({ ...p, clips: p.clips.map((clip) => clip.id === current.id ? replacement : clip) }));
+        setClipSelection(current.id);
+      } catch (error) { setNotice(errorMessage(error)); }
       return;
     }
     const timeline = document.querySelector(".timeline-scroll");
@@ -1894,7 +2190,7 @@ function App() {
         lane,
         target.before,
       );
-    } else addAsset(item.id, lane, rawTime, target.before, snap && !target.alt);
+    } else addAsset(item.id, lane, rawTime, target.before, snap && !target.alt, item.range);
   }
 
   function reorderTrack(id: string, direction: number) {
@@ -2159,23 +2455,26 @@ function App() {
       return moving && autoTracks ? clearVacatedTracks(p, result) : result;
     });
   }
-  function split() {
-    if (!clip || isLocked) return;
-    const cut = roundTime(time - clip.start, project.fps);
-    if (
-      !(
-        cut >= 1 / project.fps &&
-        clip.length - cut >= 1 / project.fps - 0.00001
-      )
-    )
-      return;
-    const left = sliceClip(clip, 0, cut),
-      right = { ...sliceClip(clip, cut, clip.length - cut), id: uid() };
-    commit((p) => ({
-      ...p,
-      clips: p.clips.flatMap((c) => (c.id === clip.id ? [left, right] : [c])),
-    }));
-    setClipSelection(right.id);
+  function detachAudio(item: Clip) {
+    const asset = project.assets.find(({ id }) => id === item.assetId);
+    const track = project.tracks.find(({ id }) => id === item.trackId);
+    if (!asset?.audio || track?.kind !== "video" || track.locked || item.volume <= 0) return;
+    const { tracks, layer } = newLayer(project, "audio", "bottom");
+    const audio = { ...newClip(layer, item.start, asset), label: `${item.label} · Audio`,
+      source: item.source, length: item.length, rate: item.rate, volume: item.volume,
+      fadeIn: item.fadeIn, fadeOut: item.fadeOut };
+    commit((p) => ({ ...p, tracks,
+      clips: [...p.clips.map((clip) => clip.id === item.id ? { ...clip, volume: 0 } : clip), audio] }));
+    setClipSelection(audio.id);
+    setPanel("Audio");
+  }
+
+  function split(all = false) {
+    const result = splitAt(project, roundTime(position.current, project.fps), all ? undefined : selectedIds);
+    if (!result.right.length) return;
+    commit(() => result.project);
+    setSelection(result.right);
+    setTransitionSelected(null);
   }
   function remove(id?: string) {
     if (!id && selectedIds.size > 1) {
@@ -2724,6 +3023,24 @@ function App() {
       setNotice(`Proxy ready for ${asset.name}`);
     });
   }
+  function minimumSourceDuration(assetId: string) {
+    return Math.max(requiredSourceDuration(rootProject.clips, assetId),
+      ...(rootProject.sequences ?? []).map((timeline) => requiredSourceDuration(timeline.clips, assetId)));
+  }
+
+  function relinkMediaFolder() {
+    const missing = rootProject.assets.filter(({ path }) => missingMedia.has(path));
+    if (!missing.length || busy) return;
+    const epoch = projectEpoch.current;
+    void withBusy("Relinking the media folder", async () => {
+      const linked = await io.relinkFolder(missing.map((asset) => ({ asset, minimum: minimumSourceDuration(asset.id) })));
+      if (!linked.length || epoch !== projectEpoch.current) return;
+      const byId = new Map(linked.map((asset) => [asset.id, asset]));
+      commitRoot((root) => ({ ...root, assets: root.assets.map((asset) => byId.get(asset.id) ?? asset) }));
+      setNotice(`Relinked ${linked.length} of ${missing.length} missing files.`);
+    });
+  }
+
   function relink() {
     if (!selectedAsset) return;
     void withBusy("Relinking media", async () => {
@@ -2902,6 +3219,10 @@ function App() {
       setNotice("Export from the Cutlane desktop app.");
       return;
     }
+    if ((exportScope === "selected" && !exportSelection) || (exportScope === "marked" && !range)) {
+      setNotice("Choose a valid export range.");
+      return;
+    }
     await withBusy("Starting export", async () => {
       const width = Math.max(
         240,
@@ -2911,11 +3232,11 @@ function App() {
         240,
         Math.round((project.height * exportScale) / 2) * 2,
       );
-      const exportProject = { ...project, width, height };
+      const exportProject = { ...(exportSelection ?? project), width, height };
       const job = await io.startExport(
         exportProject,
         exportQuality,
-        useExportRange ? range : undefined,
+        exportScope === "marked" ? range : undefined,
       );
       if (job) {
         setDialog("jobs");
@@ -2992,7 +3313,12 @@ function App() {
           canCompound
             ? makeCompound()
             : setNotice("Select at least two unlocked video or audio clips."),
-        split,
+        split: () => split(),
+        splitAll: () => split(true),
+        commands: () => setDialog("commands"),
+        timelineIndex: () => setDialog("timeline-index"),
+        matchFrame,
+        goToTimecode: () => setDialog("timecode"),
         remove: () => remove(),
         undo,
         redo,
@@ -3108,7 +3434,9 @@ function App() {
   const filteredAssets = project.assets.filter(
     (asset) =>
       (tab === "Audio" ? asset.kind === "audio" : asset.kind !== "audio") &&
-      asset.name.toLowerCase().includes(query.toLowerCase()),
+      (tab !== "Media" || mediaFilter === "all" || asset.kind === mediaFilter ||
+        (mediaFilter === "missing" && missingMedia.has(asset.path))) &&
+      `${asset.name} ${mediaMetadata(asset, project.fps)}`.toLowerCase().includes(query.toLowerCase().trim()),
   );
   if (sort === "name")
     filteredAssets.sort((a, b) => a.name.localeCompare(b.name));
@@ -3156,6 +3484,7 @@ function App() {
         className="hidden"
         onChange={browserImport}
       />
+      <input type="file" ref={captionInput} accept=".srt,.vtt,text/vtt" className="hidden" onChange={importCaptionFile} />
       {home ? (
         <Dashboard
           recent={recent}
@@ -3230,6 +3559,12 @@ function App() {
                   >
                     <Copy /> Save project as
                   </button>
+                  {io.desktop && <>
+                    <button disabled={!!busy} onClick={() => { setFileMenu(false); save(true, true); }}><Copy /> Save a project copy</button>
+                    <button disabled={!!busy} onClick={() => { setFileMenu(false); importFolder(); }}><FolderOpen /> Import media folder</button>
+                    <button disabled={!!busy} onClick={() => { setFileMenu(false); collectProject(); }}><Copy /> Collect project with media</button>
+                  </>}
+                  <button onClick={() => { setFileMenu(false); setNotice(""); setDialog("captions"); }}><Type /> Caption files</button>
                   {recover && (
                     <button onClick={() => load(recover, null, false)}>
                       <History /> Restore recent draft
@@ -3292,6 +3627,7 @@ function App() {
               </button>
             </nav>
             <div className="project-actions">
+              <IconButton label={`Command palette (${shortcuts.commands})`} onClick={() => setDialog("commands")}><Command /></IconButton>
               <IconButton label="Plugins" onClick={() => setDialog("plugins")}><Puzzle /></IconButton>
               <IconButton
                 label="Keyboard shortcuts"
@@ -3318,6 +3654,7 @@ function App() {
                 disabled={!duration}
                 onClick={() => {
                   setNotice("");
+                  if ((exportScope === "selected" && !selectedIds.size) || (exportScope === "marked" && !range)) setExportScope("full");
                   setDialog("export");
                 }}
               >
@@ -3433,6 +3770,10 @@ function App() {
                           <option value="name">Name</option>
                           <option value="duration">Duration</option>
                         </Select>
+                        {tab === "Media" && <Select aria-label="Media type" value={mediaFilter} onChange={setMediaFilter}>
+                          <option value="all">All media</option><option value="video">Video</option><option value="image">Images</option>
+                          {!!missingMedia.size && <option value="missing">Missing files</option>}
+                        </Select>}
                         <button
                           className="subtle"
                           onClick={importMedia}
@@ -3493,8 +3834,8 @@ function App() {
                                   if (!drag.preventDragClick())
                                     setMediaSelected(a.id);
                                 }}
-                                onDoubleClick={() => addAsset(a.id)}
-                                title={a.name}
+                                onDoubleClick={() => showSource(a)}
+                                title={`${a.name} · Double-click to preview · Alt-drag to replace a timeline clip`}
                               >
                                 {a.poster ? (
                                   <img
@@ -3515,7 +3856,9 @@ function App() {
                                 </span>
                               </button>
                               <div className="asset-meta">
-                                <span title={a.name}>{a.name}</span>
+                                <span title={a.name}>{a.name}
+                                  {missingMedia.has(a.path) && <small className="offline-label">Missing file</small>}
+                                </span>
                                 <IconButton
                                   label={`Add ${a.name} to timeline`}
                                   onClick={() => addAsset(a.id)}
@@ -3527,6 +3870,18 @@ function App() {
                           ))}
                         </div>
                         {selectedAsset && (
+                          <div className="media-metadata" aria-label="Media metadata">
+                            <strong title={selectedAsset.name}>{selectedAsset.name}</strong>
+                            <span>{mediaMetadata(selectedAsset, project.fps)}</span>
+                            <button className="subtle" onClick={() => showSource(selectedAsset)}><ScanLine size={14} /> Open source viewer</button>
+                          </div>
+                        )}
+                        {io.desktop && missingMedia.size > 0 && (
+                          <button className="proxy-button wide" disabled={!!busy} onClick={relinkMediaFolder}>
+                            <FolderOpen size={14} /> Relink missing media from folder
+                          </button>
+                        )}
+                        {selectedAsset && io.desktop && (
                           <button
                             className="proxy-button wide"
                             disabled={!!busy}
@@ -3594,6 +3949,15 @@ function App() {
                   </Select>
                 </div>
               </div>
+              <div className={`viewer-pair${sourceAsset ? " with-source" : ""}`}>
+                {sourceAsset && <SourceViewer key={sourceAsset.path} asset={sourceAsset} fps={project.fps}
+                  jump={source?.jump} playing={playing} pauseProgram={() => setPlaying(false)} close={() => setSource(undefined)}
+                  reveal={source?.clip && project.clips.some(({ id }) => id === source.clip) ? (at) => revealSourceFrame(source.clip!, at) : undefined}
+                  add={(range) => addAsset(sourceAsset.id, undefined, undefined, undefined, false, range)}
+                  tracks={project.tracks.filter((track) => track.kind === (sourceAsset.kind === "audio" ? "audio" : "video") && !track.locked)}
+                  edit={(track, mode, range) => placeSource(sourceAsset, track, mode, range)}
+                  drag={(event, range) => drag.begin(event, { kind: "media", id: sourceAsset.id, label: sourceAsset.name, range })}
+                  ignoreClick={drag.preventDragClick} />}
               <div className="viewer-body">
                 <Viewer
                   project={project}
@@ -3627,6 +3991,7 @@ function App() {
                     <span>Add media from the library.</span>
                   </div>
                 )}
+              </div>
               </div>
               <div className="transport-panel">
                 <input
@@ -3692,7 +4057,8 @@ function App() {
                     </IconButton>
                   </div>
                   <div className="timecode">
-                    <b>{timecode(time, project.fps)}</b>
+                    <button type="button" title={`Go to timecode (${shortcuts.goToTimecode})`}
+                      aria-label="Go to timecode" onClick={() => setDialog("timecode")}>{timecode(time, project.fps)}</button>
                     <span> / {timecode(duration, project.fps)}</span>
                   </div>
                 </div>
@@ -3993,9 +4359,10 @@ function App() {
                 )}
               </div>
               <button
-                onClick={split}
+                onClick={() => split()}
                 className="tool-text"
-                disabled={!clip || isLocked}
+                disabled={!selectedIds.size}
+                title={`Split selection (${shortcuts.split})`}
               >
                 <Scissors size={15} /> Split
               </button>
@@ -4108,6 +4475,7 @@ function App() {
                 </IconButton>
               </div>
               <div className="spacer" />
+              <IconButton label={`Timeline index (${shortcuts.timelineIndex})`} onClick={() => setDialog("timeline-index")}><ListFilter /></IconButton>
               <IconButton label="Fit timeline (F)" onClick={fitTimeline}>
                 <PanelTopOpen />
               </IconButton>
@@ -4260,6 +4628,13 @@ function App() {
               <X size={15} />{" "}
               {selectedIds.size > 1 ? "Delete selected clips" : "Delete clip"}
             </button>
+            <button onClick={() => contextAction(() => copyAttributes(menuItem))}><Copy size={15} /> Copy attributes</button>
+            {attributeSource && attributeTargets().length > 0 &&
+              <button onClick={() => contextAction(() => setDialog("paste-attributes"))}><Copy size={15} /> Paste attributes</button>}
+            {!menuLocked && menuItem.volume > 0
+              && project.tracks.some(({ id, kind }) => id === menuItem.trackId && kind === "video")
+              && project.assets.some(({ id, audio }) => id === menuItem.assetId && audio) &&
+              <button onClick={() => contextAction(() => detachAudio(menuItem))}><AudioLines size={15} /> Detach audio</button>}
           </div>,
           document.body,
         )}
@@ -4303,26 +4678,34 @@ function App() {
                   setDialog(null);
                 }} />
               ) : dialog === "new-project" ? (
-                <div className="dialog-actions">
-                  <p>
-                    Keep a recovery draft of this project and start a new one?
-                  </p>
-                  <div>
-                    <button
-                      className="subtle"
-                      onClick={() => setDialog(null)}
-                    >
-                      Cancel
-                    </button>
-                    <button
-                      className="primary"
-                      disabled={!!busy}
-                      onClick={confirmNew}
-                    >
-                      Start new project
-                    </button>
-                  </div>
-                  {notice && <p role="alert">{notice}</p>}
+                <ProjectStart dirty={dirty} busy={!!busy} create={confirmNew} />
+              ) : dialog === "commands" || dialog === "timeline-index" ? (
+                <EditorSearch key={dialog} entries={searchEntries(dialog === "commands")} index={dialog === "timeline-index"} />
+              ) : dialog === "timecode" ? (
+                <PlayheadTimecode fps={project.fps} duration={duration} time={time} jump={(at) => { jumpToTimeline(at); setDialog(null); }} />
+              ) : dialog === "paste-attributes" ? (
+                <div className="editor-form">
+                  <small className="minor-copy">{attributeSource?.clip.label} → {attributeTargets().length} selected clips</small>
+                  {Object.entries(attributeGroups).map(([key, label]) => {
+                    const group = key as AttributeGroup;
+                    return <label className="field-check" key={group}>
+                      <input type="checkbox" checked={attributes.has(group)} onChange={(event) => {
+                        const next = new Set(attributes);
+                        if (event.currentTarget.checked) next.add(group);
+                        else next.delete(group);
+                        setAttributes(next);
+                      }} /> {label}
+                    </label>;
+                  })}
+                  <button className="primary wide" disabled={!attributeTargets().length || !attributes.size} onClick={applyAttributes}>Paste attributes</button>
+                </div>
+              ) : dialog === "captions" ? (
+                <div className="editor-form">
+                  <button className="subtle" onClick={() => captionInput.current?.click()}><FolderOpen size={15} /> Import SRT or WebVTT</button>
+                  <button className="subtle" disabled={!timelineCaptions.length || !!busy} onClick={() => saveCaptionFile("srt")}><Download size={15} /> Export SRT</button>
+                  <button className="subtle" disabled={!timelineCaptions.length || !!busy} onClick={() => saveCaptionFile("vtt")}><Download size={15} /> Export WebVTT</button>
+                  <small className="minor-copy">Caption files use the active timeline. Imports start at the playhead.</small>
+                  {notice && <p role="status">{notice}</p>}
                 </div>
               ) : dialog === "preferences" ? (
                 <div className="preferences">
@@ -4662,26 +5045,17 @@ function App() {
                   <div className="export-details">
                     <span>Duration</span>
                     <b>
-                      {timecode(
-                        useExportRange && range
-                          ? range.end - range.start
-                          : duration,
-                        project.fps,
-                      )}
+                      {timecode(exportSelection ? durationOf(exportSelection) :
+                        exportScope === "marked" && range ? range.end - range.start : duration, project.fps)}
                     </b>
                   </div>
-                  {range && (
+                  {(range || selectedIds.size > 0) && (
                     <label className="field">
                       <span>Range</span>
-                      <Select
-                        aria-label="Export range"
-                        value={useExportRange ? "marked" : "full"}
-                        onChange={(value) =>
-                          setUseExportRange(value === "marked")
-                        }
-                      >
+                      <Select aria-label="Export range" value={exportScope} onChange={setExportScope}>
                         <option value="full">Full timeline</option>
-                        <option value="marked">Marked In / Out</option>
+                        {range && <option value="marked">Marked In / Out</option>}
+                        {selectedIds.size > 0 && <option value="selected">Selected clips only</option>}
                       </Select>
                     </label>
                   )}

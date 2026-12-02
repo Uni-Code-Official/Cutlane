@@ -410,6 +410,7 @@ export function Timeline({
         aria-label={clip.label}
         aria-pressed={selected.has(clip.id)}
         aria-hidden={floating || undefined}
+        data-media-clip={!floating && clip.assetId ? clip.id : undefined}
         data-visual-clip={
           track.kind === "video" && !track.locked && !floating
             ? clip.id

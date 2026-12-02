@@ -15,6 +15,14 @@ export const mediaUrl = (path?: string) =>
         ? convertFileSrc(path)
         : undefined;
 export const localMedia = () => invoke<Asset[]>("import_media");
+export const localMediaFolder = () => invoke<Asset[]>("import_media_folder");
+export const missingMedia = (paths: string[]) => invoke<string[]>("missing_media", { paths });
+export const collectProject = (project: Project) =>
+  invoke<string | null>("collect_project", { project });
+export const saveSubtitles = (name: string, format: "srt" | "vtt", text: string) =>
+  invoke<string | null>("save_subtitles", { name, format, text });
+export const relinkFolder = (requests: { asset: Asset; minimum: number }[]) =>
+  invoke<Asset[]>("relink_folder", { requests });
 export const saveProject = (project: Project, path: string | null) =>
   invoke<string | null>("save_project", { project, path });
 export const openProject = (path?: string) =>

@@ -32,6 +32,11 @@ export type Asset = {
   width: number;
   height: number;
   audio: boolean;
+  fps?: number;
+  videoCodec?: string;
+  audioCodec?: string;
+  channels?: number;
+  bytes?: number;
   poster?: string;
   proxy?: string;
   peaks?: number[];
@@ -118,6 +123,7 @@ export type Clip = {
   flipY?: boolean;
   crop?: number;
   text?: string;
+  caption?: boolean;
   wordTiming?: CaptionWord[];
   textBox?: boolean;
   textOutline?: boolean;
@@ -265,6 +271,7 @@ export type Project = {
   width: number;
   height: number;
   fps: number;
+  matchFirstClip?: boolean;
   reduceTextMotion?: boolean;
   reduceClipMotion?: boolean;
   assets: Asset[];
@@ -566,6 +573,9 @@ export function sliceClip(clip: Clip, from: number, length: number): Clip {
       length,
       Math.max(0, from + length - (clip.length - clip.fadeOut)),
     ),
+    wordTiming: clip.wordTiming?.map((word) => ({
+      ...word, start: Math.max(0, word.start - from), end: Math.min(length, word.end - from),
+    })).filter((word) => word.end > word.start),
   };
 }
 
