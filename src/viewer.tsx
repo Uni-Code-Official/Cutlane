@@ -2,7 +2,8 @@ import presetEffects from "./preset-effects.json";
 import { ParticlePreview, particleFields } from "./preset-particles";
 import { GlowFilters, glowLayers } from "./preset-glow";
 import { revealText, staggerAlpha, titleAxes, titleFocus, titleMaskStyle, titleStyle } from "./preset-text";
-import { cutMask, cutVisual, slideOffset, smoothstep, transformPose } from "./preset-cut-preview";
+import { titleAnimation, titleMotionMask, titleMotionStyle, typedTitle } from "./title-motion";
+import { cutGrade, cutMask, cutVisual, gradeOpacity, slideOffset, smoothstep, transformPose } from "./preset-cut-preview";
 import { paintChroma, sampleFrameColor } from "./chroma";
 import { activeGrades, GradeEffects } from "./grade";
 import { MoveDiagonal2, Pipette } from "lucide-react";
@@ -158,7 +159,25 @@ function Stream({
   const alpha =
     opacityAt(clip, local, dissolve && !transition?.centered) * inAlpha * outAlpha *
     (dissolve ? progress : cut?.mode === "dip" ? clamp((progress - blendAt) / (1 - blendAt), 0, 1)
-      : cut?.mode === "blend" ? cut.curve === "smooth" ? smoothstep(progress) : progress : 1);
+      : cut?.mode === "blend" ? cut.curve === "smooth" ? smoothstep(progress) : progress
+      : cut?.mode === "grade" ? gradeOpacity(cut, progress) : 1);
+  const transitionGrades = !sampling && visible
+    ? [cutGrade(cut, progress), cutGrade(exit, exitP)].filter((entry) => entry !== undefined)
+    : [];
+  const transitionFilters = transitionGrades.length ? (
+    <svg width="0" height="0" aria-hidden="true" className="filter-defs">
+      <defs>{transitionGrades.map(({ saturation, channels }, index) => (
+        <filter key={index} id={`${filterId}-cut-${index}`} colorInterpolationFilters="sRGB">
+          {saturation !== 1 && <feColorMatrix type="saturate" values={String(saturation)} />}
+          <feComponentTransfer>
+            <feFuncR type="table" tableValues={channels[0]} />
+            <feFuncG type="table" tableValues={channels[1]} />
+            <feFuncB type="table" tableValues={channels[2]} />
+          </feComponentTransfer>
+        </filter>
+      ))}</defs>
+    </svg>
+  ) : null;
   const dip = cut?.mode === "dip" && visible && !sampling && progress < 1
     ? <div className="viewer-effect" style={{ background: `#${cut.color}`, opacity: Math.min(1, progress / (1 - blendAt)) }} />
     : null;
@@ -199,6 +218,7 @@ function Stream({
     ...clip.effects.map((id, index) =>
       glows.some((glow) => glow.index === index) ? `url("#${glowId}-${index}")` : effectFilter(id, local)),
     grades.length ? `url("#${filterId}")` : undefined,
+    ...transitionGrades.map((_, index) => `url("#${filterId}-cut-${index}")`),
   ]
     .filter(Boolean)
     .join(" ");
@@ -310,6 +330,7 @@ function Stream({
     return visible ? (
       <>
         {gradeFilter}
+        {transitionFilters}
         {glowFilters}
         {dip}
         <img
@@ -344,6 +365,7 @@ function Stream({
   return (
     <>
       {gradeFilter}
+      {transitionFilters}
       {glowFilters}
       {dip}
       <video
@@ -624,13 +646,23 @@ export function Viewer({
                 if (track.hidden || !content) return null;
                 const pose = poseAt(clip, offset);
                 const visual = clip.textVisual;
-                const displayed = visual ? revealText(content, visual, offset) : content;
-                const revealMask = titleMaskStyle(visual, offset, clip.length);
+                const motion = visual?.animation;
+                const originalProfile = titleAnimation(motion?.id);
+                const profile = project.reduceTextMotion && originalProfile
+                  ? titleAnimation(originalProfile.phase === "exit" ? "ta013" : "ta001")
+                  : originalProfile;
+                const ink = motion?.tint ?? originalProfile?.color ?? clip.color;
+                const displayed = motion && profile?.typing
+                  ? typedTitle(content, motion, profile, offset, clip.length)
+                  : visual ? revealText(content, visual, offset) : content;
+                const revealMask = motion && profile
+                  ? titleMotionMask(motion, profile, offset, clip.length, pose.x, pose.y, clip.fontSize * pose.scale / 100)
+                  : titleMaskStyle(visual, offset, clip.length);
                 const [width, height] = titleAxes(visual, offset);
                 const lines = displayed.split("\n");
                 const [headline, ...detail] = lines;
                 const staggered = visual?.reveal === "stagger";
-                const prefixReveal = visual?.reveal && !staggered;
+                const prefixReveal = (!!profile?.typing && (motion?.strength ?? 1) > 0) || (visual?.reveal && !staggered);
                 const travel = visual?.scrollPeriod
                   ? 110 - 220 * ((Math.max(0, offset) % visual.scrollPeriod) / visual.scrollPeriod)
                   : 0;
@@ -643,7 +675,7 @@ export function Viewer({
                     style={{
                       left: `${50 + pose.x + travel}%`,
                       top: `${50 + pose.y}%`,
-                      color: clip.color,
+                      color: ink,
                       WebkitTextStroke: clip.textOutline ? "0.045em #000" : undefined,
                       background: clip.textBox ? visual?.boxColor ?? "#000b" : undefined,
                       fontFamily: visual?.font === "mono" ? "'Cascadia Mono', Consolas, monospace" : undefined,
@@ -652,10 +684,16 @@ export function Viewer({
                       transform: `translate(${prefixReveal ? "-30cqw" : "-50%"},-50%) rotate(${pose.rotation}deg) scale(${width * pose.scale / 100},${height * pose.scale / 100})`,
                       opacity: opacityAt(clip, offset),
                       filter: titleFocus(visual, offset),
-                      ...titleStyle(visual?.style, clip.color),
+                      ...titleStyle(visual?.style, ink),
                     }}
                   >
-                    {staggered ? lines.map((line, index) => <span key={index} style={{
+                    {motion && profile ? (profile.unit === "line" ? lines : [displayed]).map((line, index, items) => (
+                      <span key={index} dir="auto" style={titleMotionStyle(motion, profile, offset, clip.length, ink, index, items.length)}>
+                        {profile.unit === "block" && visual?.layout === "headline" && detail.length && !profile.typing
+                          ? <>{headline}<span className="viewer-title-detail">{detail.join("\n")}</span></>
+                          : line || "\u00a0"}
+                      </span>
+                    )) : staggered ? lines.map((line, index) => <span key={index} style={{
                       display: "block", opacity: staggerAlpha(index, lines.length, offset, visual?.revealTime ?? 1),
                     }}>{line || "\u00a0"}</span>) : visual?.layout === "headline" && detail.length ? <>
                       {headline}

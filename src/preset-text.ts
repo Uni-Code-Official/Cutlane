@@ -1,5 +1,6 @@
 import type { CSSProperties } from "react";
 import type { Key } from "./model";
+import { validTitleAnimation, type TitleAnimation } from "./title-motion";
 
 export const textStyles = [
   "stroke", "shadow", "sticker", "neon", "extrude", "rgb", "raised", "inset", "glow", "underline",
@@ -9,6 +10,7 @@ export const textReveals = ["characters", "words", "lines", "erase", "decode", "
 const titleMasks = ["diagonal", "left", "right", "up", "down", "iris", "erase", "curtain", "shutter", "scan"] as const;
 
 export type TextVisual = {
+  animation?: TitleAnimation;
   style?: (typeof textStyles)[number];
   layout?: "headline";
   align?: "left";
@@ -67,6 +69,7 @@ export function validTextVisual(value: unknown): value is TextVisual {
   const variant = value as TextVisual;
   const color = (input?: string) => input === undefined || /^#[0-9a-f]{6}$/i.test(input);
   return (variant.style === undefined || textStyles.includes(variant.style))
+    && (variant.animation === undefined || validTitleAnimation(variant.animation))
     && (variant.layout === undefined || variant.layout === "headline")
     && (variant.align === undefined || variant.align === "left")
     && (variant.font === undefined || variant.font === "mono" || variant.font === "sans")

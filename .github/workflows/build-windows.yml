@@ -13,7 +13,7 @@ permissions:
 
 jobs:
   check-presets:
-    name: Check the 1,200 requested presets
+    name: Check presets and document text animations
     runs-on: ubuntu-24.04
     outputs:
       complete: ${{ steps.coverage.outputs.complete }}
@@ -217,4 +217,4 @@ jobs:
             exit 1
           fi
           gh release create "v$version" windows-setup/*-setup.exe --target "$GITHUB_SHA" \
-            --title "Cutlane $version" --notes 'Complete library with the requested 200 text presets, 500 effects, and 500 transitions.'
+            --title "Cutlane $version" --notes 'Complete library with 200 text presets, 500 effects, 500 transitions, and the 100 document text animations.'

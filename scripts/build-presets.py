@@ -11,12 +11,13 @@ import subprocess
 
 from PIL import Image, ImageColor, ImageDraw, ImageFilter, ImageFont, ImageOps
 
-from preset_sources import ANIMATED_TRANSITIONS, ROOT, assert_complete, load_sources
+from preset_sources import ANIMATED_TRANSITIONS, ROOT, assert_complete, load_sources, text_motion_profiles
 SIZE = (160, 90)
 COLUMNS = 5
 TILES_PER_ATLAS = 50
 FFMPEG = os.environ.get("CUTLANE_PREVIEW_FFMPEG", "ffmpeg")
 FONT = os.environ.get("CUTLANE_PREVIEW_FONT", "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf")
+TITLE_MOTION = text_motion_profiles()
 
 
 def json_bytes(data):
@@ -150,6 +151,38 @@ def cut_preview(a, b, cut, p):
     if p <= 0: return a
     if p >= 1: return b
     mode = cut["mode"]
+    if mode == "grade":
+        weight = math.sin(math.pi*p)
+        curve = cut["curve"]
+        if curve == "flash": weight = 1 if .44 <= p <= .66 else 0
+        elif curve == "strobe": weight *= .16+.84*abs(math.cos(math.pi*3*(p-.1)))**7
+        elif curve == "flicker": weight *= .27+.73*math.cos(math.pi*2.3*p)**2
+        elif curve == "pulse": weight *= .4+.6*math.sin(math.pi*2*p)**2
+        elif curve == "attack": weight = 1-abs(p-.48)*(2.25 if p<.48 else 2)
+        clamp = lambda value: min(1,max(0,value))
+        amount = clamp(weight)**cut["power"]
+        look = cut["look"]
+        switch = cut["switch"]
+        reveal = float(p >= .5) if switch == "cut" else ease(clamp((p-.38)/.6) if switch == "late" else p)
+        saturation = look.get("sat",0) * amount
+        color = ImageColor.getrgb("#"+look.get("wash","000000"))
+        wash = look.get("washStrength",0) * amount
+        tables = []
+        for channel in range(3):
+            tint = 1 + (look.get("tint",[1,1,1])[channel]-1)*amount
+            for sample in range(256):
+                value = clamp((sample/255-.5)*(1+look.get("contrast",0)*amount)+.5)
+                value = clamp(value**(2**(look.get("gamma",0)*amount))*2**(look.get("gain",0)*amount)+look.get("lift",0)*amount)
+                if "levels" in look: value += (round(value*(look["levels"]-1))/(look["levels"]-1)-value)*amount
+                if "threshold" in look: value += (int(value>=look["threshold"])-value)*amount
+                if "solarize" in look and value >= 1-(1-look["solarize"])*amount: value += (1-2*value)*amount
+                value += (1-2*value)*look.get("invert",0)*amount
+                tables.append(round(255*clamp(value*tint*(1-wash)+color[channel]/255*wash)))
+        def grade(image):
+            if saturation:
+                image = Image.blend(image,image.convert("L").convert("RGB"),saturation)
+            return image.point(tables)
+        return Image.blend(grade(a),grade(b),reveal)
     if mode == "dip":
         field = Image.new("RGB", SIZE, "#" + cut["color"])
         midpoint = (1-cut["hold"])/2
@@ -196,9 +229,100 @@ def title_pose(recipe, progress):
     return values
 
 
+def title_motion_frame(base, recipe, settings, progress):
+    spec = TITLE_MOTION[settings["id"]]
+    plate = Image.blend(base, Image.new("RGB", SIZE, "#05141c"), .62).convert("RGBA")
+    layer = Image.new("RGBA", SIZE)
+    w, h = SIZE
+    font_size = recipe["size"] * h / 100
+    ink = ImageColor.getrgb(settings.get("tint", spec.get("color", recipe["color"])))
+    lines = recipe["sample"].split("\n") if spec["unit"] == "line" else [recipe["sample"]]
+    duration = spec["seconds"]
+    typing = spec.get("typing")
+    if typing:
+        parts = lines[0].splitlines(keepends=True) if typing == "lines" else list(lines[0])
+        lines[0] = "".join(parts[:int(len(parts)*progress)])
+        if spec.get("cursor"):
+            lines[0] += "▮" if typing == "lines" else "▏"
+    extra = spec["stagger"] * (len(lines) - 1)
+    clock = progress * (duration + extra)
+    phase = progress
+    width = 1
+    tilt = 0
+    for index, line in enumerate(lines):
+        p = max(0, min(1, (clock - spec["stagger"] * index) / duration))
+        phase = {"out": 1 - (1-p)**3, "in": p**3, "smooth": ease(p)}.get(spec["ease"],p)
+        def field(name, rest=0):
+            track = spec["tracks"].get(name)
+            if not track: return rest
+            for (a, start), (b, end) in zip(track, track[1:]):
+                if phase < b: return start + (end - start) * max(0, (phase-a)/(b-a))
+            return track[-1][1]
+        width = max(.01, field("width", 1))
+        tilt = field("tilt")
+        draw = ImageDraw.Draw(layer)
+        font_path = str(Path(FONT).with_name("DejaVuSansMono-Bold.ttf")) if recipe.get("visual", {}).get("font") == "mono" else FONT
+        font = ImageFont.truetype(font_path, max(1, round(font_size * field("scale", 1))))
+        x = w*((.2 if typing else .5)+recipe.get("x",0)/100+field("travel")) + field("x")*h/1080
+        anchor = "lm" if typing else "mm"
+        y = h*(.5+recipe["y"]/100) + (index-(len(lines)-1)/2) * font_size * 1.15
+        y += field("y") * h/1080 + field("rise") * font_size * 1.15
+        alpha = round(255 * max(0, min(1, field("alpha", 1))))
+        if field("shadow"):
+            draw.multiline_text((x, y+font_size*.15), line, font=font, fill=(23,16,20,round(alpha*field("shadow"))), anchor="mm")
+        rgb = field("rgb")
+        if rgb:
+            distance = max(1, round(rgb*6*h/1080))
+            for sign, color in [(-1,(255,50,85)),(1,(26,204,236))]:
+                draw.multiline_text((x+sign*distance,y),line,font=font,fill=(*color,round(alpha*rgb)),anchor="mm")
+        if spec.get("style") == "neon":
+            glow = Image.new("RGBA", SIZE)
+            ImageDraw.Draw(glow).multiline_text((x,y),line,font=font,fill=(*ink,round(alpha*.72*field("glow",1))),anchor="mm",stroke_width=1)
+            layer = Image.alpha_composite(layer,glow.filter(ImageFilter.GaussianBlur(1.9)))
+            draw = ImageDraw.Draw(layer)
+        draw.multiline_text((x,y),line,font=font,fill=(*ink,alpha),anchor=anchor)
+        blur = field("blur") * h/1080
+        if blur:
+            layer = layer.convert("RGBa").filter(ImageFilter.GaussianBlur(blur)).convert("RGBA")
+    if width != 1 or tilt:
+        cosine = max(.006,math.cos(math.radians(tilt)))
+        slope = math.sin(math.radians(tilt))/(.36*h)
+        cx, cy = w/2, h/2+.575*font_size
+        offset = cosine - slope*cy
+        matrix = (cosine/width/offset, cx*slope/offset, cx-cx*cosine/width/offset,
+                  0, (1+cy*slope)/offset, cy-cy/offset, 0, slope/offset)
+        layer = layer.transform(SIZE,Image.Transform.PERSPECTIVE,matrix,resample=Image.Resampling.BILINEAR)
+    shape = spec.get("shape")
+    if shape:
+        pixels = layer.load()
+        for y in range(h):
+            for x in range(w):
+                r,g,b,a = pixels[x,y]
+                if not a: continue
+                u,v = x/w,y/h
+                if shape == "wipe":
+                    amount = 1 if phase == 1 else int(0 < phase and u <= phase)
+                    if spec["phase"] == "exit": amount = 1 - amount
+                elif shape == "baseline": amount = int(v <= .5+font_size*.575/h)
+                elif shape == "scanlines": amount = 1 if v%.004 < .0024 else .44
+                elif shape == "spot":
+                    radius = .05+.95*phase
+                    amount = 1 if phase == 1 else max(0,min(1,(1-math.hypot((u-.05-.9*phase)/radius,(v-.5)/(1.5*radius)))/.25))
+                elif shape == "shine":
+                    gain = .85*max(0,1-abs(u+math.tan(math.radians(22))*(v-.5)-(1.32*phase-.16))/.14)
+                    r,g,b = (round(channel+(255-channel)*gain) for channel in (r,g,b))
+                    amount = 1
+                else:
+                    raise ValueError(f"Unknown text animation shader {shape}")
+                pixels[x,y] = r,g,b,round(a*amount)
+    return Image.alpha_composite(plate,layer).convert("RGB")
+
+
 def text_frame(base, recipe, progress):
     pose = title_pose(recipe, progress)
     visual = recipe.get("visual", {})
+    if visual.get("animation"):
+        return title_motion_frame(base, recipe, visual["animation"], progress)
     x, y = .5 + pose["x"]/100, .5 + pose["y"]/100
     size = recipe["size"] * SIZE[1] * pose["scale"] / 10000
     alpha = pose["opacity"]/100
@@ -375,9 +499,10 @@ def build(destination, require_complete=False):
                 operation, duration = record
                 recipe = dict(operation=operation, duration=duration)
                 spec = cut_specs.get(operation)
+                progress_steps = (0, .37, .53, 1) if spec and spec["mode"] == "grade" else (0, .3, .6, 1)
                 sample = [
                     cut_preview(a, b, spec, progress) if spec else transition_frame(a, b, operation, progress)
-                    for progress in (0, .3, .6, 1)
+                    for progress in progress_steps
                 ]
             elif kind == "text":
                 recipe = record

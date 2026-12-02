@@ -70,7 +70,7 @@ export function Presets({
   const search = query.trim().toLowerCase();
   const available = useMemo(() => entries.filter((entry) =>
     (!categoryFilter || entry.category === categoryFilter) &&
-    `${entry.id} ${entry.name} ${entry.category}`.toLowerCase().includes(search),
+    `${entry.id} ${entry.name} ${entry.category} ${entry.id.startsWith("ta") ? `t${entry.id.slice(2)}` : ""}`.toLowerCase().includes(search),
   ), [entries, categoryFilter, search]);
   const showOriginal = kind === "filter" && !search && !categoryFilter;
 

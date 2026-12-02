@@ -9,6 +9,24 @@ pub(crate) enum LibraryCut {
     Dip { color: String, hold: f64 },
     Blend { curve: String },
     Transform { curve: String, enter: Vec<[f64; 7]>, exit: Vec<[f64; 7]> },
+    Grade { power: f64, curve: String, switch: String, look: CutLook },
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct CutLook {
+    gain: Option<f64>,
+    lift: Option<f64>,
+    sat: Option<f64>,
+    gamma: Option<f64>,
+    contrast: Option<f64>,
+    levels: Option<f64>,
+    invert: Option<f64>,
+    solarize: Option<f64>,
+    threshold: Option<f64>,
+    tint: Option<[f64; 3]>,
+    wash: Option<String>,
+    wash_strength: Option<f64>,
 }
 
 pub(crate) fn lookup(kind: &str) -> Option<&'static LibraryCut> {
@@ -77,6 +95,11 @@ pub(crate) fn alpha(cut: &LibraryCut, duration: f64) -> Option<String> {
             format!("if(lte({p},0),0,if(gte({p},1),1,{coverage}))")
         }
         LibraryCut::Blend { curve } => if curve == "smooth" { smooth(&p) } else { p },
+        LibraryCut::Grade { switch, .. } => match switch.as_str() {
+            "cut" => format!("gte({p},.5)"),
+            "late" => smooth(&format!("clip(({p}-.38)/.6,0,1)")),
+            _ => smooth(&p),
+        },
         LibraryCut::Dip { hold, .. } => {
             let start = (1.0 + hold) / 2.0;
             format!("clip((({p})-{start})/(1-{start}),0,1)")
@@ -84,6 +107,56 @@ pub(crate) fn alpha(cut: &LibraryCut, duration: f64) -> Option<String> {
         LibraryCut::Slide { .. } | LibraryCut::Transform { .. } => return None,
     };
     Some(format!("geq=r='r(X,Y)':g='g(X,Y)':b='b(X,Y)':a='alpha(X,Y)*({alpha})'"))
+}
+
+pub(crate) fn color_filter(cut: &LibraryCut, duration: f64, start: f64) -> Option<String> {
+    let LibraryCut::Grade { power, curve, look, .. } = cut else { return None; };
+    let p = "ld(0)";
+    let wave = format!("sin(PI*{p})");
+    let phase = match curve.as_str() {
+        "flash" => format!("if(between({p},.44,.66),1,0)"),
+        "strobe" => format!("{wave}*(.16+.84*pow(abs(cos(PI*3*({p}-.1))),7))"),
+        "flicker" => format!("{wave}*(.27+.73*pow(cos(PI*2.3*{p}),2))"),
+        "pulse" => format!("{wave}*(.4+.6*pow(sin(PI*2*{p}),2))"),
+        "attack" => format!("max(0,1-abs({p}-.48)*if(lt({p},.48),2.25,2.0))"),
+        _ => wave,
+    };
+    let init = format!("st(0,clip((T-({start:.8}))/{duration:.8},0,1));st(1,pow(clip({phase},0,1),{power}))");
+    let amount = "ld(1)";
+    let wash = look.wash.as_deref().and_then(|color| u32::from_str_radix(color,16).ok());
+    let channel = |name, i| {
+        let sat = look.sat.unwrap_or(0.0);
+        let gain = look.gain.unwrap_or(0.0);
+        let lift = look.lift.unwrap_or(0.0);
+        let contrast = look.contrast.unwrap_or(0.0);
+        let gamma = look.gamma.unwrap_or(0.0);
+        let ink = look.tint.unwrap_or([1.0; 3])[i];
+        let raw = format!("{name}(X,Y)/255");
+        let mixed = format!("{raw}*(1-{sat}*{amount})+(0.2126*r(X,Y)+0.7152*g(X,Y)+0.0722*b(X,Y))/255*{sat}*{amount}");
+        let mut ops = format!("{init};st(2,{mixed});st(2,clip(pow(clip((ld(2)-.5)*(1+{contrast}*{amount})+.5,0,1),pow(2,{gamma}*{amount}))*pow(2,{gain}*{amount})+({lift})*{amount},0,1))");
+        if let Some(levels) = look.levels {
+            ops.push_str(&format!(";st(2,ld(2)*(1-{amount})+round(ld(2)*({levels}-1))/({levels}-1)*{amount})"));
+        }
+        if let Some(threshold) = look.threshold {
+            ops.push_str(&format!(";st(2,ld(2)*(1-{amount})+gte(ld(2),{threshold})*{amount})"));
+        }
+        if let Some(level) = look.solarize {
+            ops.push_str(&format!(";st(2,if(gte(ld(2),1-{}*{amount}),ld(2)+(1-2*ld(2))*{amount},ld(2)))",1.0-level));
+        }
+        if let Some(invert) = look.invert {
+            ops.push_str(&format!(";st(2,ld(2)+(1-2*ld(2))*{invert}*{amount})"));
+        }
+        ops.push_str(&format!(";st(2,ld(2)*(1+({})*{amount}))", ink-1.0));
+        if let Some(color) = wash {
+            let plate = ((color >> ((2-i)*8)) & 255) as f64 / 255.0;
+            let opacity = look.wash_strength.unwrap_or(0.0);
+            ops.push_str(&format!(";st(2,ld(2)*(1-{opacity}*{amount})+{plate}*{opacity}*{amount})"));
+        }
+        format!("{ops};255*clip(ld(2),0,1)")
+    };
+    let end = start + duration;
+    Some(format!("geq=r='{}':g='{}':b='{}':a='alpha(X,Y)':enable='gte(t,{start:.6})*lt(t,{end:.6})'",
+        channel("r", 0), channel("g", 1), channel("b", 2)))
 }
 
 

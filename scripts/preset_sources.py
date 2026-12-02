@@ -1,4 +1,4 @@
-"""Read the preset source plans and find which requested recipes can be built."""
+"""Read the requested libraries and check which presets can be built."""
 import argparse
 import json
 import os
@@ -9,6 +9,7 @@ import sys
 ROOT = Path(__file__).resolve().parents[1]
 SOURCE = ROOT / "preset-packs/v2"
 ANIMATED_TRANSITIONS = {"t023", "t024"}
+TEXT_ANIMATION_PLAN = SOURCE / "100-TEXT-ANIMATION-STYLES.md"
 
 
 def read_plan(pattern, kind, prefix, count):
@@ -27,6 +28,25 @@ def read_plan(pattern, kind, prefix, count):
     return entries
 
 
+def text_animation_entries():
+    entries = []
+    category = ""
+    for line in TEXT_ANIMATION_PLAN.read_text(encoding="utf-8").splitlines():
+        section = re.match(r"^## \d+ · (.+?) \(T\d{3}–T\d{3}\)$", line)
+        if section:
+            category = f"Text animation · {section[1]}"
+        item = re.match(r"^- \*\*T(\d{3}) · (.+?)\*\* — (.+)$", line)
+        if item:
+            entries.append(dict(id=f"ta{item[1]}", kind="text", name=item[2],
+                                category=category, description=item[3]))
+    if [entry["id"] for entry in entries] != [f"ta{index:03}" for index in range(1, 101)]:
+        raise ValueError("Incomplete 100-style text animation document")
+    return entries
+
+
+def text_motion_profiles():
+    return json.loads((ROOT / "src/text-animations.json").read_text(encoding="utf-8"))
+
 
 def load_sources():
     recipes = json.loads((SOURCE / "recipes.json").read_text(encoding="utf-8"))
@@ -36,12 +56,31 @@ def load_sources():
         if key in recipes["transition"]:
             raise ValueError(f"Duplicate compiled transition: {key}")
         recipes["transition"][key] = [key, definition["duration"]]
-    visual_fields = ("style","layout","align","font","plate","boxColor","reveal","revealTime","count","scrollPeriod","mask","axis","blurIn")
+    visual_fields = ("style","layout","align","font","plate","boxColor","reveal","revealTime","count","scrollPeriod","mask","axis","blurIn","animation")
     for key, definition in title_specs.items():
         if key in recipes["text"]:
             raise ValueError(f"Duplicate compiled title: {key}")
         visual = {field: definition.pop(field) for field in visual_fields if field in definition}
         recipes["text"][key] = {**definition, "visual": visual} if visual else definition
+    title_motion = text_motion_profiles()
+    animation_entries = [entry for entry in text_animation_entries() if entry["id"] in title_motion]
+    for entry in animation_entries:
+        key, name = entry["id"], entry["name"]
+        spec = title_motion[key]
+        if name != spec["name"] or key in recipes["text"]:
+            raise ValueError(f"Invalid title animation definition: {key}")
+        multilined = spec["unit"] == "line" or key == "ta044"
+        sample = "Look closer\nFollow the light\nFind the story" if multilined else name
+        if key == "ta083":
+            sample = "> cutlane preview\n  Loading footage\n  Ready"
+        recipes["text"][key] = dict(sample=sample, duration=4, size=8, x=0, y=0, color="#f5ebd4",
+                                    visual=dict(animation=dict(id=key)))
+        if key == "ta083":
+            recipes["text"][key]["visual"]["font"] = "mono"
+    for key, recipe in recipes["text"].items():
+        animation = recipe.get("visual", {}).get("animation")
+        if animation and animation["id"] not in title_motion:
+            raise ValueError(f"Unknown text animation for {key}: {animation['id']}")
     effect_specs = json.loads((ROOT / "src/preset-effects.json").read_text(encoding="utf-8"))
     for key, definition in effect_specs.items():
         if key in recipes["effect"]:
@@ -61,7 +100,7 @@ def load_sources():
             chain = f"{chain},{stage}" if chain else stage
         recipes["effect"][key] = [key, chain]
     plans = {
-        "text": read_plan("200-*.md", "text", "X", 200),
+        "text": read_plan("200-*.md", "text", "X", 200) + animation_entries,
         "effect": read_plan("500-EFFECTS-*.md", "effect", "E", 500),
         "transition": read_plan("500-TRANSITIONS-*.md", "transition", "T", 500),
         "animation": [], "filter": [],
@@ -84,9 +123,11 @@ def missing_presets(recipes, plans):
 def assert_complete(recipes, plans):
     missing = missing_presets(recipes, plans)
     total = sum(map(len, missing.values()))
-    if total:
+    pending_animation = [entry["id"] for entry in text_animation_entries() if entry["id"] not in recipes["text"]]
+    if total or pending_animation:
         detail = ", ".join(f"{kind}: {len(ids)}" for kind, ids in missing.items())
-        raise ValueError(f"The complete preset release needs {total} more recipes ({detail}).")
+        raise ValueError(f"The complete preset release needs {total} more original recipes ({detail}) "
+                         f"and {len(pending_animation)} more document text animations.")
 
 
 if __name__ == "__main__":
@@ -100,7 +141,7 @@ if __name__ == "__main__":
         print(error, file=sys.stderr)
         complete = False
     else:
-        print("All 1,200 requested preset IDs have a recipe.")
+        print("The original 1,200 preset IDs and all 100 document text animations have recipes.")
         complete = True
     if args.github_output:
         with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as output:

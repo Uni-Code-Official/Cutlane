@@ -6,11 +6,57 @@ type Dip = { mode: "dip"; color: string; hold: number };
 type Blend = { mode: "blend"; curve: string };
 type PoseKey = [number, number, number, number, number, number, number];
 type Transform = { mode: "transform"; curve: string; enter: number[][]; exit: number[][] };
-type Cut = Mask | Slide | Dip | Blend | Transform;
+type Grade = {
+  mode: "grade"; curve: string; power: number; switch: string;
+  look: {
+    gain?: number; lift?: number; sat?: number; gamma?: number; contrast?: number; levels?: number;
+    invert?: number; solarize?: number; threshold?: number; tint?: number[]; wash?: string; washStrength?: number;
+  };
+};
+type Cut = Mask | Slide | Dip | Blend | Transform | Grade;
 
 const cuts: Record<string, Cut> = records as Record<string, Cut>;
 export const cutVisual = (id?: string) => id ? cuts[id] : undefined;
 export const smoothstep = (p: number) => p * p * (3 - 2 * p);
+
+export function gradeOpacity(cut: Grade, p: number) {
+  if (cut.switch === "cut") return Number(p >= .5);
+  return smoothstep(cut.switch === "late" ? clamp((p - .38) / .6) : p);
+}
+
+export function cutGrade(cut: Cut | undefined, p: number) {
+  if (cut?.mode !== "grade" || p <= 0 || p >= 1) return undefined;
+  const wave = Math.sin(Math.PI * p);
+  let weight = wave;
+  switch (cut.curve) {
+    case "flash": weight = Number(p >= .44 && p <= .66); break;
+    case "strobe": weight *= .16 + .84 * Math.abs(Math.cos(3 * Math.PI * (p - .1))) ** 7; break;
+    case "flicker": weight *= .27 + .73 * Math.cos(2.3 * Math.PI * p) ** 2; break;
+    case "pulse": weight *= .4 + .6 * Math.sin(2 * Math.PI * p) ** 2; break;
+    case "attack": weight = 1 - Math.abs(p - .48) * (p < .48 ? 2.25 : 2); break;
+  }
+  const amount = clamp(weight) ** cut.power;
+  if (amount < .0001) return undefined;
+  const { look } = cut;
+  const channels = [0, 1, 2].map((channel) => {
+    const plate = look.wash ? parseInt(look.wash.slice(channel * 2, channel * 2 + 2), 16) / 255 : 0;
+    const wash = (look.washStrength ?? 0) * amount;
+    const contrast = 1 + (look.contrast ?? 0) * amount;
+    const gamma = 2 ** ((look.gamma ?? 0) * amount);
+    const brightness = 2 ** ((look.gain ?? 0) * amount);
+    const lift = (look.lift ?? 0) * amount;
+    const tint = 1 + ((look.tint?.[channel] ?? 1) - 1) * amount;
+    return Array.from({ length: 129 }, (_, i) => {
+      let value = clamp(clamp((i / 128 - .5) * contrast + .5) ** gamma * brightness + lift);
+      if (look.levels) value += (Math.round(value * (look.levels - 1)) / (look.levels - 1) - value) * amount;
+      if (look.threshold != null) value += (Number(value >= look.threshold) - value) * amount;
+      if (look.solarize != null && value >= 1 - (1 - look.solarize) * amount) value += (1 - 2 * value) * amount;
+      if (look.invert) value += (1 - 2 * value) * look.invert * amount;
+      return clamp(value * tint * (1 - wash) + plate * wash).toFixed(4);
+    }).join(" ");
+  });
+  return { saturation: 1 - (look.sat ?? 0) * amount, channels };
+}
 
 export function slideOffset(cut: Slide, progress: number, outgoing = false) {
   const p = cut.smooth ? smoothstep(progress) : progress;

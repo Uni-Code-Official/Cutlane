@@ -359,6 +359,8 @@ pub struct Project {
     pub width: u32,
     pub height: u32,
     pub fps: u32,
+    #[serde(default)]
+    pub reduce_text_motion: bool,
     pub assets: Vec<Asset>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub sequences: Vec<Sequence>,
@@ -958,7 +960,9 @@ impl Graph {
                 }
                 let default = library_text::Visual::default();
                 let visual = clip.text_visual.as_ref().unwrap_or(&default);
-                let font = provide_font(work, visual.font.as_deref() == Some("mono"))?;
+                let animation = visual.animation.as_ref().and_then(|settings|
+                    library_text::title_motion::Motion::new(settings, length, project.reduce_text_motion));
+                let font = provide_font(work, visual.font.as_deref() == Some("mono"), text)?;
                 let fontbase = h as f64 * clip.font_size.clamp(1.0, 30.0) / 100.0;
                 let clock = format!("(t-({start:.6}))");
                 let text_scale = motion(clip, &clock, clip.scale, |key| key.scale);
@@ -970,7 +974,8 @@ impl Graph {
                     format!("min(1,({length:.6}-{clock})/{:.6})", clip.fade_out)
                 } else { "1".into() };
                 let alpha = format!("clip(({opacity})/100,0,1)*clip(min({fade_in},{fade_out}),0,1)");
-                let color = library_text::hex(&clip.color).unwrap_or("FFFFFF");
+                let color = animation.as_ref().and_then(|effect| effect.tint())
+                    .or_else(|| library_text::hex(&clip.color)).unwrap_or("FFFFFF");
                 let x = motion(clip, &clock, clip.x.clamp(-150.0, 150.0), |k| k.x);
                 let y = motion(clip, &clock, clip.y.clamp(-150.0, 150.0), |k| k.y);
                 if let Some(plate) = visual.plate.as_deref().and_then(library_text::hex) {
@@ -982,17 +987,22 @@ impl Graph {
                 let stretch = library_text::stretch(visual, start);
                 let mask = library_text::mask(visual, start, length);
                 let blur = library_text::blur_in(visual, start, h);
-                let centered_text = rotating || stretch.is_some();
+                let animation_filters = animation.as_ref().map_or_else(Vec::new, |effect|
+                    effect.filters(start, from, to, fontbase / h as f64 * clip.scale / 100.0, h));
+                let centered_text = rotating || stretch.is_some() || !animation_filters.is_empty();
                 let isolated = centered_text || mask.is_some() || blur.is_some();
                 let source = if isolated {
                     let label = format!("title_layer{i}");
-                    graph.push(format!("color=c=black@0:s={w}x{h}:r={fps}:d={duration:.6},format=rgba[{label}]"));
+                    let seconds = to - from + 1.0 / fps as f64;
+                    graph.push(format!("color=c=black@0:s={w}x{h}:r={fps}:d={seconds:.6},format=rgba,setpts=PTS+({from:.6})/TB[{label}]"));
                     label
                 } else {
                     previous.clone()
                 };
                 let staggered = visual.reveal.as_deref() == Some("stagger");
-                let prefix_reveal = visual.reveal.is_some() && !staggered;
+                let line_units = animation.as_ref().is_some_and(|effect| effect.line_units());
+                let prefix_reveal = visual.reveal.is_some() && !staggered
+                    || animation.as_ref().is_some_and(|effect| effect.types_text());
                 let left = if prefix_reveal { "w*.2" } else { "(w-tw)/2" };
                 let mut x = if centered_text { left.to_owned() } else { format!("{left}+w*({x})/100") };
                 if let Some(period) = visual.scroll_period.filter(|value| (1.0..=30.0).contains(value)) {
@@ -1014,16 +1024,23 @@ impl Graph {
                 } else {
                     counter.as_deref().unwrap_or(text)
                 };
-                for (step, (prefix, from, until)) in library_text::steps(content, visual).into_iter().enumerate() {
+                let stages = animation.as_ref().and_then(|effect| effect.typing_steps(content))
+                    .unwrap_or_else(|| library_text::steps(content, visual).into_iter()
+                        .map(|(text, from, until)| (text, from, until, None)).collect());
+                for (step, (prefix, from, until, blink)) in stages.into_iter().enumerate() {
                     let mut active = format!("{enable}*gte({clock},{from:.6})");
                     if let Some(until) = until {
                         active.push_str(&format!("*lt({clock},{until:.6})"));
+                    }
+                    if let Some(visible) = blink {
+                        let relation = if visible { "lt" } else { "gte" };
+                        active.push_str(&format!("*{relation}(mod(max(0,{clock}),.64),.32)"));
                     }
                     let mut lines = vec![(prefix.as_ref(), 1.0, 0.0)];
                     if let Some((large, small)) = prefix.split_once('\n').filter(|_| visual.layout.as_deref() == Some("headline")) {
                         lines = vec![(large, 1.0, -0.29), (small, 0.55, 0.49)];
                     }
-                    if staggered {
+                    if staggered || line_units {
                         let values = prefix.split('\n');
                         let middle = values.clone().count().saturating_sub(1) as f64 / 2.0;
                         lines = values.enumerate().map(|(line, value)| (value, 1.0, (line as f64 - middle) * 1.15)).collect();
@@ -1031,19 +1048,53 @@ impl Graph {
                     let count = lines.len();
                     for (line, (part, size, down)) in lines.into_iter().enumerate() {
                         if part.is_empty() { continue; }
-                        let alpha = if staggered {
+                        let mut alpha = if staggered {
                             format!("{alpha}*({})", library_text::stagger_alpha(visual, line, count, &clock))
                         } else { alpha.clone() };
                         let textfile = format!("title{i}_{step}_{line}.txt");
                         fs::write(work.join(&textfile), part).map_err(str_error)?;
                         let baseline = fontbase * down;
-                        let passes = library_text::draw_passes(visual.style.as_deref(), color, fontbase * size);
+                        let motion_style = animation.as_ref().and_then(|effect| effect.style()).or(visual.style.as_deref());
+                        let mut px = x.clone();
+                        let mut py = y_offset.clone();
+                        let mut scale = text_scale.clone();
+                        let mut ghost = Vec::new();
+                        let mut glow = "1".to_owned();
+                        if let Some(effect) = &animation {
+                            let phase = effect.phase(&clock, if line_units { line } else { 0 }, if line_units { count } else { 1 });
+                            let field = |name, rest| effect.field(name, &phase, rest);
+                            if effect.has("alpha") { alpha.push_str(&format!("*clip({},0,1)", field("alpha", 1.0))); }
+                            if effect.has("scale") { scale = format!("({scale})*max(.001,{})", field("scale", 1.0)); }
+                            if effect.has("x") { px.push_str(&format!("+h*({})/1080", field("x", 0.0))); }
+                            if effect.has("travel") { px.push_str(&format!("+w*({})", field("travel", 0.0))); }
+                            if effect.has("y") { py.push_str(&format!("+h*({})/1080", field("y", 0.0))); }
+                            if effect.has("rise") { py.push_str(&format!("+{fontbase}*1.15*({})", field("rise", 0.0))); }
+                            if effect.has("shadow") {
+                                let dim = field("shadow", 0.0);
+                                ghost.push(("0x171014", "0".into(), format!("{fontbase}*.15"), format!("0.9*clip({dim},0,1)")));
+                            }
+                            if effect.has("rgb") {
+                                let shift = field("rgb", 0.0);
+                                let level = format!("clip({shift},0,1)");
+                                ghost.push(("0xFF3255", format!("-6*h*({shift})/1080"), "0".into(), level.clone()));
+                                ghost.push(("0x1ACCEC", format!("6*h*({shift})/1080"), "0".into(), level));
+                            }
+                            if effect.has("glow") { glow = format!("clip({},0,1)", field("glow", 1.0)); }
+                        }
+                        let fontsize = format!("max(1,{fontbase}*{size}*({scale})/100)");
+                        let common = format!("drawtext=textfile={textfile}:fontfile={font}:expansion={expansion}:text_align={alignment}:fontsize='{fontsize}'");
+                        for (fill, dx, dy, level) in ghost {
+                            draws.push(format!("{common}:fontcolor={fill}:alpha='({alpha})*({level})':x='{px}+({dx})':y='(h-th)/2+{py}+({baseline})+({dy})':enable='{active}'"));
+                        }
+                        let halo_size = animation.as_ref().map_or(1.0, |effect| effect.halo_size());
+                        let passes = library_text::draw_passes(motion_style, color, fontbase * size * halo_size);
                         for (pass, (fill, style, dx, dy)) in passes.iter().enumerate() {
                             let box_style = if clip.text_box == Some(true) && pass == 0 {
                                 format!(":box=1:boxcolor={box_color}:boxborderw={}", (fontbase * 0.11).round().max(1.0))
                             } else { String::new() };
-                            let outline = if clip.text_outline == Some(true) && visual.style.is_none() { ":borderw=2:bordercolor=black" } else { "" };
-                            draws.push(format!("drawtext=textfile={textfile}:fontfile={font}:expansion={expansion}:text_align={alignment}:fontsize='max(1,{fontbase}*{size}*({text_scale})/100)':fontcolor={fill}{box_style}{outline}{style}:alpha='{alpha}':x='{x}+({dx})':y='(h-th)/2+{y_offset}+({baseline})+({dy})':enable='{active}'"));
+                            let outline = if clip.text_outline == Some(true) && motion_style.is_none() { ":borderw=2:bordercolor=black" } else { "" };
+                            let halo = if motion_style == Some("neon") && pass + 1 < passes.len() { &glow } else { "1" };
+                            draws.push(format!("{common}:fontcolor={fill}{box_style}{outline}{style}:alpha='({alpha})*({halo})':x='{px}+({dx})':y='(h-th)/2+{py}+({baseline})+({dy})':enable='{active}'"));
                         }
                     }
                 }
@@ -1051,6 +1102,7 @@ impl Graph {
                     continue;
                 }
                 if let Some(stretch) = stretch { draws.push(stretch); }
+                draws.extend(animation_filters);
                 if rotating {
                     let angle = motion(clip, &clock, clip.rotation, |key| key.rotation);
                     draws.push(format!("rotate=angle='({angle})*PI/180':c=none"));
@@ -1063,7 +1115,7 @@ impl Graph {
                         format!("W*({})/100", motion(clip, &clock, clip.x.clamp(-150.0, 150.0), |k| k.x))
                     } else { "0".to_owned() };
                     let offset_y = if centered_text { format!("H*({y})/100") } else { "0".to_owned() };
-                    graph.push(format!("[{previous}][title_render{i}]overlay=x='{offset_x}':y='{offset_y}':format=auto:enable='{enable}'[stage{i}]"));
+                    graph.push(format!("[{previous}][title_render{i}]overlay=x='{offset_x}':y='{offset_y}':format=auto:eof_action=pass:repeatlast=0:enable='{enable}'[stage{i}]"));
                 } else {
                     graph.push(format!("[{source}]{}[stage{i}]", draws.join(",")));
                 }
@@ -1245,6 +1297,9 @@ impl Graph {
                 let visual_start = start - head_hold;
                 let library_cut = transition.as_ref().and_then(|cut| library_cuts::lookup(&cut.kind).map(|look| (cut, look)));
                 if let Some((cut, look)) = library_cut {
+                    if let Some(filter) = library_cuts::color_filter(look, cut.duration, 0.0) {
+                        edits.push(filter);
+                    }
                     if let Some(filter) = library_cuts::transform(look, cut.duration, 0.0, false, w, h) {
                         edits.push(filter);
                     }
@@ -1263,6 +1318,9 @@ impl Graph {
                     if let Some(look) = library_cuts::lookup(&cut.kind) {
                         let overlap = cut.duration * if cut.centered() { 0.5 } else { 1.0 };
                         let cut_start = start + length - overlap - visual_start;
+                        if let Some(filter) = library_cuts::color_filter(look, cut.duration, cut_start) {
+                            edits.push(filter);
+                        }
                         if let Some(filter) = library_cuts::transform(look, cut.duration, cut_start, true, w, h) {
                             edits.push(filter);
                         }
@@ -1371,8 +1429,16 @@ impl Graph {
     }
 }
 
-fn provide_font(work: &Path, mono: bool) -> Result<&'static str> {
-    let file = if mono { "font-mono.ttf" } else { "font.ttf" };
+fn provide_font(work: &Path, mono: bool, text: &str) -> Result<&'static str> {
+    let (file, windows_font, script_font) = if text.chars().any(|c| matches!(c as u32, 0x0900..=0x097f)) {
+        ("font-devanagari.ttf", "Nirmala.ttf", "/usr/share/fonts/truetype/noto/NotoSansDevanagari-Regular.ttf")
+    } else if text.chars().any(|c| matches!(c as u32, 0x0e00..=0x0e7f)) {
+        ("font-thai.ttf", "LeelawUI.ttf", "/usr/share/fonts/truetype/noto/NotoSansThai-Regular.ttf")
+    } else if mono {
+        ("font-mono.ttf", "consola.ttf", "/usr/share/fonts/truetype/dejavu/DejaVuSansMono.ttf")
+    } else {
+        ("font.ttf", "segoeui.ttf", "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf")
+    };
     let target = work.join(file);
     if target.is_file() {
         return Ok(file);
@@ -1382,9 +1448,10 @@ fn provide_font(work: &Path, mono: bool) -> Result<&'static str> {
         .unwrap_or_else(|| PathBuf::from("C:/Windows"))
         .join("Fonts");
     for font in [
-        windows.join(if mono { "consola.ttf" } else { "segoeui.ttf" }),
+        windows.join(windows_font),
+        PathBuf::from(script_font),
         windows.join("arial.ttf"),
-        PathBuf::from(if mono { "/usr/share/fonts/truetype/dejavu/DejaVuSansMono.ttf" } else { "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf" }),
+        PathBuf::from("/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf"),
     ] {
         if font.is_file() {
             fs::copy(font, &target).map_err(str_error)?;

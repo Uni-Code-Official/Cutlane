@@ -1,9 +1,13 @@
 use serde::{Deserialize, Serialize};
 use std::borrow::Cow;
 
+#[path = "title_motion.rs"]
+pub(crate) mod title_motion;
+
 #[derive(Default, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct Visual {
+    pub animation: Option<title_motion::Settings>,
     pub style: Option<String>,
     pub layout: Option<String>,
     pub align: Option<String>,

@@ -26,6 +26,8 @@ import {
   type TimelineAddress,
 } from "./sequences";
 import { Select } from "./select";
+import { TitleMotionControls } from "./title-motion-controls";
+import { titleAnimation } from "./title-motion";
 import {
   AudioLines,
   ChevronDown,
@@ -651,6 +653,10 @@ function Inspector({
         )}
         {tab === "Motion" && (
           <>
+            {isText && clip.textVisual?.animation && <TitleMotionControls
+              animation={clip.textVisual.animation}
+              onChange={(animation) => patch({ textVisual: { ...clip.textVisual, animation } })}
+            />}
             {clip.assetId && track?.kind === "video" &&
               (clip.visualFadeIn || clip.visualFadeOut || clip.zoomIn || clip.zoomOut) ? (
                 <>
@@ -1908,6 +1914,29 @@ function App() {
     const entry = presets.find("text", id);
     const recipe = presets.recipe("text", id);
     if (!entry || !recipe) return;
+    const titleMotion = recipe.visual?.animation;
+    const profile = titleAnimation(titleMotion?.id);
+    const active = titleMotion && !target ? project.clips.find((clip) => clip.id === selected) : undefined;
+    const lane = active && project.tracks.find((track) => track.id === active.trackId);
+    if (titleMotion && profile && active && lane?.kind === "text") {
+      if (lane.locked) {
+        setNotice("Unlock the text track to change its animation.");
+        return;
+      }
+      patchClip(active.id, { textVisual: {
+        ...active.textVisual,
+        reveal: undefined, mask: undefined, axis: undefined, blurIn: undefined,
+        font: recipe.visual?.font ?? active.textVisual?.font,
+        animation: titleMotion,
+      } }, false);
+      setPanel("Motion");
+      setPlaying(false);
+      const frame = profile.phase === "exit"
+        ? Math.max(.5, active.length - profile.seconds * .55)
+        : profile.seconds * .45;
+      seek(active.start + Math.min(frame, active.length * .98));
+      return;
+    }
     const x = recipe.x ?? 0;
     const y = recipe.y ?? 0;
     const motion = recipe.motion;
@@ -1933,10 +1962,13 @@ function App() {
       ...entrance,
     }, target, before);
     const opening = recipe.visual?.revealTime;
-    if (motion || opening !== undefined) {
-      const preview = motion === "crawl" || motion === "roll" ? recipe.duration / 2 : opening ?? 0.4;
-      position.current = at + Math.min(preview, recipe.duration / 2);
+    if (motion || opening !== undefined || profile) {
+      const preview = profile
+        ? (profile.phase === "exit" ? recipe.duration - profile.seconds * .5 : profile.seconds * .6)
+        : motion === "crawl" || motion === "roll" ? recipe.duration / 2 : opening ?? 0.4;
+      position.current = at + Math.min(preview, recipe.duration * .98);
       setTime(position.current);
+      if (profile) setPanel("Motion");
     }
   }
 
@@ -4376,6 +4408,14 @@ function App() {
                         <option key={fps}>{fps}</option>
                       ))}
                     </Select>
+                  </label>
+                  <label className="field">
+                    <span>Reduce text motion</span>
+                    <input type="checkbox" checked={!!project.reduceTextMotion}
+                      onChange={(event) => {
+                        const reduceTextMotion = event.currentTarget.checked;
+                        commit((p) => ({ ...p, reduceTextMotion }));
+                      }} />
                   </label>
                   <button
                     className="primary wide"

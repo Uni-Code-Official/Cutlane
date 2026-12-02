@@ -553,7 +553,7 @@ fn library_titles_and_centered_cuts_render_to_video() {
         use std::convert::TryFrom;
         <[u8; 3]>::try_from(&image[3 * (320 * y + x)..][..3]).unwrap()
     };
-    for kind in ["t020", "t041", "t062", "t068", "t076"] {
+    for kind in ["t020", "t041", "t062", "t068", "t076", "t424"] {
         let a = clip("a", "visual", "red", 0., 1.);
         let mut b = clip("b", "visual", "blue", 1., 1.);
         b["transition"] = json!({"from":"a","kind":kind,"duration":0.8,"centered":true});
@@ -582,6 +582,9 @@ fn library_titles_and_centered_cuts_render_to_video() {
         let during = frame(&tools,"0.99",&output);
         if kind == "t020" {
             assert!(pixel(&during, 157, 90).iter().all(|channel| *channel < 30));
+        } else if kind == "t424" {
+            let [r, g, b] = pixel(&during, 157, 90);
+            assert!(g > 200 && r.abs_diff(b) > 170);
         } else {
             let mut colors = [0,0];
             for x in (32..288).step_by(16) {
@@ -594,6 +597,28 @@ fn library_titles_and_centered_cuts_render_to_video() {
             assert!(colors.iter().all(|count| *count > 0), "{kind} {colors:?}");
         }
     }
+}
+
+#[test]
+fn document_title_motion_preserves_the_readable_hold() {
+    let work = tempfile::tempdir().unwrap();
+    let tools = Ffmpeg::locate(None);
+    let mut title = clip("title", "text", "unused", 0.1, 1.2);
+    title["text"] = json!("Fade-in");
+    title["fontSize"] = json!(12);
+    title["textVisual"] = json!({"animation":{"id":"ta001","delay":0.2,"speed":0.5}});
+    let project: Project = serde_json::from_value(json!({
+        "version":1,"name":"Text animation hold","width":320,"height":240,"fps":30,
+        "assets":[],"tracks":[track("text","text")],"clips":[title]
+    })).unwrap();
+    let output = work.path().join("title-motion.mp4");
+    export_project(&tools, &project, &output, "fast", None, &AtomicBool::new(false), |_| {}).unwrap();
+    let peak = |time| frame(&tools,time,&output).into_iter().filter(|&channel| channel > 225).count();
+    assert_eq!(peak("0.12"), 0);
+    assert!(peak("0.81") > 100);
+    let first = peak("0.81");
+    let later = peak("1.20");
+    assert!(first.abs_diff(later) < first / 10, "{first} versus {later}");
 }
 
 #[test]

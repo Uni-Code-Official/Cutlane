@@ -1,0 +1,71 @@
+import { Select } from "./select";
+import { titleAnimation, type MotionOrder, type TitleAnimation } from "./title-motion";
+
+export function TitleMotionControls({ animation, onChange }: {
+  animation: TitleAnimation;
+  onChange: (next: TitleAnimation | undefined) => void;
+}) {
+  const profile = titleAnimation(animation.id);
+  if (!profile) return null;
+  const edit = (next: Partial<TitleAnimation>) => onChange({ ...animation, ...next });
+  const slider = (name: string, key: "strength" | "speed" | "stagger" | "delay" | "amount",
+    value: number, min: number, max: number, step: number,
+  ) => (
+    <label className="field title-motion-slider">
+      <span>{name}</span>
+      <input type="range" min={min} max={max} step={step} value={value}
+        onChange={(event) => edit({ [key]: Number(event.currentTarget.value) })} />
+      <output>{Number(value.toFixed(2))}</output>
+    </label>
+  );
+  const amount = profile.adjust;
+  const direction = profile.direction === "horizontal" ? ["Left to right", "Right to left"]
+    : profile.direction === "vertical" ? ["Down", "Up"] : ["Bottom edge", "Top edge"];
+  return <>
+    <div className="section-label">{profile.name}</div>
+    {slider("Strength", "strength", animation.strength ?? 1, 0, 2, .05)}
+    {slider("Speed", "speed", animation.speed ?? 1, .25, 4, .05)}
+    {slider("Delay (s)", "delay", animation.delay ?? 0, 0, 10, .01)}
+    {profile.unit !== "block" && <>
+      {slider("Stagger (s)", "stagger", animation.stagger ?? profile.stagger, 0, 2, .01)}
+      <label className="field">
+        <span>Order</span>
+        <Select value={animation.order ?? "forward"} onChange={(value) => edit({ order: value as MotionOrder })}>
+          <option value="forward">Top to bottom</option>
+          <option value="reverse">Bottom to top</option>
+          <option value="center">Center out</option>
+          <option value="random">Random</option>
+        </Select>
+      </label>
+      {animation.order === "random" && <label className="field">
+        <span>Random seed</span>
+        <input type="number" min={0} max={65535} value={animation.seed ?? 0}
+          onChange={(event) => edit({ seed: Math.min(65535, Math.max(0, Math.trunc(Number(event.currentTarget.value)))) })} />
+      </label>}
+    </>}
+    {profile.direction && <label className="field">
+      <span>{profile.direction === "hinge" ? "Hinge edge" : "Direction"}</span>
+      <Select value={animation.reverse ? "reverse" : "forward"} onChange={(value) => edit({ reverse: value === "reverse" })}>
+        <option value="forward">{direction[0]}</option>
+        <option value="reverse">{direction[1]}</option>
+      </Select>
+    </label>}
+    {amount && slider(amount.label, "amount", animation.amount ?? amount.default, amount.min, amount.max, amount.step)}
+    {profile.tint && <label className="field">
+      <span>Tint</span>
+      <input type="color" value={animation.tint ?? profile.color ?? "#ffffff"}
+        onChange={(event) => edit({ tint: event.currentTarget.value })} />
+    </label>}
+    {profile.cursor && <label className="field">
+      <span>Cursor</span>
+      <Select value={animation.cursor ?? (profile.typing === "lines" ? "block" : "bar")}
+        onChange={(value) => edit({ cursor: value as TitleAnimation["cursor"] })}>
+        <option value="bar">Bar</option>
+        <option value="block">Block</option>
+        <option value="underline">Underline</option>
+        <option value="none">Hidden</option>
+      </Select>
+    </label>}
+    <button className="wide" onClick={() => onChange(undefined)}>Remove text animation</button>
+  </>;
+}

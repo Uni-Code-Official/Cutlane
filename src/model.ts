@@ -236,6 +236,7 @@ export type Project = {
   width: number;
   height: number;
   fps: number;
+  reduceTextMotion?: boolean;
   assets: Asset[];
   sequences?: Sequence[];
   tracks: Track[];
