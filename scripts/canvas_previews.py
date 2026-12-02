@@ -15,7 +15,7 @@ from PIL import Image
 from preset_sources import ROOT
 
 
-def render(recipes, plate=None):
+def render(recipes, plate=None, next_plate=None):
     if not recipes:
         return {}
     chrome = os.environ.get("CUTLANE_CHROME") or shutil.which("google-chrome") or shutil.which("chromium")
@@ -32,11 +32,13 @@ def render(recipes, plate=None):
                        cwd=ROOT, check=True, capture_output=True)
         payload = json.dumps(recipes, ensure_ascii=False).replace("<", "\\u003c")
         plate_tag = ""
-        if plate is not None:
+        for name, picture in (("preset-plate", plate), ("preset-next", next_plate)):
+            if picture is None:
+                continue
             pixels = BytesIO()
-            plate.save(pixels, "PNG")
+            picture.save(pixels, "PNG")
             png = base64.b64encode(pixels.getvalue()).decode("ascii")
-            plate_tag = f'<img id="preset-plate" src="data:image/png;base64,{png}" hidden>'
+            plate_tag += f'<img id="{name}" src="data:image/png;base64,{png}" hidden>'
         page = work / "preview.html"
         page.write_text('<!doctype html><meta charset="UTF-8"><body>\n'
                         f'<script type="application/json" id="title-recipes">{payload}</script>'

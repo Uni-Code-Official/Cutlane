@@ -327,12 +327,12 @@ pub async fn start_export(
                             frames = stage.frames()?;
                             break;
                         }
-                        if stage.stalled() { return Err("Text animation rendering stopped responding.".into()); }
+                        if stage.stalled() { return Err("Preset frame rendering stopped responding.".into()); }
                         let (written, total) = stage.progress();
                         if written != last {
                             last = written;
                             publish("running", 0.25 * written as f64 / total as f64,
-                                Some(format!("Rendering title frames · {written}/{total}")));
+                                Some(format!("Rendering preset frames · {written}/{total}")));
                         }
                     }
                     std::thread::sleep(std::time::Duration::from_millis(120));

@@ -1,3 +1,4 @@
+import { ScenePreview } from "./scene-preview";
 import { frameType } from "./frame-effects";
 import { useFramePreview } from "./frame-preview";
 import presetEffects from "./preset-effects.json";
@@ -16,13 +17,14 @@ import { titleAnimation, titleMotionMask, titleMotionStyle, typedTitle } from ".
 import { TitlePreview } from "./title-preview";
 import { titleTiming } from "./title-timing";
 import { geometryFor, geometryAudio, SpatialFilters } from "./spatial-effect";
-import { cutEdit, cutField, cutGrade, cutMask, cutVisual, fieldOpacity, gradeOpacity, mixWeights, slideOffset, smoothstep, transformPose } from "./preset-cut-preview";
+import { cutEdit, cutScene, cutField, cutGrade, cutMask, cutVisual, fieldOpacity, gradeOpacity, mixWeights, slideOffset, smoothstep, transformPose } from "./preset-cut-preview";
 import { paintChroma, sampleFrameColor } from "./chroma";
 import { activeGrades, GradeEffects } from "./grade";
 import { MoveDiagonal2, Pipette } from "lucide-react";
 import { maskAlphaAt, previewMatte } from "./mask";
 import { MaskHandles, type MaskEdit } from "./mask-handles";
 import {
+  Fragment,
   useEffect,
   useMemo,
   useId,
@@ -896,7 +898,10 @@ export function Viewer({
               }
               const asset = assets.get(clip.assetId ?? "");
               if (!asset) return null;
-              return (
+              const cutStart=clip.start-(cut?.centered ? cut.duration/2 : 0);
+              const sceneActive=!picking && !track.hidden && cut && cutScene(cut.kind) && time>=Math.max(cutStart,entry.from)
+                && time<Math.min(cutStart+cut.duration,entry.to);
+              return <Fragment key={key}>
                 <Stream
                   key={key}
                   hitKey={key}
@@ -923,7 +928,8 @@ export function Viewer({
                   quality={quality}
                   sampleLook={selected === owner ? sampleLook : undefined}
                 />
-              );
+                {sceneActive && <ScenePreview project={project} layers={entries} incoming={entry} time={time} />}
+              </Fragment>;
             })(),
           })),
           !!bypassGrade,

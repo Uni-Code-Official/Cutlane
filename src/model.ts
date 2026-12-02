@@ -65,6 +65,7 @@ export type CutTransition = {
   matteAsset?: string;
   matteText?: string;
   matteShape?: Mask;
+  scene?: { anchor?: [number,number]; target?: [number,number]; track?: Key[] };
 };
 export const keyChannels: KeyChannel[] = [
   "x",

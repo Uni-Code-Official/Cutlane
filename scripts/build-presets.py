@@ -586,7 +586,10 @@ def build(destination, require_complete=False):
     programs = {key: dict(program=True, duration=3.4) for key, spec in effect_specs.items() if spec.get("program")}
     programs.update({key: dict(program=True, cut=True, duration=spec["duration"]) for key, spec in cut_specs.items() if spec.get("program")})
     raster = {key: dict(raster=True) for key, spec in effect_specs.items() if spec.get("frame")}
-    pictures = render_canvas_previews({**advanced, **programs, **raster}, art("color") if raster else None)
+    scenes = {key: dict(scene=spec["scene"], duration=spec["duration"])
+              for key, spec in cut_specs.items() if spec.get("scene")}
+    pictures = render_canvas_previews({**advanced, **programs, **raster, **scenes},
+                                      art("color") if raster or scenes else None, art("photo") if scenes else None)
     destination.mkdir(parents=True, exist_ok=True)
     names = {
         "chapter-card": "Chapter Card · Simple", "iris-open": "Iris Open", "center-wipe": "Center Wipe",
@@ -634,10 +637,13 @@ def build(destination, require_complete=False):
                 recipe = dict(operation=operation, duration=duration)
                 spec = cut_specs.get(operation)
                 progress_steps = (0, .37, .53, 1) if spec and spec["mode"] == "grade" else (0, .3, .6, 1)
-                sample = [
-                    cut_preview(a, b, spec, progress, effect_specs) if spec else transition_frame(a, b, operation, progress)
-                    for progress in progress_steps
-                ]
+                if key in scenes:
+                    sample = [image.convert("RGB") for image in pictures[key]]
+                else:
+                    sample = [
+                        cut_preview(a, b, spec, progress, effect_specs) if spec else transition_frame(a, b, operation, progress)
+                        for progress in progress_steps
+                    ]
                 if key in programs:
                     sample = [Image.alpha_composite(base.convert("RGBA"), overlay).convert("RGB")
                               for base, overlay in zip(sample, pictures[key])]

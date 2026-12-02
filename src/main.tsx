@@ -1,3 +1,4 @@
+import { SceneCutControls } from "./scene-cut-controls";
 import { FrameControls } from "./frame-controls";
 import { frameType } from "./frame-effects";
 import {
@@ -31,7 +32,7 @@ import { Select } from "./select";
 import { TitleMotionControls } from "./title-motion-controls";
 import { titleAnimation } from "./title-motion";
 import { trackPoint } from "./point-tracking";
-import { cutEdit, cutVisual } from "./preset-cut-preview";
+import { isEditorialCut, cutScene, cutEdit, cutVisual } from "./preset-cut-preview";
 import { TransitionMatteControls, initialMatte } from "./transition-matte-controls";
 import {
   AudioLines,
@@ -2449,6 +2450,27 @@ function App() {
     setClipSelection(item.id);
   }
 
+  async function followCutPoint(clip: Clip) {
+    const transition=clip.transition;
+    const source=project.clips.find(({id})=>id===transition?.from);
+    const asset=project.assets.find(({id})=>id===source?.assetId);
+    const url=asset?.kind==="video" && io.mediaUrl(asset.path);
+    const mode=cutScene(transition?.kind);
+    if(!transition || !source || !url || busy || (mode!=="object" && mode!=="target")) return;
+    const from=Math.max(0,source.length-Math.max(.55,transition.duration));
+    const anchor=transition.scene?.anchor ?? [.5,.5];
+    const probe={ ...source, start:source.start+from,length:source.length-from,
+      keys:[], x:(anchor[0]-.5)*100,y:(anchor[1]-.5)*100,scale:100 };
+    const epoch=projectEpoch.current;
+    setPlaying(false);
+    await withBusy("Tracking transition anchor",async ()=>{
+      const result=await trackPoint(url,probe,source,project.width,project.height,project.fps);
+      if(projectEpoch.current!==epoch) return;
+      const keys=result.keys.map((key)=>({...key,at:key.at+from}));
+      patchClip(clip.id,{transition:{ ...transition,scene:{...transition.scene,track:keys}}},false);
+    });
+  }
+
   function applyTransition(
     id: string,
     kind: CutTransition["kind"] | "remove",
@@ -2479,16 +2501,18 @@ function App() {
       return;
     }
     const legacy = !!previous && !previous.centered;
-    const step = legacy ? 1 / project.fps : 2 / project.fps;
+    const editorial = isEditorialCut(kind);
+    const step = editorial || legacy ? 1 / project.fps : 2 / project.fps;
     const max = Math.floor(
       Math.min(incoming.length / 2, outgoing.length / 2, 5) / step,
     ) * step;
-    if (kind !== "remove" && max < step) {
+    if (kind !== "remove" && !editorial && max < step) {
       setNotice("These clips are too short for a transition.");
       return;
     }
     const length = kind === "remove"
       ? 0
+      : editorial ? step
       : clamp(Math.round((duration ?? previous?.duration ?? 0.6) / step) * step, step, max);
     if (previous?.kind === kind && Math.abs(previous.duration - length) < 0.0001) return;
     const shift = legacy ? endOf(outgoing) - (edit ? 0 : length) - incoming.start : 0;
@@ -3691,7 +3715,11 @@ function App() {
                       incoming={transitionClip}
                       change={(matte) => patchClip(transitionClip.id,{ transition:{ ...transitionClip.transition!,...matte } },false)}
                     />
-                    <label className="field">
+                    <SceneCutControls clip={transitionClip} project={project}
+                      change={(delta)=>patchClip(transitionClip.id,{transition:{...transitionClip.transition!,...delta}},false)}
+                      editClip={(id,delta)=>patchClip(id,delta,false)}
+                      track={()=> { void followCutPoint(transitionClip); }} />
+                    {!isEditorialCut(transitionClip.transition.kind) && <label className="field">
                       <span>Duration (s)</span>
                       <input
                         type="number"
@@ -3715,7 +3743,7 @@ function App() {
                           if (e.key === "Enter") e.currentTarget.blur();
                         }}
                       />
-                    </label>
+                    </label>}
                     <button className="subtle wide" onClick={() => {
                       const cut = transitionClip.transition!;
                       const from = transitionClip.start - (cut.centered ? cut.duration / 2 : 0);

@@ -1,3 +1,5 @@
+import { makeSceneReader } from "./scene-reader";
+import { cutScene } from "./preset-cut-preview";
 import { makeFrameReader } from "./frame-reader";
 import { invoke } from "@tauri-apps/api/core";
 import { animationScale, opacityAt, poseAt, renderClips, type Project, type RenderClip } from "./model";
@@ -59,9 +61,12 @@ export async function prepareExportTitles(project: Project, start: ExportStart) 
   for (const plan of start.titles) {
     const item = layers.find(({ clip }) => clip.id === plan.clipId && Math.abs(clip.start-plan.origin) < .000001);
     if (!item) throw new Error("An animated preset is missing from the export timeline.");
-    const timing = titleTiming(project,layers,item);
+    const timing = item.track.kind === "text" ? titleTiming(project,layers,item) : undefined;
     const rasterSource=plan.raster && project.assets.find((asset)=>asset.id===item.clip.assetId);
     if (plan.raster && !rasterSource) throw new Error("The source for a frame effect is offline.");
+    const sceneMode=!plan.raster && cutScene(item.cut?.kind);
+    const scene=sceneMode ? makeSceneReader(project,layers,item,720) : undefined;
+    if(sceneMode && !scene) throw new Error("A transition source is offline.");
     const raster=rasterSource ? makeFrameReader(rasterSource,project.assets,canvas.width,canvas.height,project.fps,720) : undefined;
     const reactive = item.clip.effects.some((effect) => programUsesAudio(effectProgram(effect)))
       || programUsesAudio(cutProgram(item.cut?.kind));
@@ -99,6 +104,10 @@ export async function prepareExportTitles(project: Project, start: ExportStart) 
         if (raster) {
           await raster.paint(item.clip,time);
           ctx.drawImage(raster.picture,0,0,canvas.width,canvas.height);
+        } else if (scene && item.cut && time >= (item.cut.centered ? -item.cut.duration/2 : 0) &&
+            time < item.cut.duration*(item.cut.centered ? .5 : 1)) {
+          await scene.paint(time+plan.origin);
+          ctx.drawImage(scene.picture,0,0,canvas.width,canvas.height);
         } else if (item.track.kind === "text") paintAdvancedTitle(ctx,item.clip,Math.max(0,time),timing);
         else drawOverlay(ctx,item,time,project.fps,reactive ? audioAt(project,layers,time + plan.origin) : undefined);
         const png = "convertToBlob" in canvas
@@ -115,6 +124,7 @@ export async function prepareExportTitles(project: Project, start: ExportStart) 
       await flush();
     } finally {
       raster?.dispose();
+      scene?.dispose();
     }
   }
 }

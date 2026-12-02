@@ -24,6 +24,7 @@ pub(crate) enum LibraryCut {
         surfaces: Option<[super::spatial_effect::Geometry; 2]>,
         program: Option<String>,
         print: Option<String>,
+        scene: Option<String>,
         audio: Option<String>,
     },
 }
@@ -53,7 +54,7 @@ pub(crate) fn lookup(kind: &str) -> Option<&'static LibraryCut> {
 }
 
 pub(crate) fn has_program(kind: &str) -> bool {
-    matches!(lookup(kind), Some(LibraryCut::Field { program: Some(_), .. }))
+    matches!(lookup(kind), Some(LibraryCut::Field { program: Some(_), .. } | LibraryCut::Field { scene: Some(_), .. }))
 }
 
 pub(crate) fn edit(kind: &str) -> Option<&'static str> {

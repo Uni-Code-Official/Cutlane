@@ -97,6 +97,8 @@ pub struct CutTransition {
     pub matte_text: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub matte_shape: Option<masks::Mask>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scene: Option<serde_json::Value>,
 }
 
 impl CutTransition {

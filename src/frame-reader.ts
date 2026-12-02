@@ -97,7 +97,7 @@ export function makeFrameReader(asset: Asset, assets: Asset[], width: number, he
         if (!activeAssets.has(id)) { input.dispose(); mapReaders.delete(id); }
       }
       time = Math.max(0,Math.min(time,clip.length-1/(fps*4)));
-      if (prepareHistory && frameHistoryNeeded(ids) && (memory.at === undefined || time < memory.at || time-memory.at > .20)) {
+      if (prepareHistory && frameHistoryNeeded(ids) && (memory.previous.length === 0 || memory.at === undefined || time < memory.at || time-memory.at > .20)) {
         memory=resetMemory();
         for (let n=7;n>=1;n--) {
           const at = time-n/fps;

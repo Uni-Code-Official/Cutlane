@@ -7,7 +7,7 @@ type Slide = { mode: "slide"; x: number; y: number; push: boolean; smooth: boole
 type Dip = { mode: "dip"; color: string; hold: number };
 type Blend = { mode: "blend"; curve: string };
 export type LumaCut = { mode: "luma"; reverse: boolean; soft: number; span: number; blend: number; source?: string };
-type Edit = { mode: "edit"; action: "jump" | "lead" | "tail" | "bridge" | "freeze" | "beat" };
+type Edit = { mode: "edit"; action: "jump" | "lead" | "tail" | "bridge" | "freeze" | "beat" | "match" | "smash" | "time" | "action" | "eyeline" };
 type Mix = { mode: "mix"; formula: "additive" | "channels" };
 type PoseKey = [number, number, number, number, number, number, number];
 type Transform = { mode: "transform"; curve: string; enter: number[][]; exit: number[][] };
@@ -23,15 +23,25 @@ type Field = {
   blur?: number[]; pan?: number[]; spin?: number;
   surfaces?: Geometry[];
   print?: string;
+  scene?: string;
   audio?: string;
 };
 type Cut = Mask | Slide | Dip | Blend | LumaCut | Edit | Mix | Transform | Grade | Field;
 
 const cuts: Record<string, Cut> = records as Record<string, Cut>;
 export const cutVisual = (id?: string) => id ? cuts[id] : undefined;
+export function cutScene(id?: string) {
+  const cut = cutVisual(id);
+  return cut?.mode === "field" ? cut.scene : undefined;
+}
 export function cutEdit(id?: string) {
   const cut = cutVisual(id);
   return cut?.mode === "edit" ? cut.action : undefined;
+}
+
+export function isEditorialCut(id?: string) {
+  const action = cutEdit(id);
+  return action !== undefined && ["match","smash","time","action","eyeline"].includes(action);
 }
 
 export function mixWeights(cut: Cut | undefined, progress: number, outgoing = false) {
