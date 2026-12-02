@@ -50,7 +50,7 @@ jobs:
             gh release view "$tag" --json assets --jq '.assets[].name' > "$RUNNER_TEMP/cutlane-assets"
             assets=()
             for path in preset-release/"$kind"/*; do
-              if ! rg --fixed-strings --line-regexp --quiet "${path##*/}" "$RUNNER_TEMP/cutlane-assets"; then
+              if ! grep -Fqx -- "${path##*/}" "$RUNNER_TEMP/cutlane-assets"; then
                 assets+=("$path")
               fi
             done
