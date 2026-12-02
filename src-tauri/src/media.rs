@@ -7,6 +7,8 @@ mod grading;
 #[path = "library_cuts.rs"]
 mod library_cuts;
 use library_cuts::LibraryCut;
+#[path = "spatial_effect.rs"]
+mod spatial_effect;
 
 #[path = "library_text.rs"]
 mod library_text;
@@ -721,6 +723,7 @@ fn grade(brightness: f64, contrast: f64, saturation: f64) -> String {
 #[derive(Deserialize)]
 struct LibraryEffect {
     filters: Vec<String>,
+    geometry: Option<spatial_effect::Geometry>,
     #[serde(default)]
     glow: Vec<Glow>,
 }
@@ -757,6 +760,9 @@ fn visual_filters(look: &str, effects: &[String]) -> Vec<String> {
     for effect in effects {
         if let Some(record) = library_effects().get(effect) {
             filters.extend(record.filters.iter().cloned());
+            if let Some(geometry) = &record.geometry {
+                filters.push(geometry.filter("T", "1"));
+            }
             continue;
         }
         let filter = match effect.as_str() {
@@ -814,7 +820,7 @@ fn render_effects(
     enable: Option<&str>,
 ) -> String {
     let append = |graph: &mut Vec<String>, source: &str, filter: &str, output: &str| {
-        let clause = enable.map_or_else(String::new, |expression| {
+        let clause = enable.filter(|_| !filter.starts_with("format=")).map_or_else(String::new, |expression| {
             let separator = if filter.contains('=') { ':' } else { '=' };
             format!("{separator}enable='{expression}'")
         });
@@ -852,6 +858,42 @@ fn render_effects(
         }
     }
     source
+}
+
+fn transition_field(cut: &LibraryCut, duration: f64, start: f64, height: u32, outgoing: bool) -> Vec<String> {
+    let LibraryCut::Field { effect, rate, power, blur, pan, spin, surfaces, .. } = cut else { return Vec::new(); };
+    let progress = |clock| format!("clip(({clock}-({start:.8}))/{duration:.8},0,1)");
+    let weight = |clock| format!("pow(max(0,sin(PI*{})),{power})", progress(clock));
+    let end = start + duration;
+    let enable = format!(":enable='gte(t,{start:.8})*lt(t,{end:.8})'");
+    let mut filters = Vec::new();
+    if let Some(field) = effect.as_ref().and_then(|id| library_effects().get(id)).and_then(|record| record.geometry.as_ref()) {
+        let warp = field.filter(&format!("{rate}*{}", progress("T")), &weight("T"));
+        filters.push(format!("{warp}{enable}"));
+    }
+    if pan.is_some() || spin.is_some() {
+        let direction = if outgoing { 1.0 } else { -1.0 };
+        let canvas = spatial_effect::Geometry::camera(
+            pan.unwrap_or_default().map(|value| value * direction),
+            spin.unwrap_or_default() * direction,
+        );
+        let warp = canvas.filter("0", &weight("T"));
+        filters.push(format!("{warp}{enable}"));
+    }
+    if let Some([exit, enter]) = surfaces {
+        let face = if outgoing { exit } else { enter };
+        let warp = face.filter(&progress("T"), "1");
+        filters.push(format!("{warp}{enable}"));
+    }
+    if let Some([horizontal,vertical])=blur {
+        let amount=weight("t");
+        for band in 1..=3 {
+            let size=|width| ((width as f64*height as f64*band as f64/3240.0).round() as u32).clamp(1,180);
+            filters.push(format!("avgblur=sizeX={}:sizeY={}:planes=7:enable='gt(t,{start:.8})*lt(t,{end:.8})*gt({amount},{})*lte({amount},{})'",
+                size(*horizontal),size(*vertical),(band-1) as f64/3.0,band as f64/3.0));
+        }
+    }
+    filters
 }
 
 fn slide_position(x: &mut String, y: &mut String, at: f64, duration: f64, direction: (f64, f64), smooth: bool, outgoing: bool) {
@@ -1035,7 +1077,28 @@ impl Graph {
                     if frames.first != first { return Err("Text animation timing changed during export.".into()); }
                     let input = inputs.len();
                     inputs.push((frames.path.clone(), InputMode::FrameSequence));
-                    graph.push(format!("[{input}:v:0]format=rgba,settb=1/{fps},setpts=PTS+{first}[animatedtitle{i}]"));
+                    let configured = clip.text_visual.as_ref().and_then(|visual| visual.animation.as_ref());
+                    let backdrop = configured.and_then(library_text::title_motion::backdrop);
+                    if let Some(backdrop) = backdrop {
+                        let opacity = if backdrop == "frost" { 0.38 } else { 0.27 };
+                        graph.push(format!("[{input}:v:0]format=rgba,settb=1/{fps},setpts=PTS+{first},split=2[ink{i}][glassmask{i}]"));
+                        graph.push(format!("[glassmask{i}]alphaextract[glassalpha{i}]"));
+                        graph.push(format!("[{previous}]split=2[glassbase{i}][glasscopy{i}]"));
+                        let glass = if backdrop == "frost" {
+                            "gblur=sigma=6:steps=2".into()
+                        } else {
+                            let (distortion, speed) = match backdrop { "prism" => (0.037, 0.4), "water" => (0.030, 4.8), _ => (0.016, 0.65) };
+                            let sample = |channel| format!("{channel}(X+W*{distortion}*sin(Y/H*36+T*{speed}),Y+H*{distortion}*cos(X/W*29-T*{speed}))");
+                            format!("geq=r='{}':g='{}':b='{}'", sample("r"), sample("g"), sample("b"))
+                        };
+                        graph.push(format!("[glasscopy{i}]{glass}[refracted{i}]"));
+                        graph.push(format!("[refracted{i}][glassalpha{i}]alphamerge[stained{i}]"));
+                        graph.push(format!("[glassbase{i}][stained{i}]overlay=eof_action=pass:repeatlast=0:format=auto:enable='{enable}'[glass{i}]"));
+                        graph.push(format!("[ink{i}]colorchannelmixer=aa={opacity}[animatedtitle{i}]"));
+                        previous = format!("glass{i}");
+                    } else {
+                        graph.push(format!("[{input}:v:0]format=rgba,settb=1/{fps},setpts=PTS+{first}[animatedtitle{i}]"));
+                    }
                     graph.push(format!("[{previous}][animatedtitle{i}]overlay=eof_action=pass:repeatlast=0:format=auto:enable='{enable}'[stage{i}]"));
                     previous = format!("stage{i}");
                     continue;
@@ -1380,6 +1443,7 @@ impl Graph {
                 let visual_start = start - head_hold;
                 let library_cut = transition.as_ref().and_then(|cut| library_cuts::lookup(&cut.kind).map(|look| (cut, look)));
                 if let Some((cut, look)) = library_cut {
+                    edits.extend(transition_field(look, cut.duration, 0.0, h, false));
                     if let Some(filter) = library_cuts::color_filter(look, cut.duration, 0.0) {
                         edits.push(filter);
                     }
@@ -1401,6 +1465,7 @@ impl Graph {
                     if let Some(look) = library_cuts::lookup(&cut.kind) {
                         let overlap = cut.duration * if cut.centered() { 0.5 } else { 1.0 };
                         let cut_start = start + length - overlap - visual_start;
+                        edits.extend(transition_field(look, cut.duration, cut_start, h, true));
                         if let Some(filter) = library_cuts::color_filter(look, cut.duration, cut_start) {
                             edits.push(filter);
                         }

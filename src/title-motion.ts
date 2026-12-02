@@ -33,6 +33,7 @@ export type Profile = {
   seconds: number;
   unit: "block" | "line" | "word" | "letter";
   renderer?: "canvas";
+  backdrop?: "prism" | "clear" | "frost" | "water";
   options?: MotionOption[];
   speech?: boolean;
   stagger: number;

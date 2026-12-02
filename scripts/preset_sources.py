@@ -5,6 +5,7 @@ import os
 from pathlib import Path
 import re
 import sys
+from spatial_effects import spatial_filter
 
 ROOT = Path(__file__).resolve().parents[1]
 SOURCE = ROOT / "preset-packs/v2"
@@ -94,8 +95,12 @@ def load_sources():
     for key, definition in effect_specs.items():
         if key in recipes["effect"]:
             raise ValueError(f"Duplicate compiled effect: {key}")
-        parts = [f"{filter_spec}{':' if '=' in filter_spec else '='}enable='gte(t,0)'"
-                 for filter_spec in definition["filters"]]
+        native = [*definition["filters"]]
+        if definition.get("geometry"):
+            native.append(spatial_filter(definition["geometry"]))
+        parts = [filter_spec if filter_spec.startswith("format=") else
+                 f"{filter_spec}{':' if '=' in filter_spec else '='}enable='gte(t,0)'"
+                 for filter_spec in native]
         chain = ",".join(parts)
         for index, glow in enumerate(definition.get("glow", [])):
             name = f"glow{index}"

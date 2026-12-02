@@ -1,9 +1,11 @@
 import { paintAdvancedTitle } from "../src/title-canvas";
 import { titleAnimation } from "../src/title-motion";
+import type { TitleAnimation } from "../src/title-motion";
 import type { Clip } from "../src/model";
 
 const source = JSON.parse(document.getElementById("title-recipes")!.textContent!) as Record<string, {
-  sample: string; size: number; duration: number; color: string;
+  sample: string; size: number; duration: number; color: string; x?: number; y?: number;
+  visual: { animation: TitleAnimation; font?: "mono" };
 }>;
 const canvas = document.createElement("canvas");
 canvas.width = 160;
@@ -11,10 +13,10 @@ canvas.height = 90;
 const ctx = canvas.getContext("2d")!;
 const output: Record<string,string[]> = {};
 for (const [id, recipe] of Object.entries(source)) {
-  const profile = titleAnimation(id)!;
+  const profile = titleAnimation(recipe.visual.animation.id)!;
   const clip: Clip = { id, trackId:"titles", label:id, text:recipe.sample, start:0, source:0, length:recipe.duration, rate:1,
-    x:0, y:0, scale:100, rotation:0, opacity:100, volume:100, fit:"contain", look:"none", effects:[],
-    fadeIn:0, fadeOut:0, keys:[], fontSize:recipe.size, color:recipe.color, textVisual:{animation:{id}} };
+    x:recipe.x ?? 0, y:recipe.y ?? 0, scale:100, rotation:0, opacity:100, volume:100, fit:"contain", look:"none", effects:[],
+    fadeIn:0, fadeOut:0, keys:[], fontSize:recipe.size, color:recipe.color, textVisual:recipe.visual };
   const units = profile.unit === "line" ? recipe.sample.split("\n").length
     : profile.unit === "word" ? recipe.sample.trim().split(/\s+/).length
     : profile.unit === "letter" ? recipe.sample.replace(/\s/g,"").length : 1;

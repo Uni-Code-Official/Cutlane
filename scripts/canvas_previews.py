@@ -48,7 +48,9 @@ def render(recipes):
     output = {}
     for key, values in frames.items():
         images = [Image.open(BytesIO(base64.b64decode(frame))).convert("RGBA") for frame in values]
-        if len({image.tobytes() for image in images}) < 2 or not any(image.getchannel("A").getbbox() for image in images):
-            raise ValueError(f"Text animation {key} did not produce a visible animated preview.")
+        visible = any(image.getchannel("A").getbbox() for image in images)
+        animated = len({image.tobytes() for image in images}) >= 2
+        if not visible or key.startswith("ta") and not animated:
+            raise ValueError(f"Text preset {key} did not produce the expected preview.")
         output[key] = images
     return output

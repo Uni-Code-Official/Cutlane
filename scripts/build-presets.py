@@ -13,6 +13,7 @@ from PIL import Image, ImageColor, ImageDraw, ImageFilter, ImageFont, ImageOps
 
 from preset_sources import ANIMATED_TRANSITIONS, ROOT, assert_complete, load_sources, text_motion_profiles
 from canvas_previews import render as render_canvas_previews
+from spatial_effects import spatial_filter
 SIZE = (160, 90)
 COLUMNS = 5
 TILES_PER_ATLAS = 50
@@ -148,10 +149,78 @@ def warp_transition_sample(image, keys, p, smooth):
     return output
 
 
-def cut_preview(a, b, cut, p):
+def filter_sample(image, chain):
+    width, height = SIZE
+    pixel_format = "rgba" if image.mode == "RGBA" else "rgb24"
+    output = subprocess.run(
+        [FFMPEG, "-v", "error", "-filter_threads", "1", "-f", "rawvideo", "-pixel_format", pixel_format,
+         "-video_size", f"{width}x{height}", "-i", "pipe:0", "-vf", chain,
+         "-frames:v", "1", "-threads", "1", "-pix_fmt", pixel_format, "-f", "rawvideo", "pipe:1"],
+        input=image.tobytes(), capture_output=True,
+    )
+    if output.returncode or len(output.stdout) != width * height * len(image.getbands()):
+        raise ValueError(f"Cannot render preset preview: {output.stderr.decode(errors='replace')}")
+    return Image.frombytes(image.mode, SIZE, output.stdout)
+
+
+def matte_sample(source, filters):
+    backing = Image.new("RGBA", SIZE, "#20283b")
+    paint = ImageDraw.Draw(backing)
+    for row in range(0, SIZE[1], 10):
+        for col in range((row // 10 % 2) * 10, SIZE[0], 20):
+            paint.rectangle((col, row, col + 9, row + 9), fill="#43546b")
+    matte = Image.new("L", SIZE)
+    draw = ImageDraw.Draw(matte)
+    draw.rounded_rectangle((20, 12, 139, 77), radius=13, fill=255)
+    for x, y, radius in ((55, 42, 2), (82, 30, 2), (92, 60, 1), (106, 57, 3), (120, 31, 1)):
+        draw.ellipse((x - radius, y - radius, x + radius, y + radius), fill=0)
+    foreground = source.convert("RGBA")
+    foreground.putalpha(matte)
+    return Image.alpha_composite(backing, filter_sample(foreground, filters)).convert("RGB")
+
+
+def composite_cut(outgoing, incoming, reveal):
+    plate = Image.alpha_composite(Image.new("RGBA", SIZE, "black"), outgoing)
+    if incoming is not None:
+        if reveal < 1:
+            incoming.putalpha(incoming.getchannel("A").point(lambda value: round(value * reveal)))
+        plate = Image.alpha_composite(plate, incoming)
+    return plate.convert("RGB")
+
+
+def cut_preview(a, b, cut, p, effect_specs):
     if p <= 0: return a
     if p >= 1: return b
     mode = cut["mode"]
+    if mode == "field":
+        if "surfaces" in cut:
+            out, incoming = cut["surfaces"]
+            def face(image, shape):
+                return filter_sample(image.convert("RGBA"), "format=gbrap," + spatial_filter(shape, str(p)))
+            return composite_cut(face(a, out), face(b, incoming), 1)
+        amount = math.sin(math.pi * p) ** cut["power"]
+        parts = ["format=gbrap"]
+        if cut.get("effect"):
+            field = effect_specs[cut["effect"]]["geometry"]
+            parts.append(spatial_filter(field, str(p * cut["rate"]), str(amount)))
+        if cut.get("blur"):
+            band = math.ceil(amount * 3) / 3
+            width, height = [max(1, round(value * SIZE[1] * band / 1080)) for value in cut["blur"]]
+            parts.append(f"avgblur=sizeX={width}:sizeY={height}:planes=7")
+        blend_at = cut["fade"]
+        reveal = float(p >= .5) if blend_at == "cut" else ease(max(0, (p - .38) / .6) if blend_at == "late" else p)
+        def plate(image, direction):
+            chain = parts.copy()
+            if cut.get("pan") or cut.get("spin"):
+                dx, dy = (value * direction for value in cut.get("pan", [0, 0]))
+                turn = f"{cut.get('spin', 0) * direction}*PI/180"
+                camera = {
+                    "x": f"clip(.5+(u-.5)*cos({turn})+(v-.5)*sin({turn})+({dx}),0,.9999)",
+                    "y": f"clip(.5+(v-.5)*cos({turn})-(u-.5)*sin({turn})+({dy}),0,.9999)",
+                }
+                chain.insert(2 if cut.get("effect") else 1, spatial_filter(camera, "0", str(amount)))
+            return filter_sample(image.convert("RGBA"), ",".join(chain))
+        return composite_cut(plate(a, 1), plate(b, -1) if reveal else None, reveal)
     if mode == "grade":
         weight = math.sin(math.pi*p)
         curve = cut["curve"]
@@ -467,7 +536,7 @@ def build(destination, require_complete=False):
     a, b, motion, photo = (art(name) for name in ("color", "photo", "motion", "coast"))
     effect_specs = json.loads((ROOT / "src/preset-effects.json").read_text(encoding="utf-8"))
     moving_effects = {key for key, definition in effect_specs.items()
-                      if definition.get("particles") or definition.get("pulse")}
+                      if definition.get("particles") or definition.get("pulse") or definition.get("geometry", {}).get("dynamic")}
     atlases = {}
     for kind, definitions in recipes.items():
         index = {entry["id"]: entry for entry in plans[kind]}
@@ -505,7 +574,7 @@ def build(destination, require_complete=False):
                 spec = cut_specs.get(operation)
                 progress_steps = (0, .37, .53, 1) if spec and spec["mode"] == "grade" else (0, .3, .6, 1)
                 sample = [
-                    cut_preview(a, b, spec, progress) if spec else transition_frame(a, b, operation, progress)
+                    cut_preview(a, b, spec, progress, effect_specs) if spec else transition_frame(a, b, operation, progress)
                     for progress in progress_steps
                 ]
             elif kind == "text":
@@ -522,7 +591,7 @@ def build(destination, require_complete=False):
                 else:
                     operation, filters = record
                 recipe = dict(operation=operation, duration=4)
-                sample = filtered("color", filters, frames)
+                sample = [matte_sample(a, filters)] if effect_specs.get(key, {}).get("matte") else filtered("color", filters, frames)
             if key not in index:
                 if not name:
                     raise ValueError(f"Unknown preset {kind}/{key}")

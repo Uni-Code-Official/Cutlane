@@ -553,7 +553,7 @@ fn library_titles_and_centered_cuts_render_to_video() {
         use std::convert::TryFrom;
         <[u8; 3]>::try_from(&image[3 * (320 * y + x)..][..3]).unwrap()
     };
-    for kind in ["t020", "t041", "t062", "t068", "t076", "t424"] {
+    for kind in ["t020", "t041", "t050", "t062", "t068", "t076", "t151", "t156", "t424"] {
         let a = clip("a", "visual", "red", 0., 1.);
         let mut b = clip("b", "visual", "blue", 1., 1.);
         b["transition"] = json!({"from":"a","kind":kind,"duration":0.8,"centered":true});

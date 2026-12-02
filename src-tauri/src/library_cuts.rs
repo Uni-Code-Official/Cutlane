@@ -10,6 +10,16 @@ pub(crate) enum LibraryCut {
     Blend { curve: String },
     Transform { curve: String, enter: Vec<[f64; 7]>, exit: Vec<[f64; 7]> },
     Grade { power: f64, curve: String, switch: String, look: CutLook },
+    Field {
+        effect: Option<String>,
+        rate: f64,
+        power: f64,
+        fade: String,
+        blur: Option<[u32; 2]>,
+        pan: Option<[f64; 2]>,
+        spin: Option<f64>,
+        surfaces: Option<[super::spatial_effect::Geometry; 2]>,
+    },
 }
 
 #[derive(Deserialize)]
@@ -97,6 +107,12 @@ pub(crate) fn alpha(cut: &LibraryCut, duration: f64) -> Option<String> {
         LibraryCut::Blend { curve } => if curve == "smooth" { smooth(&p) } else { p },
         LibraryCut::Grade { switch, .. } => match switch.as_str() {
             "cut" => format!("gte({p},.5)"),
+            "late" => smooth(&format!("clip(({p}-.38)/.6,0,1)")),
+            _ => smooth(&p),
+        },
+        LibraryCut::Field { fade, .. } => match fade.as_str() {
+            "cut" => format!("gte({p},.5)"),
+            "faces" => format!("gt({p},0)"),
             "late" => smooth(&format!("clip(({p}-.38)/.6,0,1)")),
             _ => smooth(&p),
         },

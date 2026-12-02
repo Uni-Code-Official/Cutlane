@@ -57,6 +57,7 @@ struct Profile {
     typing: Option<String>,
     cursor: Option<bool>,
     renderer: Option<String>,
+    backdrop: Option<String>,
 }
 
 fn profiles() -> &'static HashMap<String, Profile> {
@@ -67,6 +68,10 @@ fn profiles() -> &'static HashMap<String, Profile> {
 
 pub(crate) fn canvas_title(settings: &Settings) -> bool {
     profiles().get(&settings.id).is_some_and(|profile| profile.renderer.as_deref() == Some("canvas"))
+}
+
+pub(crate) fn backdrop(settings: &Settings) -> Option<&'static str> {
+    profiles().get(&settings.id)?.backdrop.as_deref()
 }
 
 pub(crate) type TextStage<'a> = (Cow<'a, str>, f64, Option<f64>, Option<bool>);

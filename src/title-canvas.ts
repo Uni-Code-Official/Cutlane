@@ -1,6 +1,7 @@
 import { opacityAt, poseAt, type Clip } from "./model";
 import { easeTitle, orderIndex, titleAnimation, typingUnits, type Profile } from "./title-motion";
 import { drawTitleTrace } from "./title-traces";
+import { paintOriginalTitle } from "./original-title";
 
 export type CanvasContext = CanvasRenderingContext2D | OffscreenCanvasRenderingContext2D;
 export type TitleTiming = { previous?: string; beats?: number[] };
@@ -98,7 +99,8 @@ export function paintAdvancedTitle(ctx: CanvasContext, clip: Clip, time: number,
   if (!settings || profile?.renderer !== "canvas") return;
   const text = (clip.text ?? clip.label).slice(0,1000);
   if (!text.trim()) return;
-  const id = Number(settings.id.slice(2));
+  const originalPreset = settings.id.startsWith("x");
+  const id = Number(settings.id.slice(originalPreset ? 1 : 2));
   const width = ctx.canvas.width, height = ctx.canvas.height;
   const px = height / 1080;
   const pose = poseAt(clip, time);
@@ -145,7 +147,7 @@ export function paintAdvancedTitle(ctx: CanvasContext, clip: Clip, time: number,
   const right = Math.max(...units.map((g) => g.x + g.width / 2));
   const top = Math.min(...units.map((g) => g.y)) - size * .62;
   const bottom = Math.max(...units.map((g) => g.y)) + size * .62;
-  const duration = (id === 23 ? n("cycle") / 30 : profile.seconds) / speed;
+  const duration = (!originalPreset && id === 23 ? n("cycle") / 30 : profile.seconds) / speed;
   const stagger = settings.stagger ?? profile.stagger;
   const holdStart = Math.max(0, clip.length - .5);
   const total = duration + delay + (id === 25 ? 0 : stagger * (count - 1));
@@ -198,6 +200,12 @@ export function paintAdvancedTitle(ctx: CanvasContext, clip: Clip, time: number,
   if (clip.textBox && ![35,51,59,98].includes(id))
     box(ctx,left-size*.18,top-size*.05,right-left+size*.36,bottom-top+size*.1,size*.15,clip.textVisual?.boxColor ?? "#171720d9");
   if (!strength) { drawAll(); ctx.restore(); return; }
+  if (originalPreset) {
+    paintOriginalTitle({ ctx, id, glyphs: units, size, ink, px, time, age, progress: eased, width, height,
+      left, right, top, bottom, text, numeric: n, option: s, draw });
+    ctx.restore();
+    return;
+  }
 
   function reveal(glyph: Glyph, p: number, direction: string, travel: number) {
     ctx.save();

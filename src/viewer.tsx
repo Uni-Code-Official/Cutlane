@@ -1,11 +1,13 @@
 import presetEffects from "./preset-effects.json";
 import { ParticlePreview, particleFields } from "./preset-particles";
 import { GlowFilters, glowLayers } from "./preset-glow";
+import { MatteFilters, matteLayers } from "./preset-matte";
 import { revealText, staggerAlpha, titleAxes, titleFocus, titleMaskStyle, titleStyle } from "./preset-text";
 import { titleAnimation, titleMotionMask, titleMotionStyle, typedTitle } from "./title-motion";
 import { TitlePreview } from "./title-preview";
 import { titleTiming } from "./title-timing";
-import { cutGrade, cutMask, cutVisual, gradeOpacity, slideOffset, smoothstep, transformPose } from "./preset-cut-preview";
+import { geometryFor, SpatialFilters } from "./spatial-effect";
+import { cutField, cutGrade, cutMask, cutVisual, fieldOpacity, gradeOpacity, slideOffset, smoothstep, transformPose } from "./preset-cut-preview";
 import { paintChroma, sampleFrameColor } from "./chroma";
 import { activeGrades, GradeEffects } from "./grade";
 import { MoveDiagonal2, Pipette } from "lucide-react";
@@ -45,20 +47,32 @@ function effectFilter(id: string, offset: number) {
   return record?.css ?? effects.find((item) => item.id === id)?.css;
 }
 const effectBackground = (ids: string[]) => ids.map((id) => libraryEffects[id]?.overlay).filter(Boolean).reverse().join(",");
+const spatialLayers = (ids: string[], time: number) => ids.flatMap((id, index) => {
+  const field = geometryFor(id);
+  return field ? [{ field,id:`${id}-${index}`,time,strength:1 }] : [];
+});
+const spatialUrl = (prefix: string, id: string, index: number) =>
+  geometryFor(id) ? `url("#${prefix}-${id}-${index}")` : undefined;
 
 function OverlayEffect({ clip, time, width, height }: { clip: Clip; time: number; width: number; height: number }) {
   const id = useId();
   const glows = useMemo(() => glowLayers(clip.effects), [clip.effects]);
+  const mattes = useMemo(() => matteLayers(clip.effects), [clip.effects]);
   const particles = useMemo(() => particleFields(clip.effects), [clip.effects]);
   const filter = [
-    ...clip.effects.map((effect, index) =>
-      glows.some((glow) => glow.index === index) ? `url("#${id}-${index}")` : effectFilter(effect, time)),
+    ...clip.effects.flatMap((effect, index) => [
+      glows.some((glow) => glow.index === index) ? `url("#${id}-${index}")` : effectFilter(effect, time),
+      spatialUrl(id,effect,index),
+      mattes.some((matte) => matte.index === index) ? `url("#${id}-matte-${index}")` : undefined,
+    ]),
     looks.find((look) => look.id === clip.look)?.css,
   ].filter(Boolean).join(" ");
   const background = effectBackground(clip.effects);
   if (!filter && !background && !particles.length) return null;
   return <>
     <GlowFilters layers={glows} prefix={id} />
+    <MatteFilters layers={mattes} prefix={id} ratio={width / height} />
+    <SpatialFilters layers={spatialLayers(clip.effects,time)} prefix={id} />
     <div className="viewer-effect" style={{ backdropFilter: filter || undefined, background: background || undefined }} />
     <ParticlePreview fields={particles} time={time} width={width} height={height} />
   </>;
@@ -129,6 +143,7 @@ function Stream({
   const filterId = useId();
   const glowId = useId();
   const glows = useMemo(() => glowLayers(clip.effects), [clip.effects]);
+  const mattes = useMemo(() => matteLayers(clip.effects), [clip.effects]);
   const particles = useMemo(() => particleFields(clip.effects), [clip.effects]);
   const glowFilters = !sampling && glows.length ? <GlowFilters layers={glows} prefix={glowId} /> : null;
   const grades = useMemo(
@@ -154,6 +169,34 @@ function Stream({
   const exitP = outgoingCut
     ? clamp((offset - clip.length) / outgoingCut.duration + (outgoingCut.centered ? .5 : 1), 0, 1)
     : 0;
+  const fields = !sampling && visible
+    ? [cutField(cut, progress), cutField(exit, exitP, true)].filter((entry) => entry !== undefined)
+    : [];
+  const fieldLayers = fields.flatMap(({ id, time, strength, camera, cameraId, surface, progress }, index) => {
+    const field = id ? geometryFor(id) : undefined;
+    return [
+      ...(field ? [{ field, id: `cut-field-${id}-${index}`, time, strength }] : []),
+      ...(camera ? [{ field: camera, id: `cut-camera-${cameraId}-${index}`, time: 0, strength }] : []),
+      ...(surface ? [{
+        field: surface, id: `cut-face-${transition?.kind ?? "none"}-${outgoingCut?.kind ?? "none"}-${index}`, time: progress, strength: 1,
+      }] : []),
+    ];
+  });
+  const blurs = fields.flatMap(({ blur, strength }, index) => {
+    if (!blur) return [];
+    const band = Math.ceil(strength * 3) / 3;
+    return [{
+      id: `${filterId}-cut-blur-${index}`,
+      x: Math.max(1, Math.round(blur[0] * height * band / 1080)) / (width * Math.sqrt(3)),
+      y: Math.max(1, Math.round(blur[1] * height * band / 1080)) / (height * Math.sqrt(3)),
+    }];
+  });
+  const deformation = !sampling && visible
+    ? <>
+      <SpatialFilters layers={[...spatialLayers(clip.effects, local), ...fieldLayers]} prefix={filterId} />
+      <MatteFilters layers={mattes} prefix={filterId} ratio={width / height} />
+    </>
+    : null;
   const exiting = exit?.mode === "slide" && exit.push ? slideOffset(exit, exitP, true) : [0, 0];
   const [, inX, inY, inAngle, inLeft, inTop, inAlpha] = transformPose(cut, progress);
   const [, outX, outY, outAngle, outLeft, outTop, outAlpha] = transformPose(exit, exitP, true);
@@ -162,11 +205,12 @@ function Stream({
     opacityAt(clip, local, dissolve && !transition?.centered) * inAlpha * outAlpha *
     (dissolve ? progress : cut?.mode === "dip" ? clamp((progress - blendAt) / (1 - blendAt), 0, 1)
       : cut?.mode === "blend" ? cut.curve === "smooth" ? smoothstep(progress) : progress
-      : cut?.mode === "grade" ? gradeOpacity(cut, progress) : 1);
+      : cut?.mode === "grade" ? gradeOpacity(cut, progress)
+      : cut?.mode === "field" ? fieldOpacity(cut, progress) : 1);
   const transitionGrades = !sampling && visible
     ? [cutGrade(cut, progress), cutGrade(exit, exitP)].filter((entry) => entry !== undefined)
     : [];
-  const transitionFilters = transitionGrades.length ? (
+  const transitionFilters = transitionGrades.length || blurs.length ? (
     <svg width="0" height="0" aria-hidden="true" className="filter-defs">
       <defs>{transitionGrades.map(({ saturation, channels }, index) => (
         <filter key={index} id={`${filterId}-cut-${index}`} colorInterpolationFilters="sRGB">
@@ -176,8 +220,12 @@ function Stream({
             <feFuncG type="table" tableValues={channels[1]} />
             <feFuncB type="table" tableValues={channels[2]} />
           </feComponentTransfer>
-        </filter>
-      ))}</defs>
+      </filter>
+      ))}
+      {blurs.map(({ id, x, y }) => <filter key={id} id={id} x="0" y="0" width="1" height="1"
+        filterUnits="objectBoundingBox" primitiveUnits="objectBoundingBox" colorInterpolationFilters="sRGB">
+        <feGaussianBlur stdDeviation={`${x} ${y}`} edgeMode="duplicate" />
+      </filter>)}</defs>
     </svg>
   ) : null;
   const dip = cut?.mode === "dip" && visible && !sampling && progress < 1
@@ -217,10 +265,15 @@ function Stream({
     clip.temperature
       ? `sepia(${Math.abs(clip.temperature) * 0.002}) hue-rotate(${clip.temperature < 0 ? 170 : 0}deg)`
       : undefined,
-    ...clip.effects.map((id, index) =>
-      glows.some((glow) => glow.index === index) ? `url("#${glowId}-${index}")` : effectFilter(id, local)),
+    ...clip.effects.flatMap((id, index) => [
+      glows.some((glow) => glow.index === index) ? `url("#${glowId}-${index}")` : effectFilter(id, local),
+      spatialUrl(filterId,id,index),
+      mattes.some((matte) => matte.index === index) ? `url("#${filterId}-matte-${index}")` : undefined,
+    ]),
     grades.length ? `url("#${filterId}")` : undefined,
     ...transitionGrades.map((_, index) => `url("#${filterId}-cut-${index}")`),
+    ...fieldLayers.map(({ id }) => `url("#${filterId}-${id}")`),
+    ...blurs.map(({ id }) => `url("#${id}")`),
   ]
     .filter(Boolean)
     .join(" ");
@@ -334,6 +387,7 @@ function Stream({
         {gradeFilter}
         {transitionFilters}
         {glowFilters}
+        {deformation}
         {dip}
         <img
           className={`viewer-layer ${focused ? "viewer-selected" : ""}`}
@@ -369,6 +423,7 @@ function Stream({
       {gradeFilter}
       {transitionFilters}
       {glowFilters}
+      {deformation}
       {dip}
       <video
         className={`viewer-layer ${focused ? "viewer-selected" : ""}`}

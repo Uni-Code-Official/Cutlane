@@ -1,4 +1,5 @@
 import records from "./preset-cuts.json";
+import type { Geometry } from "./spatial-effect";
 
 type Mask = { mode: "mask"; shape: string; amount: number; soft: number };
 type Slide = { mode: "slide"; x: number; y: number; push: boolean; smooth: boolean };
@@ -13,11 +14,39 @@ type Grade = {
     invert?: number; solarize?: number; threshold?: number; tint?: number[]; wash?: string; washStrength?: number;
   };
 };
-type Cut = Mask | Slide | Dip | Blend | Transform | Grade;
+type Field = {
+  mode: "field"; effect?: string; rate: number; power: number; fade: string;
+  blur?: number[]; pan?: number[]; spin?: number;
+  surfaces?: Geometry[];
+};
+type Cut = Mask | Slide | Dip | Blend | Transform | Grade | Field;
 
 const cuts: Record<string, Cut> = records as Record<string, Cut>;
 export const cutVisual = (id?: string) => id ? cuts[id] : undefined;
 export const smoothstep = (p: number) => p * p * (3 - 2 * p);
+
+export function fieldOpacity(cut: Field, progress: number) {
+  if (cut.fade === "faces") return Number(progress > 0);
+  return cut.fade === "cut" ? Number(progress >= .5)
+    : smoothstep(cut.fade === "late" ? clamp((progress - .38)/.6) : progress);
+}
+
+export function cutField(cut: Cut | undefined, progress: number, outgoing = false) {
+  if (cut?.mode !== "field" || progress <= 0 || progress >= 1) return undefined;
+  const direction = outgoing ? 1 : -1;
+  const degrees = (cut.spin ?? 0) * direction;
+  const turn = `${degrees}*PI/180`;
+  const [dx, dy] = (cut.pan ?? [0, 0]).map((value) => value * direction);
+  const camera: Geometry | undefined = cut.pan || cut.spin ? {
+    x: `clip(.5+(u-.5)*cos(${turn})+(v-.5)*sin(${turn})+(${dx}),0,.9999)`,
+    y: `clip(.5+(v-.5)*cos(${turn})-(u-.5)*sin(${turn})+(${dy}),0,.9999)`,
+  } : undefined;
+  return {
+    id: cut.effect, time: progress * cut.rate, strength: Math.sin(Math.PI * progress) ** cut.power,
+    blur: cut.blur, camera, cameraId: `${dx}-${dy}-${degrees}`,
+    surface: cut.surfaces?.[outgoing ? 0 : 1], progress,
+  };
+}
 
 export function gradeOpacity(cut: Grade, p: number) {
   if (cut.switch === "cut") return Number(p >= .5);
