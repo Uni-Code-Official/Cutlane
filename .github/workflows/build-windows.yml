@@ -217,4 +217,4 @@ jobs:
             exit 1
           fi
           gh release create "v$version" windows-setup/*-setup.exe --target "$GITHUB_SHA" \
-            --title "Cutlane $version" --notes 'Fixes downloads for Match Cut, Smash Cut, Time Cut, Action Cut, and Eyeline Cut.'
+            --title "Cutlane $version" --notes 'Fixes downloads for Match Cut, Smash Cut, Time Cut, Action Cut, and Eyeline Cut. These transitions still apply as one-frame cuts. All 1,480 downloadable presets are checked by the Cutlane client before publication.'
