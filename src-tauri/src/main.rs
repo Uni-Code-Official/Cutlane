@@ -144,6 +144,7 @@ mod windows {
         tauri::Builder::default()
             .manage(HostView::default())
             .manage(crate::editor::EditorJobs::default())
+            .manage(crate::editor::TitleExports::default())
             .invoke_handler(tauri::generate_handler![
                 layout_view,
                 view_status,
@@ -156,6 +157,7 @@ mod windows {
                 crate::editor::backup_project,
                 crate::editor::recover_project,
                 crate::editor::start_export,
+                crate::editor::upload_title_frames,
                 crate::editor::start_cutout,
                 crate::editor::save_photo,
                 crate::editor::cancel_job,

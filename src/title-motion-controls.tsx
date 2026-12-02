@@ -19,6 +19,8 @@ export function TitleMotionControls({ animation, onChange }: {
     </label>
   );
   const amount = profile.adjust;
+  const setParameter = (key: string, value: string | number) =>
+    edit({ parameters: { ...animation.parameters, [key]: value } });
   const direction = profile.direction === "horizontal" ? ["Left to right", "Right to left"]
     : profile.direction === "vertical" ? ["Down", "Up"] : ["Bottom edge", "Top edge"];
   return <>
@@ -31,8 +33,8 @@ export function TitleMotionControls({ animation, onChange }: {
       <label className="field">
         <span>Order</span>
         <Select value={animation.order ?? "forward"} onChange={(value) => edit({ order: value as MotionOrder })}>
-          <option value="forward">Top to bottom</option>
-          <option value="reverse">Bottom to top</option>
+          <option value="forward">{profile.unit === "line" ? "Top to bottom" : "Reading order"}</option>
+          <option value="reverse">{profile.unit === "line" ? "Bottom to top" : "Reverse reading order"}</option>
           <option value="center">Center out</option>
           <option value="random">Random</option>
         </Select>
@@ -51,6 +53,24 @@ export function TitleMotionControls({ animation, onChange }: {
       </Select>
     </label>}
     {amount && slider(amount.label, "amount", animation.amount ?? amount.default, amount.min, amount.max, amount.step)}
+    {profile.options?.map((option) => {
+      const value = animation.parameters?.[option.key] ?? option.default;
+      if (option.type === "number") return (
+        <label key={option.key} className="field title-motion-slider">
+          <span>{option.label}</span>
+          <input type="range" min={option.min} max={option.max} step={option.step} value={value}
+            onChange={(event) => setParameter(option.key, Number(event.currentTarget.value))} />
+          <output>{value}</output>
+        </label>
+      );
+      return <label key={option.key} className="field">
+        <span>{option.label}</span>
+        {option.type === "select" ? <Select value={String(value)} onChange={(next) => setParameter(option.key, next)}>
+          {option.values?.map((item) => <option key={item} value={item}>{item}</option>)}
+        </Select> : <input type={option.type} maxLength={200} value={value}
+          onChange={(event) => setParameter(option.key, event.currentTarget.value)} />}
+      </label>;
+    })}
     {profile.tint && <label className="field">
       <span>Tint</span>
       <input type="color" value={animation.tint ?? profile.color ?? "#ffffff"}

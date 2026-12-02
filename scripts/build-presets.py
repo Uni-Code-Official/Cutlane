@@ -12,6 +12,7 @@ import subprocess
 from PIL import Image, ImageColor, ImageDraw, ImageFilter, ImageFont, ImageOps
 
 from preset_sources import ANIMATED_TRANSITIONS, ROOT, assert_complete, load_sources, text_motion_profiles
+from canvas_previews import render as render_canvas_previews
 SIZE = (160, 90)
 COLUMNS = 5
 TILES_PER_ATLAS = 50
@@ -454,6 +455,9 @@ def build(destination, require_complete=False):
     recipes, cut_specs, plans = load_sources()
     if require_complete:
         assert_complete(recipes, plans)
+    advanced = {key: recipe for key, recipe in recipes["text"].items()
+                if TITLE_MOTION.get(recipe.get("visual", {}).get("animation", {}).get("id", ""), {}).get("renderer") == "canvas"}
+    pictures = render_canvas_previews(advanced)
     destination.mkdir(parents=True, exist_ok=True)
     names = {
         "chapter-card": "Chapter Card · Simple", "iris-open": "Iris Open", "center-wipe": "Center Wipe",
@@ -506,7 +510,11 @@ def build(destination, require_complete=False):
                 ]
             elif kind == "text":
                 recipe = record
-                sample = [text_frame(photo, recipe, progress) for progress in (0, .42, .72, 1)]
+                if key in pictures:
+                    plate = Image.blend(photo, Image.new("RGB", SIZE, "#05141c"), .62).convert("RGBA")
+                    sample = [Image.alpha_composite(plate, image).convert("RGB") for image in pictures[key]]
+                else:
+                    sample = [text_frame(photo, recipe, progress) for progress in (0, .42, .72, 1)]
             else:
                 if kind == "filter":
                     name, category, filters = record

@@ -32,6 +32,7 @@ export type Asset = {
   poster?: string;
   proxy?: string;
   peaks?: number[];
+  beats?: number[];
   alphaVideo?: boolean;
   originalAssetId?: string;
 };
@@ -67,6 +68,7 @@ export const keyChannels: KeyChannel[] = [
   "opacity",
 ];
 export type Pose = { at: number } & Record<KeyChannel, number>;
+export type CaptionWord = { start: number; end: number; text: string };
 export type Clip = {
   id: string;
   trackId: string;
@@ -106,6 +108,7 @@ export type Clip = {
   flipY?: boolean;
   crop?: number;
   text?: string;
+  wordTiming?: CaptionWord[];
   textBox?: boolean;
   textOutline?: boolean;
   textVisual?: TextVisual;

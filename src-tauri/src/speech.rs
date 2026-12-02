@@ -1,4 +1,4 @@
-use crate::media::{error_tail, quiet_cmd, str_error, Ffmpeg};
+use crate::media::{error_tail, quiet_cmd, str_error, CaptionWord, Ffmpeg};
 use base64::{engine::general_purpose::STANDARD, Engine};
 use serde::Serialize;
 use std::{
@@ -15,6 +15,7 @@ pub struct Caption {
     pub start: f64,
     pub end: f64,
     pub text: String,
+    pub words: Vec<CaptionWord>,
 }
 
 // Only this app-owned program is executed. Plugin manifests cannot provide commands,
@@ -48,7 +49,21 @@ public static class CutlaneSpeech {
                 var end = start + audio.Duration.TotalSeconds;
                 string text = result.Text.Replace('\t', ' ').Replace('\n', ' ').Replace('\r', ' ');
                 if (text.Length > 500) text = text.Substring(0, 500);
-                writer.WriteLine(String.Format(CultureInfo.InvariantCulture, "{0:F4}\t{1:F4}\t{2}", start, end, text));
+                var words = new StringBuilder();
+                foreach (var word in result.Words) {
+                    try {
+                        var segment = result.GetAudioForWordRange(word, word);
+                        if (segment.Duration.TotalSeconds <= 0) continue;
+                        var wordStart = segment.AudioPosition.TotalSeconds;
+                        if (words.Length > 0) words.Append(';');
+                        words.AppendFormat(CultureInfo.InvariantCulture, "{0:F4}:{1:F4}:{2}", wordStart,
+                            wordStart + segment.Duration.TotalSeconds, Convert.ToBase64String(Encoding.UTF8.GetBytes(word.Text)));
+                    } catch (ArgumentException) {
+                        // Preserve the caption even if the recognizer omits individual timings.
+                    } catch (InvalidOperationException) {
+                    }
+                }
+                writer.WriteLine(String.Format(CultureInfo.InvariantCulture, "{0:F4}\t{1:F4}\t{2}\t{3}", start, end, text, words));
                 count++;
             };
             engine.RecognizeCompleted += (sender, args) => {
@@ -150,12 +165,23 @@ pub fn transcribe(
     )?;
     let text = fs::read_to_string(output).map_err(str_error)?;
     let captions: Vec<_> = text.lines().take(2000).filter_map(|line| {
-        let mut fields = line.splitn(3, '\t');
+        let mut fields = line.splitn(4, '\t');
         let start = fields.next()?.parse::<f64>().ok()?.clamp(0.0, seconds);
         let end = fields.next()?.parse::<f64>().ok()?.clamp(0.0, seconds);
         let text = fields.next()?.trim();
-        (start.is_finite() && end > start && !text.is_empty()).then(|| Caption {
-            start, end, text: text.to_owned(),
+        if !start.is_finite() || !end.is_finite() || end <= start || text.is_empty() {
+            return None;
+        }
+        let words = fields.next().unwrap_or("").split(';').take(150).filter_map(|entry| {
+            let mut parts = entry.splitn(3, ':');
+            let word_start = parts.next()?.parse::<f64>().ok()?.clamp(start, end);
+            let word_end = parts.next()?.parse::<f64>().ok()?.clamp(start, end);
+            let word = String::from_utf8(STANDARD.decode(parts.next()?).ok()?).ok()?;
+            (word_start.is_finite() && word_end > word_start && !word.trim().is_empty())
+                .then_some(CaptionWord { start: word_start, end: word_end, text: word })
+        }).collect();
+        Some(Caption {
+            start, end, text: text.to_owned(), words,
         })
     }).collect();
     if captions.is_empty() {

@@ -242,6 +242,10 @@ function addCaptionClips(project: Project, captions: Caption[], anchor: number, 
     clips.push({
       ...newClip(lane.track, start), label: caption.text.split("\n")[0].slice(0, 50),
       text: caption.text, length: end - start, fontSize: 4.5, y: 37 - Math.min(4, lanes.indexOf(lane))*8,
+      wordTiming: caption.words?.map((word) => ({
+        text: word.text, start: Math.max(0, first + word.start / rate - start),
+        end: Math.min(end - start, first + word.end / rate - start),
+      })).filter((word) => word.end > word.start),
       textOutline: true,
     });
   }
@@ -2710,12 +2714,21 @@ function App() {
         240,
         Math.round((project.height * exportScale) / 2) * 2,
       );
-      const id = await io.startExport(
-        { ...project, width, height },
+      const exportProject = { ...project, width, height };
+      const job = await io.startExport(
+        exportProject,
         exportQuality,
         useExportRange ? range : undefined,
       );
-      if (id) setDialog("jobs");
+      if (job) {
+        setDialog("jobs");
+        if (job.titles.length) void import("./title-export")
+          .then(({ prepareExportTitles }) => prepareExportTitles(exportProject, job))
+          .catch((error) => {
+            void io.cancelJob(job.id).catch(() => {});
+            setNotice(`Could not prepare text animation frames. ${errorMessage(error)}`);
+          });
+      }
     });
   }
   useEffect(() => {

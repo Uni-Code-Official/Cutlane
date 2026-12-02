@@ -3,6 +3,8 @@ import { ParticlePreview, particleFields } from "./preset-particles";
 import { GlowFilters, glowLayers } from "./preset-glow";
 import { revealText, staggerAlpha, titleAxes, titleFocus, titleMaskStyle, titleStyle } from "./preset-text";
 import { titleAnimation, titleMotionMask, titleMotionStyle, typedTitle } from "./title-motion";
+import { TitlePreview } from "./title-preview";
+import { titleTiming } from "./title-timing";
 import { cutGrade, cutMask, cutVisual, gradeOpacity, slideOffset, smoothstep, transformPose } from "./preset-cut-preview";
 import { paintChroma, sampleFrameColor } from "./chroma";
 import { activeGrades, GradeEffects } from "./grade";
@@ -648,6 +650,26 @@ export function Viewer({
                 const visual = clip.textVisual;
                 const motion = visual?.animation;
                 const originalProfile = titleAnimation(motion?.id);
+                if (originalProfile?.renderer === "canvas" && !project.reduceTextMotion) {
+                  const editedTitle = { ...clip, text: content };
+                  const layer = entries.find((entry) => entry.key === key);
+                  return <div key={key} className="viewer-text-overlay">
+                    <TitlePreview clip={editedTitle} time={offset} width={project.width}
+                      height={project.height} timing={layer ? titleTiming(project,entries,layer) : {}} quality={quality} />
+                    <div className={`viewer-title viewer-title-hit ${focused ? "viewer-selected" : ""}`}
+                      data-view-key={key} style={{
+                        left: `${50 + pose.x}%`, top: `${50 + pose.y}%`, fontSize: `${clip.fontSize}cqh`,
+                        transform: `translate(-50%,-50%) rotate(${pose.rotation}deg) scale(${pose.scale/100})`,
+                      }}>
+                      <span aria-hidden="true">{content}</span>
+                      {focused && !track.locked && owner === original.id && (
+                        <button type="button" className="title-resize" data-title-resize aria-label="Drag to resize title">
+                          <MoveDiagonal2 size={12} />
+                        </button>
+                      )}
+                    </div>
+                  </div>;
+                }
                 const profile = project.reduceTextMotion && originalProfile
                   ? titleAnimation(originalProfile.phase === "exit" ? "ta013" : "ta001")
                   : originalProfile;

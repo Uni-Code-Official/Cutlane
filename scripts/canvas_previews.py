@@ -1,0 +1,54 @@
+"""Generate the downloadable thumbnails with Cutlane's canvas title renderer."""
+
+import base64
+from io import BytesIO
+import json
+import os
+from pathlib import Path
+import re
+import shutil
+import subprocess
+from tempfile import TemporaryDirectory
+
+from PIL import Image
+
+from preset_sources import ROOT
+
+
+def render(recipes):
+    if not recipes:
+        return {}
+    chrome = os.environ.get("CUTLANE_CHROME") or shutil.which("google-chrome") or shutil.which("chromium")
+    if not chrome:
+        raise RuntimeError("Install Chrome or set CUTLANE_CHROME to a Chromium executable for title previews.")
+    esbuild = ROOT / "node_modules" / ".bin" / ("esbuild.cmd" if os.name == "nt" else "esbuild")
+    if not esbuild.is_file():
+        raise RuntimeError("Run npm ci before generating the canvas title previews.")
+    with TemporaryDirectory(prefix="cutlane-previews-") as directory:
+        work = Path(directory)
+        bundle = work / "renderer.js"
+        subprocess.run([str(esbuild), str(ROOT / "scripts/title-preview-entry.ts"),
+                        "--bundle", "--format=iife", "--target=chrome110", f"--outfile={bundle}"],
+                       cwd=ROOT, check=True, capture_output=True)
+        payload = json.dumps(recipes, ensure_ascii=False).replace("<", "\\u003c")
+        page = work / "preview.html"
+        page.write_text('<!doctype html><meta charset="UTF-8"><body>\n'
+                        f'<script type="application/json" id="title-recipes">{payload}</script>'
+                        '<script src="./renderer.js"></script></body>', encoding="utf-8")
+        result = subprocess.run([chrome, "--headless", "--no-sandbox", "--disable-gpu",
+                                 "--disable-background-networking", "--no-first-run",
+                                 f"--user-data-dir={work / 'chrome'}", "--virtual-time-budget=20000",
+                                 "--dump-dom", page.as_uri()], capture_output=True, check=True, timeout=120)
+    match = re.search(rb'<pre id="title-frames">(.*?)</pre>', result.stdout)
+    if not match:
+        raise RuntimeError(f"Chrome did not return text preview frames: {result.stderr[-1800:].decode(errors='replace')}")
+    frames = json.loads(match[1])
+    if frames.keys() != recipes.keys() or any(len(pictures) != 4 for pictures in frames.values()):
+        raise ValueError("The preview renderer omitted a canvas animation.")
+    output = {}
+    for key, values in frames.items():
+        images = [Image.open(BytesIO(base64.b64decode(frame))).convert("RGBA") for frame in values]
+        if len({image.tobytes() for image in images}) < 2 or not any(image.getchannel("A").getbbox() for image in images):
+            raise ValueError(f"Text animation {key} did not produce a visible animated preview.")
+        output[key] = images
+    return output

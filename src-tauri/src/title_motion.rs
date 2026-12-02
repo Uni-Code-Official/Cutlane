@@ -16,6 +16,8 @@ pub(crate) struct Settings {
     amount: Option<f64>,
     tint: Option<String>,
     cursor: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    parameters: Option<HashMap<String, serde_json::Value>>,
 }
 
 #[cfg(test)]
@@ -54,6 +56,17 @@ struct Profile {
     color: Option<String>,
     typing: Option<String>,
     cursor: Option<bool>,
+    renderer: Option<String>,
+}
+
+fn profiles() -> &'static HashMap<String, Profile> {
+    static PROFILES: OnceLock<HashMap<String, Profile>> = OnceLock::new();
+    PROFILES.get_or_init(|| serde_json::from_str(include_str!("../../src/text-animations.json"))
+        .expect("compiled text animations"))
+}
+
+pub(crate) fn canvas_title(settings: &Settings) -> bool {
+    profiles().get(&settings.id).is_some_and(|profile| profile.renderer.as_deref() == Some("canvas"))
 }
 
 pub(crate) type TextStage<'a> = (Cow<'a, str>, f64, Option<f64>, Option<bool>);
@@ -94,9 +107,7 @@ pub(crate) struct Motion<'a> {
 
 impl<'a> Motion<'a> {
     pub fn new(settings: &'a Settings, length: f64, reduced: bool) -> Option<Self> {
-        static PROFILES: OnceLock<HashMap<String, Profile>> = OnceLock::new();
-        let profiles = PROFILES.get_or_init(|| serde_json::from_str(include_str!("../../src/text-animations.json"))
-            .expect("compiled text animations"));
+        let profiles = profiles();
         let original = profiles.get(&settings.id)?;
         let profile = if reduced {
             let id = if original.phase == "exit" { "ta013" } else { "ta001" };

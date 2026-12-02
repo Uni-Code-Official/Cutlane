@@ -1,5 +1,6 @@
 use crate::media::{
-    export_project, str_error, Asset, ExportRange, Ffmpeg, Project,
+    export_with_titles, str_error, title_frame_plan, title_stage::TitleStage, Asset,
+    ExportRange, Ffmpeg, Project, TitleFramePlan,
 };
 use rfd::FileDialog;
 use serde::Serialize;
@@ -17,6 +18,9 @@ type Result<T> = std::result::Result<T, String>;
 
 #[derive(Default)]
 pub struct EditorJobs(Mutex<HashMap<String, Arc<AtomicBool>>>);
+
+#[derive(Default)]
+pub struct TitleExports(Mutex<HashMap<String, Arc<Mutex<TitleStage>>>>);
 
 fn cache(app: &AppHandle) -> Result<PathBuf> {
     let path = app.path().app_cache_dir().map_err(str_error)?.join("media");
@@ -242,13 +246,19 @@ struct JobEvent {
     detail: Option<String>,
 }
 
+#[derive(Serialize)]
+pub struct ExportStart {
+    id: String,
+    titles: Vec<TitleFramePlan>,
+}
+
 #[tauri::command]
 pub async fn start_export(
     app: AppHandle,
     project: Project,
     quality: String,
     range: Option<ExportRange>,
-) -> Result<Option<String>> {
+) -> Result<Option<ExportStart>> {
     project.validate()?;
     if let Some(range) = range {
         project.validate_range(range)?;
@@ -270,11 +280,18 @@ pub async fn start_export(
     let output = output.with_extension("mp4");
     let id = uuid::Uuid::new_v4().to_string();
     let stop = Arc::new(AtomicBool::new(false));
+    let titles = title_frame_plan(&project, range);
+    let stage = if titles.is_empty() { None } else {
+        Some(Arc::new(Mutex::new(TitleStage::new(&titles, project.width, project.height)?)))
+    };
     {
         let jobs = app.state::<EditorJobs>();
         let mut active = jobs.0.lock().map_err(str_error)?;
         if !active.is_empty() {
             return Err("Wait for the current background job or cancel it in Jobs.".into());
+        }
+        if let Some(stage) = &stage {
+            app.state::<TitleExports>().0.lock().map_err(str_error)?.insert(id.clone(), stage.clone());
         }
         active.insert(id.clone(), stop.clone());
     }
@@ -298,15 +315,37 @@ pub async fn start_export(
             );
         };
         publish("running", 0.0, None);
-        match export_project(
-            &ffmpeg(&app),
-            &project,
-            &output,
-            &quality,
-            range,
-            &stop,
-            |p| publish("running", p, None),
-        ) {
+        let result = (|| {
+            let mut frames = HashMap::new();
+            if let Some(stage) = &stage {
+                let mut last = usize::MAX;
+                loop {
+                    if stop.load(Ordering::Relaxed) { return Err("Canceled".into()); }
+                    {
+                        let stage = stage.lock().map_err(str_error)?;
+                        if stage.complete() {
+                            frames = stage.frames()?;
+                            break;
+                        }
+                        if stage.stalled() { return Err("Text animation rendering stopped responding.".into()); }
+                        let (written, total) = stage.progress();
+                        if written != last {
+                            last = written;
+                            publish("running", 0.25 * written as f64 / total as f64,
+                                Some(format!("Rendering title frames · {written}/{total}")));
+                        }
+                    }
+                    std::thread::sleep(std::time::Duration::from_millis(120));
+                }
+            }
+            let preparation = if stage.is_some() { 0.25 } else { 0.0 };
+            export_with_titles(&ffmpeg(&app), &project, &output, &quality, range, &frames, &stop,
+                |p| publish("running", preparation + p * (1.0 - preparation), None))
+        })();
+        if let Ok(mut uploads) = app.state::<TitleExports>().0.lock() {
+            uploads.remove(&job_id);
+        }
+        match result {
             Ok(codec) => publish("done", 1.0, Some(format!("{} · {codec}", output.display()))),
             Err(error) if error == "Canceled" => publish("canceled", 0.0, None),
             Err(error) => publish("failed", 0.0, Some(error)),
@@ -315,7 +354,27 @@ pub async fn start_export(
             active.remove(&job_id);
         }
     });
-    Ok(Some(id))
+    Ok(Some(ExportStart { id, titles }))
+}
+
+#[tauri::command]
+pub async fn upload_title_frames(app: AppHandle, request: tauri::ipc::Request<'_>) -> Result<()> {
+    let tauri::ipc::InvokeBody::Raw(data) = request.body() else {
+        return Err("Expected binary text animation frames.".into());
+    };
+    let header = |key| request.headers().get(key).and_then(|value| value.to_str().ok());
+    let id = header("x-cutlane-job").ok_or("Missing text animation job.")?;
+    let layer = header("x-cutlane-layer").and_then(|s| s.parse::<usize>().ok()).ok_or("Invalid text animation layer.")?;
+    let offset = header("x-cutlane-offset").and_then(|s| s.parse::<usize>().ok()).ok_or("Invalid text animation offset.")?;
+    let stop = app.state::<EditorJobs>().0.lock().map_err(str_error)?.get(id).cloned()
+        .ok_or("Text animation export is no longer active.")?;
+    let stage = app.state::<TitleExports>().0.lock().map_err(str_error)?.get(id).cloned()
+        .ok_or("Text animation export is no longer active.")?;
+    let data = data.clone();
+    worker(move || {
+        if stop.load(Ordering::Relaxed) { return Err("Canceled".into()); }
+        stage.lock().map_err(str_error)?.upload(layer, offset, &data)
+    }).await
 }
 
 #[tauri::command]

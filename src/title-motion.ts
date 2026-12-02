@@ -3,6 +3,16 @@ import records from "./text-animations.json";
 
 type Axis = "x" | "y" | "travel" | "scale" | "width" | "alpha" | "blur" | "rise" | "tilt" | "shadow" | "rgb" | "glow";
 export type MotionOrder = "forward" | "reverse" | "center" | "random";
+export type MotionOption = {
+  key: string;
+  label: string;
+  type: "number" | "select" | "color" | "text";
+  default: string | number;
+  min?: number;
+  max?: number;
+  step?: number;
+  values?: string[];
+};
 export type TitleAnimation = {
   id: string;
   strength?: number;
@@ -15,12 +25,16 @@ export type TitleAnimation = {
   amount?: number;
   tint?: string;
   cursor?: "bar" | "block" | "underline" | "none";
+  parameters?: Record<string, string | number>;
 };
 
-type Profile = {
+export type Profile = {
   name: string;
   seconds: number;
-  unit: "block" | "line";
+  unit: "block" | "line" | "word" | "letter";
+  renderer?: "canvas";
+  options?: MotionOption[];
+  speech?: boolean;
   stagger: number;
   ease: "linear" | "in" | "out" | "smooth";
   phase: "enter" | "exit" | "loop";
@@ -48,7 +62,18 @@ export function validTitleAnimation(value: unknown): value is TitleAnimation {
   if (!profile) return false;
   const range = (input: unknown, min: number, max: number) =>
     input === undefined || (typeof input === "number" && Number.isFinite(input) && input >= min && input <= max);
-  return range(motion.strength, 0, 2) && range(motion.speed, .25, 4)
+  const parameters = motion.parameters;
+  const validParameters = parameters === undefined || (!!parameters && typeof parameters === "object" && !Array.isArray(parameters)
+    && Object.entries(parameters).every(([key, value]) => {
+      const option = profile.options?.find((item) => item.key === key);
+      if (!option) return false;
+      if (option.type === "number") return range(value, option.min ?? 0, option.max ?? 100);
+      if (typeof value !== "string") return false;
+      if (option.type === "color") return /^#[0-9a-f]{6}$/i.test(value);
+      if (option.type === "select") return option.values?.includes(value) === true;
+      return value.length <= 200;
+    }));
+  return validParameters && range(motion.strength, 0, 2) && range(motion.speed, .25, 4)
     && range(motion.stagger, 0, 2) && range(motion.delay, 0, 10)
     && (motion.order === undefined || ["forward", "reverse", "center", "random"].includes(motion.order))
     && range(motion.seed, 0, 65535) && (motion.seed === undefined || Number.isInteger(motion.seed))
@@ -85,7 +110,7 @@ export function typedTitle(text: string, settings: TitleAnimation, profile: Prof
   return visible + cursor;
 }
 
-function orderIndex(settings: TitleAnimation, index: number, count: number) {
+export function orderIndex(settings: TitleAnimation, index: number, count: number) {
   if (settings.order === "reverse") return count - 1 - index;
   if (settings.order !== "center" && settings.order !== "random") return index;
   const priority = (item: number) => settings.order === "center"
@@ -96,7 +121,7 @@ function orderIndex(settings: TitleAnimation, index: number, count: number) {
     .filter((item) => priority(item) < rank || (priority(item) === rank && item < index)).length;
 }
 
-function ease(phase: number, name: Profile["ease"]) {
+export function easeTitle(phase: number, name: Profile["ease"]) {
   if (name === "in") return phase ** 3;
   if (name === "out") return 1 - (1 - phase) ** 3;
   if (name === "smooth") return phase * phase * (3 - 2 * phase);
@@ -126,7 +151,7 @@ export function titleMotionPose(settings: TitleAnimation, profile: Profile, time
   const progress = profile.phase === "loop"
     ? (age >= 0 && time < hold ? (age % seconds) / seconds : 0)
     : fit > 0 ? clamp(age / (seconds * fit)) : (profile.phase === "exit" ? 0 : 1);
-  const phase = ease(progress, profile.ease);
+  const phase = easeTitle(progress, profile.ease);
   const effective = settings.strength ?? 1;
   const adjust = profile.adjust;
   const amount = settings.amount ?? adjust?.default;

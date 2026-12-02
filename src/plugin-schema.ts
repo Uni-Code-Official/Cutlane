@@ -4,7 +4,7 @@ export const capabilities = {
   "media.transcribe": "Read the selected clip’s audio for local speech recognition",
 } as const;
 export type Capability = keyof typeof capabilities;
-export type Caption = { start: number; end: number; text: string };
+export type Caption = { start: number; end: number; text: string; words?: import("./model").CaptionWord[] };
 export type PluginAction =
   | { type: "timeline.marker"; label: string; name: string; color: string }
   | { type: "captions.import"; label: string }

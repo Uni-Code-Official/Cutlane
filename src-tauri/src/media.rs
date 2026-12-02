@@ -11,6 +11,9 @@ use library_cuts::LibraryCut;
 #[path = "library_text.rs"]
 mod library_text;
 
+#[path = "title_stage.rs"]
+pub mod title_stage;
+
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::ffi::OsStr;
@@ -34,6 +37,8 @@ pub struct Asset {
     pub poster: Option<PathBuf>,
     pub proxy: Option<PathBuf>,
     pub peaks: Option<Vec<f32>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub beats: Option<Vec<f64>>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub alpha_video: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -58,6 +63,13 @@ pub struct Key {
     pub scale: Option<f64>,
     pub rotation: Option<f64>,
     pub opacity: Option<f64>,
+}
+
+#[derive(Clone, Deserialize, Serialize)]
+pub struct CaptionWord {
+    pub start: f64,
+    pub end: f64,
+    pub text: String,
 }
 
 #[derive(Clone, Deserialize, Serialize)]
@@ -165,6 +177,8 @@ pub struct Clip {
     pub flip_y: Option<bool>,
     pub crop: Option<f64>,
     pub text: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub word_timing: Option<Vec<CaptionWord>>,
     pub text_box: Option<bool>,
     pub text_outline: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -510,7 +524,8 @@ impl Ffmpeg {
         } else {
             None
         };
-        let peaks = audio.then(|| self.waveform(path)).flatten();
+        let (peaks, beats) = audio.then(|| self.waveform(path)).flatten()
+            .map_or((None, None), |(peaks, beats)| (Some(peaks), Some(beats)));
         Ok(Asset {
             id,
             name: path
@@ -527,12 +542,13 @@ impl Ffmpeg {
             poster,
             proxy: None,
             peaks,
+            beats,
             alpha_video: false,
             original_asset_id: None,
         })
     }
 
-    fn waveform(&self, path: &Path) -> Option<Vec<f32>> {
+    fn waveform(&self, path: &Path) -> Option<(Vec<f32>, Vec<f64>)> {
         // A low-rate envelope keeps memory bounded and is sufficient for the timeline.
         let output = quiet_cmd(&self.ffmpeg)
             .args(["-nostdin", "-v", "error", "-i"])
@@ -547,8 +563,7 @@ impl Ffmpeg {
         }
         let total = output.stdout.len() / 2;
         let step = (total / 256).max(1);
-        Some(
-            output
+        let peaks = output
                 .stdout
                 .chunks(step * 2)
                 .take(256)
@@ -560,8 +575,25 @@ impl Ffmpeg {
                         .unwrap_or(0) as f32
                         / 32768.0
                 })
-                .collect(),
-        )
+                .collect();
+        let mut beats = Vec::new();
+        let mut floor = 0.0;
+        let mut previous = 0.0;
+        let mut last = -1.0;
+        for (bucket, block) in output.stdout.chunks_exact(32).enumerate() {
+            let energy = (block.chunks_exact(2).map(|x| {
+                let sample = i16::from_le_bytes([x[0], x[1]]) as f64 / 32768.0;
+                sample * sample
+            }).sum::<f64>() / 16.0).sqrt();
+            let time = (bucket as f64 + 0.5) / 25.0;
+            if time - last >= 0.23 && energy > (floor * 1.55 + 0.005) && energy > previous * 1.23 {
+                beats.push(time);
+                last = time;
+            }
+            floor = floor * 0.90 + energy * 0.10;
+            previous = energy;
+        }
+        Some((peaks, beats))
     }
 
     pub fn encoders(&self) -> Result<Vec<&'static str>> {
@@ -889,14 +921,62 @@ fn close_groups(
     }
 }
 
-pub struct Graph {
-    pub inputs: Vec<(PathBuf, bool, bool)>,
+enum InputMode { Media, Still, AlphaVideo, FrameSequence }
+
+#[derive(Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TitleFramePlan {
+    pub layer: usize,
+    pub clip_id: String,
+    pub origin: f64,
+    pub first: usize,
+    pub count: usize,
+}
+
+pub struct PreparedTitle {
+    pub first: usize,
+    pub path: PathBuf,
+}
+
+fn project_layers(project: &Project) -> Vec<RenderLayer<'_>> {
+    let mut layers = Vec::new();
+    render_layers(&project.tracks, &project.clips, 0.0, (0.0, project.duration()),
+        false, false, &mut layers, &mut Vec::new());
+    layers
+}
+
+fn needs_title_frames(project: &Project, clip: &Clip) -> bool {
+    !project.reduce_text_motion && clip.text_visual.as_ref().and_then(|style| style.animation.as_ref())
+        .is_some_and(library_text::title_motion::canvas_title)
+}
+
+fn frame_window(from: f64, to: f64, fps: u32, range: Option<ExportRange>) -> (usize, usize) {
+    let (from, to) = range.map_or((from, to), |selection| (from.max(selection.start), to.min(selection.end)));
+    let frame = |time: f64| (time * fps as f64 - 0.000_001).ceil().max(0.0) as usize;
+    (frame(from), frame(to))
+}
+
+pub fn title_frame_plan(project: &Project, range: Option<ExportRange>) -> Vec<TitleFramePlan> {
+    project_layers(project).into_iter().enumerate().filter_map(|(i, layer)| {
+        if layer.track.kind != "text" || layer.hidden || !needs_title_frames(project, layer.clip)
+            || layer.clip.text.as_deref().unwrap_or(&layer.clip.label).trim().is_empty() {
+            return None;
+        }
+        let (first, end) = frame_window(layer.from, layer.to, project.fps, range);
+        (end > first).then(|| TitleFramePlan { layer: i, clip_id: layer.clip.id.clone(),
+            origin: layer.start, first, count: end - first })
+    }).collect()
+}
+
+struct Graph {
+    inputs: Vec<(PathBuf, InputMode)>,
     pub filters: String,
     pub duration: f64,
 }
 
 impl Graph {
-    pub fn build(project: &Project, work: &Path, range: Option<ExportRange>) -> Result<Self> {
+    fn build(project: &Project, work: &Path, range: Option<ExportRange>,
+        title_frames: &HashMap<usize, PreparedTitle>) -> Result<Self> {
         project.validate()?;
         let duration = project.duration();
         if duration <= 0.0 {
@@ -910,17 +990,7 @@ impl Graph {
         let mut inputs = vec![];
         let mut audio = vec![];
         let mut previous = "base".to_owned();
-        let mut layers = vec![];
-        render_layers(
-            &project.tracks,
-            &project.clips,
-            0.0,
-            (0.0, duration),
-            false,
-            false,
-            &mut layers,
-            &mut Vec::new(),
-        );
+        let layers = project_layers(project);
         let mut groups: Vec<(RenderGroup<'_>, String)> = Vec::new();
         for (i, layer) in layers.into_iter().enumerate() {
             let RenderLayer {
@@ -955,7 +1025,19 @@ impl Graph {
             let enable = format!("gte(t,{from:.6})*lt(t,{to:.6})");
             if track.kind == "text" && !hidden {
                 let text = clip.text.as_deref().unwrap_or(&clip.label);
-                if text.is_empty() {
+                if text.trim().is_empty() {
+                    continue;
+                }
+                if needs_title_frames(project, clip) {
+                    let (first, end) = frame_window(from, to, fps, range);
+                    if end <= first { continue; }
+                    let frames = title_frames.get(&i).ok_or("Text animation frames are missing from this export.")?;
+                    if frames.first != first { return Err("Text animation timing changed during export.".into()); }
+                    let input = inputs.len();
+                    inputs.push((frames.path.clone(), InputMode::FrameSequence));
+                    graph.push(format!("[{input}:v:0]format=rgba,settb=1/{fps},setpts=PTS+{first}[animatedtitle{i}]"));
+                    graph.push(format!("[{previous}][animatedtitle{i}]overlay=eof_action=pass:repeatlast=0:format=auto:enable='{enable}'[stage{i}]"));
+                    previous = format!("stage{i}");
                     continue;
                 }
                 let default = library_text::Visual::default();
@@ -1146,7 +1228,8 @@ impl Graph {
             }
             let input = inputs.len();
             let image = asset.kind == "image";
-            inputs.push((asset.path.clone(), image, asset.alpha_video));
+            let mode = if image { InputMode::Still } else if asset.alpha_video { InputMode::AlphaVideo } else { InputMode::Media };
+            inputs.push((asset.path.clone(), mode));
 
             if render_video {
                 let src_at = if image { 0.0 } else { source };
@@ -1470,6 +1553,32 @@ pub fn export_project(
     stop: &std::sync::atomic::AtomicBool,
     report: impl Fn(f64),
 ) -> Result<String> {
+    export_with_titles(tools, project, output, quality, range, &HashMap::new(), stop, report)
+}
+
+fn append_inputs(command: &mut Command, graph: &Graph, fps: u32) {
+    let fps = fps.to_string();
+    for (path, mode) in &graph.inputs {
+        match mode {
+            InputMode::Still => { command.args(["-loop", "1", "-framerate", &fps]); }
+            InputMode::AlphaVideo => { command.args(["-c:v", "libvpx-vp9"]); }
+            InputMode::FrameSequence => { command.args(["-f", "image2", "-framerate", &fps, "-start_number", "0"]); }
+            InputMode::Media => {}
+        }
+        command.args(["-threads", "2", "-i"]).arg(path);
+    }
+}
+
+pub fn export_with_titles(
+    tools: &Ffmpeg,
+    project: &Project,
+    output: &Path,
+    quality: &str,
+    range: Option<ExportRange>,
+    title_frames: &HashMap<usize, PreparedTitle>,
+    stop: &std::sync::atomic::AtomicBool,
+    report: impl Fn(f64),
+) -> Result<String> {
     use std::io::{BufRead, BufReader};
     use std::sync::{atomic::Ordering, mpsc};
     use std::time::Duration;
@@ -1485,7 +1594,7 @@ pub fn export_project(
         return Err("Choose a different file name to preserve your source media.".into());
     }
     let work = tempfile::tempdir().map_err(str_error)?;
-    let graph = Graph::build(project, work.path(), range)?;
+    let graph = Graph::build(project, work.path(), range, title_frames)?;
     fs::write(work.path().join("timeline.ffgraph"), &graph.filters).map_err(str_error)?;
     let pending = tempfile::Builder::new()
         .suffix(".mp4")
@@ -1509,13 +1618,7 @@ pub fn export_project(
             "-filter_complex_threads",
             "2",
         ]);
-        for (path, image, alpha_video) in &graph.inputs {
-            if *image {
-                command.args(["-loop", "1", "-framerate", &project.fps.to_string()]);
-            }
-            if *alpha_video { command.args(["-c:v", "libvpx-vp9"]); }
-            command.args(["-threads", "2", "-i"]).arg(path);
-        }
+        append_inputs(&mut command, &graph, project.fps);
         command.args([
             "-filter_complex_script",
             "timeline.ffgraph",
@@ -1626,7 +1729,7 @@ pub fn export_still(tools: &Ffmpeg, project: &Project, output: &Path, at: f64) -
     let start = start.min((project.duration() - frame).max(0.0));
     let end = (start + frame).min(project.duration());
     let work = tempfile::tempdir().map_err(str_error)?;
-    let graph = Graph::build(project, work.path(), Some(ExportRange { start, end }))?;
+    let graph = Graph::build(project, work.path(), Some(ExportRange { start, end }), &HashMap::new())?;
     fs::write(
         work.path().join("still.ffgraph"),
         format!("{};[aout]anullsink", graph.filters),
@@ -1647,13 +1750,7 @@ pub fn export_still(tools: &Ffmpeg, project: &Project, output: &Path, at: f64) -
         "-filter_complex_threads",
         "2",
     ]);
-    for (path, image, alpha_video) in &graph.inputs {
-        if *image {
-            command.args(["-loop", "1", "-framerate", &project.fps.to_string()]);
-        }
-        if *alpha_video { command.args(["-c:v", "libvpx-vp9"]); }
-        command.args(["-threads", "2", "-i"]).arg(path);
-    }
+    append_inputs(&mut command, &graph, project.fps);
     let result = command
         .args([
             "-filter_complex_script",

@@ -71,6 +71,15 @@ def load_sources():
             raise ValueError(f"Invalid title animation definition: {key}")
         multilined = spec["unit"] == "line" or key == "ta044"
         sample = "Look closer\nFollow the light\nFind the story" if multilined else name
+        if spec.get("renderer") == "canvas":
+            if spec.get("speech"):
+                sample = "Make a great idea happen!"
+            elif spec["unit"] == "word":
+                sample = "Ready Set Create" if key != "ta062" else "Make Contact"
+            elif spec["unit"] == "letter":
+                sample = name.replace(" Letters", "")
+        if key == "ta074":
+            sample = "Make the cut\nFind the light\nKeep moving"
         if key == "ta083":
             sample = "> cutlane preview\n  Loading footage\n  Ready"
         recipes["text"][key] = dict(sample=sample, duration=4, size=8, x=0, y=0, color="#f5ebd4",

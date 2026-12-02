@@ -3265,6 +3265,8 @@ button.home-create:is(:hover, :focus-visible):not(:disabled) {
 
 .viewer-text-overlay { display: contents; }
 .viewer-title-detail { display: block; margin-top: .12em; font-size: .55em; }
+.viewer-title-canvas { pointer-events: none; }
+.viewer-title-hit > span { opacity: 0; }
 .title-motion-slider { grid-template-columns: minmax(80px, 1fr) minmax(55px, 1fr) 3em; }
 .title-motion-slider output { text-align: right; font-variant-numeric: tabular-nums; }
 

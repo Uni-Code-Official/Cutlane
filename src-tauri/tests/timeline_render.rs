@@ -622,6 +622,49 @@ fn document_title_motion_preserves_the_readable_hold() {
 }
 
 #[test]
+fn canvas_title_batches_render_at_the_exact_timeline_frame() {
+    use media::title_stage::TitleStage;
+    let work = tempfile::tempdir().unwrap();
+    let tools = Ffmpeg::locate(None);
+    let mut title = clip("caption", "text", "unused", 0.26, 0.60);
+    title["text"] = json!("A title");
+    title["textVisual"] = json!({"animation":{"id":"ta047","parameters":{"accent":"#aa2200"}}});
+    let mut tail = clip("tail", "text", "unused", 0.9, 0.2);
+    tail["text"] = json!("");
+    let project: Project = serde_json::from_value(json!({
+        "version":1,"name":"Raster title","width":320,"height":240,"fps":30,
+        "assets":[],"tracks":[track("text","text")],"clips":[title,tail]
+    })).unwrap();
+    let png = work.path().join("frame.png");
+    let status = media::quiet_cmd(&tools.ffmpeg)
+        .args(["-v","error","-f","lavfi","-i","color=red:s=320x240","-frames:v","1","-threads","1"])
+        .arg(&png).status().unwrap();
+    assert!(status.success());
+    let image = std::fs::read(png).unwrap();
+    let plans = media::title_frame_plan(&project, None);
+    let plan = &plans[0];
+    assert_eq!((plan.first,plan.count),(8,18));
+    let mut stage = TitleStage::new(&plans,320,240).unwrap();
+    assert!(stage.frames().is_err());
+    assert!(stage.upload(plan.layer,0,&[0;4]).is_err());
+    let mut batch = (image.len() as u32).to_le_bytes().to_vec();
+    batch.extend(image);
+    batch.resize(batch.len()+4*(plan.count-1),0);
+    assert!(stage.upload(plan.layer,1,&batch).is_err());
+    stage.upload(plan.layer,0,&batch).unwrap();
+    assert!(stage.complete());
+    let path = work.path().join("titles.mp4");
+    media::export_with_titles(&tools,&project,&path,"fast",None,&stage.frames().unwrap(),
+        &AtomicBool::new(false),|_|{}).unwrap();
+    let before = frame(&tools,"0.23",&path);
+    let painted = frame(&tools,"0.266",&path);
+    let after = frame(&tools,"0.92",&path);
+    assert!(before[0] < 15);
+    assert!(painted[0] > 210);
+    assert!(after[0] < 15);
+}
+
+#[test]
 fn compound_glow_is_timed_and_spreads_only_around_bright_detail() {
     let work = tempfile::tempdir().unwrap();
     let tools = Ffmpeg::locate(None);

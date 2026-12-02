@@ -3,6 +3,7 @@ import { listen } from "@tauri-apps/api/event";
 import { getCurrentWindow, type CloseRequestedEvent } from "@tauri-apps/api/window";
 import { getCurrentWebview } from "@tauri-apps/api/webview";
 import type { Asset, EditRange, Job, Project } from "./model";
+import type { ExportStart } from "./title-export";
 
 export const desktop = isTauri();
 export const mediaUrl = (path?: string) =>
@@ -25,7 +26,7 @@ export const startExport = (
   project: Project,
   quality: string,
   range?: EditRange,
-) => invoke<string | null>("start_export", { project, quality, range });
+) => invoke<ExportStart | null>("start_export", { project, quality, range });
 export const cancelJob = (id: string) => invoke<void>("cancel_job", { id });
 export const createProxy = (asset: Asset) =>
   invoke<Asset>("create_proxy", { asset });
