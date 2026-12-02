@@ -1,4 +1,5 @@
 use serde::{Deserialize, Serialize};
+use std::borrow::Cow;
 
 #[derive(Default, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -10,7 +11,10 @@ pub(crate) struct Visual {
     pub plate: Option<String>,
     pub box_color: Option<String>,
     pub reveal: Option<String>,
+    pub mask: Option<String>,
+    pub axis: Option<String>,
     pub reveal_time: Option<f64>,
+    pub blur_in: Option<bool>,
     pub scroll_period: Option<f64>,
     pub count: Option<String>,
 }
@@ -80,8 +84,26 @@ pub(crate) fn counter_content(text: &str, visual: &Visual, clock: &str) -> Optio
 }
 
 /// Return the prefix and its half-open interval on the clip's local clock.
-pub(crate) fn steps<'a>(text: &'a str, visual: &Visual) -> Vec<(&'a str, f64, Option<f64>)> {
+pub(crate) fn steps<'a>(text: &'a str, visual: &Visual) -> Vec<(Cow<'a, str>, f64, Option<f64>)> {
     let reveal = visual.reveal.as_deref();
+    let time = reveal_seconds(visual);
+    if reveal == Some("decode") {
+        let glyphs: Vec<_> = text.chars().collect();
+        let alphabet = b"ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789";
+        let mut stages = (0..24).map(|step| {
+            let locked = glyphs.len() * step / 24;
+            let text: String = glyphs.iter().copied().enumerate().map(|(idx, glyph)| {
+                if idx < locked || glyph.is_whitespace() {
+                    glyph
+                } else {
+                    alphabet[(idx * 17 + step * 11) % alphabet.len()] as char
+                }
+            }).collect();
+            (Cow::Owned(text), time * step as f64 / 24.0, Some(time * (step + 1) as f64 / 24.0))
+        }).collect::<Vec<_>>();
+        stages.push((Cow::Borrowed(text), time, None));
+        return stages;
+    }
     let mut ends = match reveal {
         Some("lines") => text.match_indices('\n').map(|(i, _)| i + 1).collect::<Vec<_>>(),
         Some("words") => {
@@ -104,19 +126,83 @@ pub(crate) fn steps<'a>(text: &'a str, visual: &Visual) -> Vec<(&'a str, f64, Op
             ends
         }
         Some("characters" | "erase") => text.char_indices().skip(1).map(|(i, _)| i).collect(),
-        _ => return vec![(text, 0.0, None)],
+        _ => return vec![(Cow::Borrowed(text), 0.0, None)],
     };
     if ends.last() != Some(&text.len()) {
         ends.push(text.len());
     }
     let group = ends.len().div_ceil(80).max(1);
     let count = ends.len().div_ceil(group);
-    let time = visual.reveal_time.filter(|v| v.is_finite()).unwrap_or(1.0).clamp(0.1, 8.0);
     let erase = reveal == Some("erase");
     (0..=count).filter_map(|step| {
         let size = if erase { ends.len().saturating_sub(step * group) } else { (step * group).min(ends.len()) };
         if size == 0 { return None; }
         let time_at = |index| time * index as f64 / count.max(1) as f64;
-        Some((&text[..ends[size - 1]], time_at(step), (step < count).then(|| time_at(step + 1))))
+        Some((Cow::Borrowed(&text[..ends[size - 1]]), time_at(step), (step < count).then(|| time_at(step + 1))))
     }).collect()
+}
+
+fn reveal_seconds(visual: &Visual) -> f64 {
+    visual.reveal_time.filter(|v| v.is_finite()).unwrap_or(1.0).clamp(0.1, 8.0)
+}
+
+pub(crate) fn stagger_alpha(visual: &Visual, line: usize, count: usize, clock: &str) -> String {
+    let seconds = reveal_seconds(visual);
+    let delay = seconds * 0.65 * line as f64 / count.saturating_sub(1).max(1) as f64;
+    format!("clip(({clock}-{delay:.6})/{:.6},0,1)", seconds * 0.35)
+}
+
+pub(crate) fn blur_in(visual: &Visual, start: f64, height: u32) -> Option<String> {
+    if visual.blur_in != Some(true) {
+        return None;
+    }
+    let seconds = reveal_seconds(visual);
+    let passes = (0..6).map(|phase| {
+        let from = start + seconds * phase as f64 / 6.0;
+        let to = from + seconds / 6.0;
+        let strength = 1.0 - phase as f64 / 6.0;
+        let sigma = height as f64 * 0.008 * strength * strength;
+        format!("gblur=sigma={sigma:.6}:steps=2:enable='gte(t,{from:.6})*lt(t,{to:.6})'")
+    }).collect::<Vec<_>>().join(",");
+    Some(format!("format=gbrap,premultiply=inplace=1,{passes},unpremultiply=inplace=1"))
+}
+
+pub(crate) fn mask(visual: &Visual, start: f64, length: f64) -> Option<String> {
+    let name = visual.mask.as_deref()?;
+    let seconds = reveal_seconds(visual);
+    let local = format!("(T-({start:.6}))");
+    let progress = if name == "erase" { format!("clip(({length:.6}-{local})/{seconds:.6},0,1)") }
+        else { format!("clip({local}/{seconds:.6},0,1)") };
+    let rank = match name {
+        "left" | "erase" => "X/W",
+        "right" => "1-X/W",
+        "down" | "scan" => "Y/H",
+        "up" => "1-Y/H",
+        "diagonal" => "(X/W+Y/H)/2",
+        "iris" => "hypot(2*X/W-1,2*Y/H-1)/sqrt(2)",
+        "curtain" => "abs(2*X/W-1)",
+        "shutter" => "mod(8*Y/H,1)",
+        _ => return None,
+    };
+    let fade = if name == "scan" { format!("clip((1.05*({progress})-({rank}))/.05,0,1)") }
+        else { format!("lte({rank},{progress})") };
+    let matte = format!("if(lte({progress},0),0,if(gte({progress},1),1,{fade}))");
+    let end = start + length;
+    let (before, after) = if name == "erase" { ((end - seconds).max(start), end) }
+        else { (start, (start + seconds).min(end)) };
+    Some(format!("geq=r='r(X,Y)':g='g(X,Y)':b='b(X,Y)':a='alpha(X,Y)*({matte})':enable='between(t,{before:.6},{after:.6})'"))
+}
+
+pub(crate) fn stretch(visual: &Visual, start: f64) -> Option<String> {
+    let seconds = reveal_seconds(visual);
+    let end = start + seconds;
+    let p = format!("clip((T-({start:.6}))/{seconds:.6},0,1)");
+    let scale = format!("max(.01,({p})*({p})*(3-2*({p})))");
+    let (x, y) = match visual.axis.as_deref()? {
+        "width" => (format!("(X-W/2)/({scale})+W/2"), "Y".to_owned()),
+        "height" => ("X".to_owned(), format!("(Y-H/2)/({scale})+H/2")),
+        _ => return None,
+    };
+    let coords = format!("st(0,{x});st(1,{y})");
+    Some(format!("geq=r='{coords};r(ld(0),ld(1))':g='{coords};g(ld(0),ld(1))':b='{coords};b(ld(0),ld(1))':a='{coords};if(between(ld(0),0,W-1)*between(ld(1),0,H-1),alpha(ld(0),ld(1)),0)':enable='between(t,{start:.6},{end:.6})'"))
 }

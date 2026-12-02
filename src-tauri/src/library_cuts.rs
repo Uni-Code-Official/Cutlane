@@ -8,6 +8,7 @@ pub(crate) enum LibraryCut {
     Slide { x: f64, y: f64, push: bool, smooth: bool },
     Dip { color: String, hold: f64 },
     Blend { curve: String },
+    Transform { curve: String, enter: Vec<[f64; 7]>, exit: Vec<[f64; 7]> },
 }
 
 pub(crate) fn lookup(kind: &str) -> Option<&'static LibraryCut> {
@@ -21,7 +22,7 @@ pub(crate) fn smooth(p: &str) -> String {
     format!("({p})*({p})*(3-2*({p}))")
 }
 
-fn rank(shape: &str, n: f64) -> String {
+fn rank(shape: &str, n: f64, progress: &str) -> String {
     let (x,y,u,v) = ("(2*X/W-1)", "(2*Y/H-1)", "(X/W)", "(Y/H)");
     let radius = format!("hypot({x},{y})");
     match shape {
@@ -48,6 +49,17 @@ fn rank(shape: &str, n: f64) -> String {
             format!("{radius}*cos(mod(atan2({y},{x})+{sector}/2+2*PI,{sector})-{sector}/2)/sqrt(2)")
         }
         "dots" => format!("hypot(2*mod({u}*{n},1)-1,2*mod({v}*{n},1)-1)/sqrt(2)"),
+        "brush" => format!("({u}+{n}*(1+sin({v}*300)*.21+sin({v}*1190)*.08-.66*mod(floor({v}*5)*3,5)/4))/(1+2*{n})"),
+        "curtain" => format!("(abs({x})+{n}*(1+sin({v}*PI)*.68+sin({v}*3*PI)*.2))/(1+2*{n})"),
+        "diamond" => format!("(abs({x})+abs({y}))/2"),
+        "outside" => format!("1-{radius}/sqrt(2)"),
+        "rotating" => {
+            let angle = format!("(({progress})*PI/2)");
+            format!("(abs({x}*cos({angle})+{y}*sin({angle}))+abs({y}*cos({angle})-{x}*sin({angle})))/2")
+        }
+        "blob" => format!("{radius}/(1.5+{n}*(.66*sin(3*atan2({y},{x}))+.34*cos(5*atan2({y},{x}))))"),
+        "liquid" => format!("({v}+{n}*(1+.7*sin({u}*12+{progress}*9)+.3*cos({u}*31-{progress}*6)))/(1+2*{n})"),
+        "ink" => format!("min(min(hypot({u}-.18,{v}-.35),hypot({u}-.65,{v}-.15)+.08),hypot({u}-.79,{v}-.73)+.14)*(1+.12*sin({u}*81)*sin({v}*67))/{n}"),
         _ => u.to_owned(),
     }
 }
@@ -56,7 +68,7 @@ pub(crate) fn alpha(cut: &LibraryCut, duration: f64) -> Option<String> {
     let p = format!("clip(T/{duration:.6},0,1)");
     let alpha = match cut {
         LibraryCut::Mask { shape, amount, soft } => {
-            let position = rank(shape, *amount);
+            let position = rank(shape, *amount, &p);
             let coverage = if *soft > 0.0 {
                 format!("clip((({p})*(1+{soft})-({position}))/{soft},0,1)")
             } else {
@@ -69,7 +81,41 @@ pub(crate) fn alpha(cut: &LibraryCut, duration: f64) -> Option<String> {
             let start = (1.0 + hold) / 2.0;
             format!("clip((({p})-{start})/(1-{start}),0,1)")
         }
-        LibraryCut::Slide { .. } => return None,
+        LibraryCut::Slide { .. } | LibraryCut::Transform { .. } => return None,
     };
     Some(format!("geq=r='r(X,Y)':g='g(X,Y)':b='b(X,Y)':a='alpha(X,Y)*({alpha})'"))
+}
+
+
+fn animated(keys: &[[f64; 7]], field: usize, progress: &str, eased: bool) -> String {
+    let final_value = keys[keys.len() - 1][field];
+    if keys.iter().all(|key| key[field] == final_value) {
+        return final_value.to_string();
+    }
+    keys.windows(2).rev().fold(final_value.to_string(), |after, pair| {
+        let (from, to) = (pair[0], pair[1]);
+        let (start, end) = (from[0], to[0]);
+        let phase = format!("clip((({progress})-{start})/({end}-{start}),0,1)");
+        let phase = if eased { smooth(&phase) } else { phase };
+        let delta = to[field] - from[field];
+        let before = format!("({}+({delta})*({phase}))", from[field]);
+        format!("if(lt({progress},{end}),{before},{after})")
+    })
+}
+
+pub(crate) fn transform(
+    cut: &LibraryCut, duration: f64, start: f64, outgoing: bool, width: u32, height: u32,
+) -> Option<String> {
+    let LibraryCut::Transform { curve, enter, exit } = cut else { return None; };
+    let keys = if outgoing { exit } else { enter };
+    if keys.is_empty() { return None; }
+    let field = |i| animated(keys, i, "ld(2)", curve == "smooth");
+    let (scale_x, scale_y, turn, x, y, alpha) = (field(1),field(2),field(3),field(4),field(5),field(6));
+    let coords = format!(
+        "st(2,clip((T-({start:.6}))/{duration:.6},0,1));st(3,({turn})*PI/180);st(4,cos(ld(3)));st(5,sin(ld(3)));st(6,X-W/2-({x})*{width}/100);st(7,Y-H/2-({y})*{height}/100);st(0,(ld(6)*ld(4)+ld(7)*ld(5))/max(.01,{scale_x})+W/2);st(1,(-ld(6)*ld(5)+ld(7)*ld(4))/max(.01,{scale_y})+H/2)"
+    );
+    let plane = |name| format!("{coords};{name}(ld(0),ld(1))");
+    let matte = format!("{coords};if(between(ld(0),0,W-1)*between(ld(1),0,H-1),alpha(ld(0),ld(1))*({alpha}),0)");
+    let end = start + duration;
+    Some(format!("geq=r='{}':g='{}':b='{}':a='{matte}':enable='between(t,{start:.6},{end:.6})'",plane("r"),plane("g"),plane("b")))
 }

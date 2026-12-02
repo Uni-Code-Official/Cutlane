@@ -1,6 +1,8 @@
 import presetEffects from "./preset-effects.json";
-import { revealText, titleStyle } from "./preset-text";
-import { cutMask, cutVisual, slideOffset, smoothstep } from "./preset-cut-preview";
+import { ParticlePreview, particleFields } from "./preset-particles";
+import { GlowFilters, glowLayers } from "./preset-glow";
+import { revealText, staggerAlpha, titleAxes, titleFocus, titleMaskStyle, titleStyle } from "./preset-text";
+import { cutMask, cutVisual, slideOffset, smoothstep, transformPose } from "./preset-cut-preview";
 import { paintChroma, sampleFrameColor } from "./chroma";
 import { activeGrades, GradeEffects } from "./grade";
 import { MoveDiagonal2, Pipette } from "lucide-react";
@@ -40,6 +42,24 @@ function effectFilter(id: string, offset: number) {
   return record?.css ?? effects.find((item) => item.id === id)?.css;
 }
 const effectBackground = (ids: string[]) => ids.map((id) => libraryEffects[id]?.overlay).filter(Boolean).reverse().join(",");
+
+function OverlayEffect({ clip, time, width, height }: { clip: Clip; time: number; width: number; height: number }) {
+  const id = useId();
+  const glows = useMemo(() => glowLayers(clip.effects), [clip.effects]);
+  const particles = useMemo(() => particleFields(clip.effects), [clip.effects]);
+  const filter = [
+    ...clip.effects.map((effect, index) =>
+      glows.some((glow) => glow.index === index) ? `url("#${id}-${index}")` : effectFilter(effect, time)),
+    looks.find((look) => look.id === clip.look)?.css,
+  ].filter(Boolean).join(" ");
+  const background = effectBackground(clip.effects);
+  if (!filter && !background && !particles.length) return null;
+  return <>
+    <GlowFilters layers={glows} prefix={id} />
+    <div className="viewer-effect" style={{ backdropFilter: filter || undefined, background: background || undefined }} />
+    <ParticlePreview fields={particles} time={time} width={width} height={height} />
+  </>;
+}
 
 type Props = {
   project: Project;
@@ -104,6 +124,10 @@ function Stream({
   const [chromaReady, setChromaReady] = useState(false);
   const previousOffset = useRef(offset);
   const filterId = useId();
+  const glowId = useId();
+  const glows = useMemo(() => glowLayers(clip.effects), [clip.effects]);
+  const particles = useMemo(() => particleFields(clip.effects), [clip.effects]);
+  const glowFilters = !sampling && glows.length ? <GlowFilters layers={glows} prefix={glowId} /> : null;
   const grades = useMemo(
     () => (bypassGrade ? [] : activeGrades(clip)),
     [clip.grades, bypassGrade],
@@ -128,9 +152,11 @@ function Stream({
     ? clamp((offset - clip.length) / outgoingCut.duration + (outgoingCut.centered ? .5 : 1), 0, 1)
     : 0;
   const exiting = exit?.mode === "slide" && exit.push ? slideOffset(exit, exitP, true) : [0, 0];
+  const [, inX, inY, inAngle, inLeft, inTop, inAlpha] = transformPose(cut, progress);
+  const [, outX, outY, outAngle, outLeft, outTop, outAlpha] = transformPose(exit, exitP, true);
   const blendAt = cut?.mode === "dip" ? (1 + cut.hold) / 2 : 0;
   const alpha =
-    opacityAt(clip, local, dissolve && !transition?.centered) *
+    opacityAt(clip, local, dissolve && !transition?.centered) * inAlpha * outAlpha *
     (dissolve ? progress : cut?.mode === "dip" ? clamp((progress - blendAt) / (1 - blendAt), 0, 1)
       : cut?.mode === "blend" ? cut.curve === "smooth" ? smoothstep(progress) : progress : 1);
   const dip = cut?.mode === "dip" && visible && !sampling && progress < 1
@@ -170,7 +196,8 @@ function Stream({
     clip.temperature
       ? `sepia(${Math.abs(clip.temperature) * 0.002}) hue-rotate(${clip.temperature < 0 ? 170 : 0}deg)`
       : undefined,
-    ...clip.effects.map((id) => effectFilter(id, local)),
+    ...clip.effects.map((id, index) =>
+      glows.some((glow) => glow.index === index) ? `url("#${glowId}-${index}")` : effectFilter(id, local)),
     grades.length ? `url("#${filterId}")` : undefined,
   ]
     .filter(Boolean)
@@ -250,7 +277,7 @@ function Stream({
     : undefined;
   const images = [matte, transitionMask].filter(Boolean).map((url) => `url("${url}")`);
   const style = {
-    transform: `translate(${pose.x + shift[0] + exiting[0]}%, ${pose.y + shift[1] + exiting[1]}%) rotate(${pose.rotation}deg) scale(${(scale / 100) * (clip.flipX ? -1 : 1)},${(scale / 100) * (clip.flipY ? -1 : 1)})`,
+    transform: `translate(${pose.x + shift[0] + exiting[0] + inLeft + outLeft}%, ${pose.y + shift[1] + exiting[1] + inTop + outTop}%) rotate(${pose.rotation + inAngle + outAngle}deg) scale(${inX * outX * (scale / 100) * (clip.flipX ? -1 : 1)},${inY * outY * (scale / 100) * (clip.flipY ? -1 : 1)})`,
     clipPath: sampling ? undefined : shape ??
       ((top || right || bottom || left) ? `inset(${top}% ${right}% ${bottom}% ${left}%)` : undefined),
     opacity: sampling ? 1 : alpha,
@@ -264,6 +291,9 @@ function Stream({
   const background = !sampling && visible && effectBackground(clip.effects);
   const effectOverlay = background
     ? <div className="viewer-effect" style={{ ...style, filter: undefined, background }} />
+    : null;
+  const particleOverlay = visible && !sampling && particles.length
+    ? <ParticlePreview fields={particles} width={width} height={height} time={local} style={{ ...style, filter: undefined }} />
     : null;
   const visibleKey = key && chromaReady;
   const sourceStyle = visibleKey ? { ...style, visibility: "hidden" as const } : style;
@@ -280,6 +310,7 @@ function Stream({
     return visible ? (
       <>
         {gradeFilter}
+        {glowFilters}
         {dip}
         <img
           className={`viewer-layer ${focused ? "viewer-selected" : ""}`}
@@ -295,6 +326,7 @@ function Stream({
         />
         {keyedOutput}
         {effectOverlay}
+        {particleOverlay}
       </>
     ) : null;
   if (asset.kind === "audio")
@@ -312,6 +344,7 @@ function Stream({
   return (
     <>
       {gradeFilter}
+      {glowFilters}
       {dip}
       <video
         className={`viewer-layer ${focused ? "viewer-selected" : ""}`}
@@ -332,6 +365,7 @@ function Stream({
       />
       {keyedOutput}
       {effectOverlay}
+      {particleOverlay}
     </>
   );
 }
@@ -582,23 +616,7 @@ export function Viewer({
                 : edited;
               const focused = selected === owner && !maskEdit && !playing;
               if (track.kind === "effect") {
-                if (track.hidden) return null;
-                const filter = [...clip.effects, clip.look]
-                  .map(
-                    (id) =>
-                      effectFilter(id, time) ??
-                      looks.find((look) => look.id === id)?.css,
-                  )
-                  .filter(Boolean)
-                  .join(" ");
-                const background = effectBackground(clip.effects);
-                return filter || background ? (
-                  <div
-                    className="viewer-effect"
-                    key={key}
-                    style={{ backdropFilter: filter || undefined, background: background || undefined }}
-                  />
-                ) : null;
+                return track.hidden ? null : <OverlayEffect key={key} clip={clip} time={time} width={project.width} height={project.height} />;
               }
               if (track.kind === "text") {
                 const content =
@@ -607,12 +625,18 @@ export function Viewer({
                 const pose = poseAt(clip, offset);
                 const visual = clip.textVisual;
                 const displayed = visual ? revealText(content, visual, offset) : content;
-                const [headline, ...detail] = displayed.split("\n");
+                const revealMask = titleMaskStyle(visual, offset, clip.length);
+                const [width, height] = titleAxes(visual, offset);
+                const lines = displayed.split("\n");
+                const [headline, ...detail] = lines;
+                const staggered = visual?.reveal === "stagger";
+                const prefixReveal = visual?.reveal && !staggered;
                 const travel = visual?.scrollPeriod
                   ? 110 - 220 * ((Math.max(0, offset) % visual.scrollPeriod) / visual.scrollPeriod)
                   : 0;
                 return <div key={key} className="viewer-text-overlay">
                   {visual?.plate && <div className="viewer-effect" style={{ background: visual.plate }} />}
+                  <div className={revealMask ? "viewer-title-mask" : "viewer-text-overlay"} style={revealMask}>
                   <div
                     className={`viewer-title ${focused ? "viewer-selected" : ""}`}
                     data-view-key={key}
@@ -623,14 +647,17 @@ export function Viewer({
                       WebkitTextStroke: clip.textOutline ? "0.045em #000" : undefined,
                       background: clip.textBox ? visual?.boxColor ?? "#000b" : undefined,
                       fontFamily: visual?.font === "mono" ? "'Cascadia Mono', Consolas, monospace" : undefined,
-                      textAlign: visual?.align ?? (visual?.reveal ? "left" : undefined),
+                      textAlign: visual?.align ?? (prefixReveal ? "left" : undefined),
                       fontSize: `${clip.fontSize}cqh`,
-                      transform: `translate(${visual?.reveal ? "-30cqw" : "-50%"},-50%) rotate(${pose.rotation}deg) scale(${pose.scale / 100})`,
+                      transform: `translate(${prefixReveal ? "-30cqw" : "-50%"},-50%) rotate(${pose.rotation}deg) scale(${width * pose.scale / 100},${height * pose.scale / 100})`,
                       opacity: opacityAt(clip, offset),
+                      filter: titleFocus(visual, offset),
                       ...titleStyle(visual?.style, clip.color),
                     }}
                   >
-                    {visual?.layout === "headline" && detail.length ? <>
+                    {staggered ? lines.map((line, index) => <span key={index} style={{
+                      display: "block", opacity: staggerAlpha(index, lines.length, offset, visual?.revealTime ?? 1),
+                    }}>{line || "\u00a0"}</span>) : visual?.layout === "headline" && detail.length ? <>
                       {headline}
                       <span className="viewer-title-detail">{detail.join("\n")}</span>
                     </> : displayed || (focused ? " " : "")}
@@ -645,6 +672,7 @@ export function Viewer({
                         <MoveDiagonal2 size={12} />
                       </button>
                     )}
+                  </div>
                   </div>
                 </div>;
               }

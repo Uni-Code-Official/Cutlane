@@ -1932,8 +1932,10 @@ function App() {
       interpolation: motion === "crawl" || motion === "roll" ? "linear" : "smooth",
       ...entrance,
     }, target, before);
-    if (motion) {
-      position.current = at + (motion === "crawl" || motion === "roll" ? recipe.duration / 2 : 0.4);
+    const opening = recipe.visual?.revealTime;
+    if (motion || opening !== undefined) {
+      const preview = motion === "crawl" || motion === "roll" ? recipe.duration / 2 : opening ?? 0.4;
+      position.current = at + Math.min(preview, recipe.duration / 2);
       setTime(position.current);
     }
   }

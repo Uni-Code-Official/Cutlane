@@ -2,9 +2,11 @@ import type { CSSProperties } from "react";
 import type { Key } from "./model";
 
 export const textStyles = [
-  "stroke", "shadow", "sticker", "neon", "extrude", "rgb", "raised", "inset", "glow",
+  "stroke", "shadow", "sticker", "neon", "extrude", "rgb", "raised", "inset", "glow", "underline",
 ] as const;
-export const textReveals = ["characters", "words", "lines", "erase"] as const;
+export const textReveals = ["characters", "words", "lines", "erase", "decode", "stagger"] as const;
+
+const titleMasks = ["diagonal", "left", "right", "up", "down", "iris", "erase", "curtain", "shutter", "scan"] as const;
 
 export type TextVisual = {
   style?: (typeof textStyles)[number];
@@ -15,6 +17,9 @@ export type TextVisual = {
   boxColor?: string;
   reveal?: (typeof textReveals)[number];
   revealTime?: number;
+  blurIn?: boolean;
+  mask?: (typeof titleMasks)[number];
+  axis?: "width" | "height";
   scrollPeriod?: number;
   count?: "timestamp" | "countdown" | "counter";
 };
@@ -38,7 +43,15 @@ export function revealText(content: string, settings: TextVisual, time: number) 
       : Math.floor(target * Math.min(1, Math.max(0, time / 1.2)));
     return String(value).padStart(settings.count === "counter" ? content.trim().length : 1, "0");
   }
-  if (!settings.reveal) return content;
+  if (!settings.reveal || settings.reveal === "stagger") return content;
+  if (settings.reveal === "decode") {
+    const glyphs = Array.from(content);
+    const step = Math.min(24, Math.max(0, Math.floor(24 * time / (settings.revealTime ?? 1))));
+    const locked = Math.floor(glyphs.length * step / 24);
+    const symbols = "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789";
+    return glyphs.map((glyph, index) => index < locked || /^\s$/.test(glyph)
+      ? glyph : symbols[(index * 17 + step * 11) % symbols.length]).join("");
+  }
   const units = textParts(content, settings.reveal);
   const group = Math.ceil(units.length / 80);
   if (!group) return content;
@@ -58,10 +71,24 @@ export function validTextVisual(value: unknown): value is TextVisual {
     && (variant.align === undefined || variant.align === "left")
     && (variant.font === undefined || variant.font === "mono" || variant.font === "sans")
     && color(variant.plate) && color(variant.boxColor)
+    && (variant.mask === undefined || titleMasks.includes(variant.mask))
+    && (variant.axis === undefined || variant.axis === "width" || variant.axis === "height")
     && (variant.reveal === undefined || textReveals.includes(variant.reveal))
+    && (variant.blurIn === undefined || typeof variant.blurIn === "boolean")
     && (variant.count === undefined || ["timestamp", "countdown", "counter"].includes(variant.count))
     && (variant.scrollPeriod === undefined || (Number.isFinite(variant.scrollPeriod) && variant.scrollPeriod >= 1 && variant.scrollPeriod <= 30))
     && (variant.revealTime === undefined || (Number.isFinite(variant.revealTime) && variant.revealTime >= .1 && variant.revealTime <= 8));
+}
+
+export function staggerAlpha(line: number, count: number, time: number, seconds: number) {
+  const delay = seconds * .65 * line / Math.max(1, count - 1);
+  return Math.min(1, Math.max(0, (time - delay) / (seconds * .35)));
+}
+
+export function titleFocus(visual: TextVisual | undefined, time: number) {
+  if (!visual?.blurIn) return undefined;
+  const phase = Math.min(1, Math.floor(6 * Math.max(0, time) / (visual.revealTime ?? 1)) / 6);
+  return phase < 1 ? `blur(${.8 * (1 - phase) ** 2}cqh)` : undefined;
 }
 
 const limits = { x: [-150, 150], y: [-150, 150], scale: [5, 400], rotation: [-720, 720], opacity: [0, 100] } as const;
@@ -75,8 +102,38 @@ export function validTextKeys(keys: unknown, duration: number): keys is Key[] {
   );
 }
 
+export function titleMaskStyle(visual: TextVisual | undefined, time: number, length: number): CSSProperties | undefined {
+  if (!visual?.mask) return undefined;
+  const ease = (value: number) => Math.min(1, Math.max(0, value));
+  const duration = visual.revealTime ?? 1;
+  const p = visual.mask === "erase" ? ease((length - time) / duration) : ease(time / duration);
+  if (p >= 1) return undefined;
+  const edge = (1 - p) * 100;
+  switch (visual.mask) {
+    case "left": case "erase": return { clipPath: `inset(0 ${edge}% 0 0)` };
+    case "right": return { clipPath: `inset(0 0 0 ${edge}%)` };
+    case "up": return { clipPath: `inset(${edge}% 0 0 0)` };
+    case "down": return { clipPath: `inset(0 0 ${edge}% 0)` };
+    case "iris": return { clipPath: `ellipse(${p * 70.711}% ${p * 70.711}% at center)` };
+    case "curtain": return { clipPath: `inset(0 ${edge / 2}%)` };
+    case "shutter": return { maskImage: `repeating-linear-gradient(180deg, #000 0 ${p * 100 / 8}%, transparent ${p * 100 / 8}% 12.5%)` };
+    case "scan": return { maskImage: `linear-gradient(180deg, #000 ${Math.max(0, p * 105 - 5)}%, transparent ${p * 105}%)` };
+    case "diagonal": return { clipPath: p < 0.5
+      ? `polygon(0 0,${p * 200}% 0,0 ${p * 200}%)`
+      : `polygon(0 0,100% 0,100% ${p * 200 - 100}%, ${p * 200 - 100}% 100%,0 100%)` };
+    default: return undefined;
+  }
+}
+
+export function titleAxes(visual: TextVisual | undefined, time: number) {
+  const p = Math.min(1, Math.max(0, time / (visual?.revealTime ?? 1)));
+  const scale = Math.max(.01, p * p * (3 - 2 * p));
+  return [visual?.axis === "width" ? scale : 1, visual?.axis === "height" ? scale : 1];
+}
+
 export function titleStyle(style: TextVisual["style"], color: string): CSSProperties {
   switch (style) {
+    case "underline": return { textDecoration: "underline", textUnderlineOffset: ".18em" };
     case "stroke": return { color: "transparent", WebkitTextStroke: `0.045em ${color}` };
     case "sticker": return { WebkitTextStroke: "0.051em #fff", paintOrder: "stroke fill", textShadow: ".06em .08em #231c24" };
     case "shadow": return { textShadow: ".04em .07em .035em #000d" };

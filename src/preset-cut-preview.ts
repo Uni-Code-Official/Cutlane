@@ -4,7 +4,9 @@ type Mask = { mode: "mask"; shape: string; amount: number; soft: number };
 type Slide = { mode: "slide"; x: number; y: number; push: boolean; smooth: boolean };
 type Dip = { mode: "dip"; color: string; hold: number };
 type Blend = { mode: "blend"; curve: string };
-type Cut = Mask | Slide | Dip | Blend;
+type PoseKey = [number, number, number, number, number, number, number];
+type Transform = { mode: "transform"; curve: string; enter: number[][]; exit: number[][] };
+type Cut = Mask | Slide | Dip | Blend | Transform;
 
 const cuts: Record<string, Cut> = records as Record<string, Cut>;
 export const cutVisual = (id?: string) => id ? cuts[id] : undefined;
@@ -16,10 +18,26 @@ export function slideOffset(cut: Slide, progress: number, outgoing = false) {
   return [cut.x * distance * 100, cut.y * distance * 100];
 }
 
+export function transformPose(
+  cut: Cut | undefined, progress: number, outgoing = false,
+): PoseKey {
+  const identity: PoseKey = [0, 1, 1, 0, 0, 0, 1];
+  if (cut?.mode !== "transform") return identity;
+  const keys = (outgoing ? cut.exit : cut.enter) as PoseKey[];
+  if (keys.length === 0) return identity;
+  const j = keys.findIndex(([time]) => time > progress);
+  if (j < 0) return keys[keys.length - 1];
+  if (j === 0) return keys[0];
+  const [from, to] = [keys[j - 1], keys[j]];
+  const p = (progress - from[0]) / (to[0] - from[0]);
+  const ease = cut.curve === "smooth" ? smoothstep(p) : p;
+  return from.map((value, i) => value + (to[i] - value) * ease) as PoseKey;
+}
+
 const fract = (value: number) => value - Math.floor(value);
 const clamp = (value: number) => Math.min(1, Math.max(0, value));
 
-function rank({ shape, amount }: Mask, u: number, v: number) {
+function rank({ shape, amount }: Mask, u: number, v: number, progress: number) {
   const x = 2 * u - 1;
   const y = 2 * v - 1;
   switch (shape) {
@@ -49,6 +67,25 @@ function rank({ shape, amount }: Mask, u: number, v: number) {
       return Math.hypot(x, y) * Math.cos(relative) / Math.SQRT2;
     }
     case "dots": return Math.hypot(2 * fract(u * amount) - 1, 2 * fract(v * amount) - 1) / Math.SQRT2;
+    case "brush": return (u + amount * (1 + .21 * Math.sin(v * 300) + .08 * Math.sin(v * 1190)
+      - .66 * (Math.floor(v * 5) * 3 % 5) / 4)) / (1 + 2 * amount);
+    case "curtain": return (Math.abs(x) + amount * (1 + .68 * Math.sin(v * Math.PI)
+      + .2 * Math.sin(v * 3 * Math.PI))) / (1 + 2 * amount);
+    case "diamond": return (Math.abs(x) + Math.abs(y)) / 2;
+    case "outside": return 1 - Math.hypot(x, y) / Math.SQRT2;
+    case "rotating": {
+      const angle = progress * Math.PI / 2;
+      return (Math.abs(x * Math.cos(angle) + y * Math.sin(angle))
+        + Math.abs(y * Math.cos(angle) - x * Math.sin(angle))) / 2;
+    }
+    case "blob": {
+      const angle = Math.atan2(y, x);
+      return Math.hypot(x, y) / (1.5 + amount * (.66 * Math.sin(3 * angle) + .34 * Math.cos(5 * angle)));
+    }
+    case "liquid": return (v + amount * (1 + .7 * Math.sin(u * 12 + progress * 9)
+      + .3 * Math.cos(u * 31 - progress * 6))) / (1 + 2 * amount);
+    case "ink": return Math.min(Math.hypot(u - .18, v - .35), Math.hypot(u - .65, v - .15) + .08,
+      Math.hypot(u - .79, v - .73) + .14) * (1 + .12 * Math.sin(u * 81) * Math.sin(v * 67)) / amount;
     default: return u;
   }
 }
@@ -61,8 +98,9 @@ export function cutMask(id: string, cut: Mask, progress: number) {
   const key = `${id}/${step}`;
   const cached = masks.get(key);
   if (cached) return cached;
-  const w = cut.shape === "noise" ? Math.max(96, cut.amount) : 96;
-  const h = cut.shape === "noise" ? Math.max(54, cut.amount) : 54;
+  const detail = cut.shape === "noise" ? cut.amount : 0;
+  const w = Math.max(96, detail);
+  const h = Math.max(cut.shape === "brush" ? 160 : 54, detail);
   const canvas = document.createElement("canvas");
   canvas.width = w;
   canvas.height = h;
@@ -72,7 +110,7 @@ export function cutMask(id: string, cut: Mask, progress: number) {
   const p = step / 120;
   for (let j = 0; j < h; j++) {
     for (let i = 0; i < w; i++) {
-      const value = rank(cut, i / w, j / h);
+      const value = rank(cut, i / w, j / h, p);
       const alpha = cut.soft ? clamp((p * (1 + cut.soft) - value) / cut.soft) : Number(value <= p);
       image.data[(j * w + i) * 4 + 3] = p === 0 ? 0 : Math.round(alpha * 255);
     }

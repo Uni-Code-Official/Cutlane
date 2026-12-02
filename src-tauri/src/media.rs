@@ -687,6 +687,14 @@ fn grade(brightness: f64, contrast: f64, saturation: f64) -> String {
 #[derive(Deserialize)]
 struct LibraryEffect {
     filters: Vec<String>,
+    #[serde(default)]
+    glow: Vec<Glow>,
+}
+
+#[derive(Deserialize)]
+struct Glow {
+    filters: Vec<String>,
+    opacity: f64,
 }
 
 fn library_effects() -> &'static HashMap<String, LibraryEffect> {
@@ -761,6 +769,55 @@ fn visual_filters(look: &str, effects: &[String]) -> Vec<String> {
         filters.push(filter);
     }
     filters
+}
+
+fn render_effects(
+    graph: &mut Vec<String>,
+    mut source: String,
+    tag: &str,
+    look: &str,
+    effects: &[String],
+    enable: Option<&str>,
+) -> String {
+    let append = |graph: &mut Vec<String>, source: &str, filter: &str, output: &str| {
+        let clause = enable.map_or_else(String::new, |expression| {
+            let separator = if filter.contains('=') { ':' } else { '=' };
+            format!("{separator}enable='{expression}'")
+        });
+        graph.push(format!("[{source}]{filter}{clause}[{output}]"));
+    };
+    for (index, filter) in visual_filters(look, &[]).iter().enumerate() {
+        let output = format!("{tag}_look{index}");
+        append(graph, &source, filter, &output);
+        source = output;
+    }
+    for (index, effect) in effects.iter().enumerate() {
+        for (part, filter) in visual_filters("", std::slice::from_ref(effect)).iter().enumerate() {
+            let output = format!("{tag}_{index}_{part}");
+            append(graph, &source, filter, &output);
+            source = output;
+        }
+        let Some(spec) = library_effects().get(effect) else { continue; };
+        for (pass, glow) in spec.glow.iter().enumerate() {
+            let node = format!("{tag}_{index}_glow{pass}");
+            graph.push(format!("[{source}]format=gbrap,split=2[{node}_base][{node}_copy]"));
+            let branch = glow.filters.iter().map(|filter| {
+                match enable {
+                    Some(expression) if !filter.starts_with("format=") => {
+                        let separator = if filter.contains('=') { ':' } else { '=' };
+                        format!("{filter}{separator}enable='{expression}'")
+                    }
+                    _ => filter.clone(),
+                }
+            }).collect::<Vec<_>>().join(",");
+            graph.push(format!("[{node}_copy]{branch},format=gbrap[{node}_light]"));
+            let amount = glow.opacity.clamp(0.0, 1.0);
+            let clause = enable.map_or_else(String::new, |expression| format!(":enable='{expression}'"));
+            graph.push(format!("[{node}_base][{node}_light]blend=c0_mode=screen:c1_mode=screen:c2_mode=screen:c0_opacity={amount}:c1_opacity={amount}:c2_opacity={amount}:c3_expr='A'{clause}[{node}]"));
+            source = node;
+        }
+    }
+    source
 }
 
 fn slide_position(x: &mut String, y: &mut String, at: f64, duration: f64, direction: (f64, f64), smooth: bool, outgoing: bool) {
@@ -922,35 +979,61 @@ impl Graph {
                     previous = next;
                 }
                 let rotating = clip.rotation != 0.0 || clip.keys.iter().any(|key| key.rotation.is_some());
-                let source = if rotating {
+                let stretch = library_text::stretch(visual, start);
+                let mask = library_text::mask(visual, start, length);
+                let blur = library_text::blur_in(visual, start, h);
+                let centered_text = rotating || stretch.is_some();
+                let isolated = centered_text || mask.is_some() || blur.is_some();
+                let source = if isolated {
                     let label = format!("title_layer{i}");
                     graph.push(format!("color=c=black@0:s={w}x{h}:r={fps}:d={duration:.6},format=rgba[{label}]"));
                     label
                 } else {
                     previous.clone()
                 };
-                let left = if visual.reveal.is_some() { "w*.2" } else { "(w-tw)/2" };
-                let mut x = if rotating { left.to_owned() } else { format!("{left}+w*({x})/100") };
+                let staggered = visual.reveal.as_deref() == Some("stagger");
+                let prefix_reveal = visual.reveal.is_some() && !staggered;
+                let left = if prefix_reveal { "w*.2" } else { "(w-tw)/2" };
+                let mut x = if centered_text { left.to_owned() } else { format!("{left}+w*({x})/100") };
                 if let Some(period) = visual.scroll_period.filter(|value| (1.0..=30.0).contains(value)) {
                     x.push_str(&format!("+w*(1.1-2.2*mod(max(0,{clock}),{period})/{period})"));
                 }
-                let y_offset = if rotating { "0".to_owned() } else { format!("h*({y})/100") };
+                let y_offset = if centered_text { "0".to_owned() } else { format!("h*({y})/100") };
                 let box_color = visual.box_color.as_deref().and_then(library_text::hex)
                     .map_or_else(|| "black@0.72".into(), |hex| format!("0x{hex}"));
-                let alignment = if visual.align.as_deref() == Some("left") || visual.reveal.is_some() { "L" } else { "C" };
+                let alignment = if visual.align.as_deref() == Some("left") || prefix_reveal { "L" } else { "C" };
                 let counter = library_text::counter_content(text, visual, &clock);
                 let expansion = if counter.is_some() { "normal" } else { "none" };
                 let mut draws = Vec::new();
-                for (step, (prefix, from, until)) in library_text::steps(counter.as_deref().unwrap_or(text), visual).into_iter().enumerate() {
+                let styled;
+                let content = if visual.style.as_deref() == Some("underline") {
+                    styled = text.chars().flat_map(|glyph| {
+                        std::iter::once(glyph).chain((!glyph.is_whitespace()).then_some('\u{0332}'))
+                    }).collect::<String>();
+                    styled.as_str()
+                } else {
+                    counter.as_deref().unwrap_or(text)
+                };
+                for (step, (prefix, from, until)) in library_text::steps(content, visual).into_iter().enumerate() {
                     let mut active = format!("{enable}*gte({clock},{from:.6})");
                     if let Some(until) = until {
                         active.push_str(&format!("*lt({clock},{until:.6})"));
                     }
-                    let mut lines = vec![(prefix, 1.0, 0.0)];
+                    let mut lines = vec![(prefix.as_ref(), 1.0, 0.0)];
                     if let Some((large, small)) = prefix.split_once('\n').filter(|_| visual.layout.as_deref() == Some("headline")) {
                         lines = vec![(large, 1.0, -0.29), (small, 0.55, 0.49)];
                     }
+                    if staggered {
+                        let values = prefix.split('\n');
+                        let middle = values.clone().count().saturating_sub(1) as f64 / 2.0;
+                        lines = values.enumerate().map(|(line, value)| (value, 1.0, (line as f64 - middle) * 1.15)).collect();
+                    }
+                    let count = lines.len();
                     for (line, (part, size, down)) in lines.into_iter().enumerate() {
+                        if part.is_empty() { continue; }
+                        let alpha = if staggered {
+                            format!("{alpha}*({})", library_text::stagger_alpha(visual, line, count, &clock))
+                        } else { alpha.clone() };
                         let textfile = format!("title{i}_{step}_{line}.txt");
                         fs::write(work.join(&textfile), part).map_err(str_error)?;
                         let baseline = fontbase * down;
@@ -967,12 +1050,20 @@ impl Graph {
                 if draws.is_empty() {
                     continue;
                 }
+                if let Some(stretch) = stretch { draws.push(stretch); }
                 if rotating {
                     let angle = motion(clip, &clock, clip.rotation, |key| key.rotation);
                     draws.push(format!("rotate=angle='({angle})*PI/180':c=none"));
-                    graph.push(format!("[{source}]{}[title_rotated{i}]", draws.join(",")));
-                    let x = motion(clip, &clock, clip.x.clamp(-150.0, 150.0), |k| k.x);
-                    graph.push(format!("[{previous}][title_rotated{i}]overlay=x='W*({x})/100':y='H*({y})/100':format=auto:enable='{enable}'[stage{i}]"));
+                }
+                if let Some(mask) = mask { draws.push(mask); }
+                if let Some(blur) = blur { draws.push(blur); }
+                if isolated {
+                    graph.push(format!("[{source}]{}[title_render{i}]", draws.join(",")));
+                    let offset_x = if centered_text {
+                        format!("W*({})/100", motion(clip, &clock, clip.x.clamp(-150.0, 150.0), |k| k.x))
+                    } else { "0".to_owned() };
+                    let offset_y = if centered_text { format!("H*({y})/100") } else { "0".to_owned() };
+                    graph.push(format!("[{previous}][title_render{i}]overlay=x='{offset_x}':y='{offset_y}':format=auto:enable='{enable}'[stage{i}]"));
                 } else {
                     graph.push(format!("[{source}]{}[stage{i}]", draws.join(",")));
                 }
@@ -980,15 +1071,7 @@ impl Graph {
                 continue;
             }
             if track.kind == "effect" && !hidden {
-                for (effect_index, filter) in visual_filters(&clip.look, &clip.effects)
-                    .into_iter()
-                    .enumerate()
-                {
-                    let tag = format!("effect{i}_{effect_index}");
-                    let separator = if filter.contains('=') { ':' } else { '=' };
-                    graph.push(format!("[{previous}]{filter}{separator}enable='{enable}'[{tag}]"));
-                    previous = tag;
-                }
+                previous = render_effects(&mut graph, previous, &format!("effect{i}"), &clip.look, &clip.effects, Some(&enable));
                 continue;
             }
             let Some(asset) = clip
@@ -1048,7 +1131,16 @@ impl Graph {
                 if matte_graph.is_none() {
                     edits.push(scaled.clone());
                 }
-                edits.extend(visual_filters(&clip.look, &clip.effects));
+                let mut source = format!("{input}:v:0");
+                let branched = clip.effects.iter().any(|id| library_effects().get(id).is_some_and(|entry| !entry.glow.is_empty()));
+                if branched {
+                    let base = format!("vid{i}_base");
+                    graph.push(format!("[{source}]{}[{base}]", edits.join(",")));
+                    source = render_effects(&mut graph, base, &format!("vid{i}_fx"), &clip.look, &clip.effects, None);
+                    edits.clear();
+                } else {
+                    edits.extend(visual_filters(&clip.look, &clip.effects));
+                }
                 edits.extend(grading::filters(&clip.grades));
                 let exposure = clip.exposure.unwrap_or(0.0).clamp(-100.0, 100.0) * 0.0025;
                 let contrast = 1.0 + clip.contrast.unwrap_or(0.0).clamp(-100.0, 100.0) * 0.008;
@@ -1066,7 +1158,7 @@ impl Graph {
                         edits.push(format!("pad={w}:{h}:(ow-iw)/2:(oh-ih)/2:color=black@0"));
                     }
                     graph.push(format!(
-                        "[{input}:v:0]{},split=2[orig{i}][getalpha{i}]",
+                        "[{source}]{},split=2[orig{i}][getalpha{i}]",
                         edits.join(",")
                     ));
                     graph.push(format!("[getalpha{i}]alphaextract,setsar=1[alpha{i}]"));
@@ -1078,7 +1170,7 @@ impl Graph {
                     edits = vec![scaled];
                     format!("masked{i}")
                 } else {
-                    format!("{input}:v:0")
+                    source
                 };
                 if clip.flip_x == Some(true) {
                     edits.push("hflip".into());
@@ -1153,6 +1245,9 @@ impl Graph {
                 let visual_start = start - head_hold;
                 let library_cut = transition.as_ref().and_then(|cut| library_cuts::lookup(&cut.kind).map(|look| (cut, look)));
                 if let Some((cut, look)) = library_cut {
+                    if let Some(filter) = library_cuts::transform(look, cut.duration, 0.0, false, w, h) {
+                        edits.push(filter);
+                    }
                     if let Some(filter) = library_cuts::alpha(look, cut.duration) {
                         edits.push(filter);
                     }
@@ -1162,6 +1257,15 @@ impl Graph {
                         graph.push(format!("color=c=0x{color}:s={w}x{h}:r={fps}:d={duration:.6},format=rgba,fade=t=in:st=0:d={fade:.6}:alpha=1,setpts=PTS+({visual_start:.6})/TB[dip{i}]"));
                         graph.push(format!("[{previous}][dip{i}]overlay=eof_action=pass:repeatlast=0:enable='{enable}'[dip_stage{i}]"));
                         previous = format!("dip_stage{i}");
+                    }
+                }
+                if let Some(cut) = outgoing_cut.as_ref() {
+                    if let Some(look) = library_cuts::lookup(&cut.kind) {
+                        let overlap = cut.duration * if cut.centered() { 0.5 } else { 1.0 };
+                        let cut_start = start + length - overlap - visual_start;
+                        if let Some(filter) = library_cuts::transform(look, cut.duration, cut_start, true, w, h) {
+                            edits.push(filter);
+                        }
                     }
                 }
                 edits.push(format!("setpts=PTS-STARTPTS+({visual_start:.6})/TB"));

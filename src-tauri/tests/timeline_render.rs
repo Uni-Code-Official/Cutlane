@@ -595,3 +595,99 @@ fn library_titles_and_centered_cuts_render_to_video() {
         }
     }
 }
+
+#[test]
+fn compound_glow_is_timed_and_spreads_only_around_bright_detail() {
+    let work = tempfile::tempdir().unwrap();
+    let tools = Ffmpeg::locate(None);
+    let png = work.path().join("point.png");
+    let rendered = media::quiet_cmd(&tools.ffmpeg)
+        .args(["-v", "error", "-f", "lavfi", "-i",
+            "color=black:s=320x240,drawbox=x=137:y=96:w=46:h=48:c=white:t=fill",
+            "-frames:v", "1", "-threads", "1"])
+        .arg(&png).output().unwrap();
+    assert!(rendered.status.success());
+    let asset = tools.probe(&png, "point".to_owned(), work.path()).unwrap();
+    let plate = clip("point", "video", "point", 0.0, 2.0);
+    let mut glow = clip("glow", "effects", "point", 1.0, 1.0);
+    glow["assetId"] = Value::Null;
+    glow["effects"] = json!(["e031","e033"]);
+    let project: Project = serde_json::from_value(json!({
+        "version":1,"name":"Timed glow","width":320,"height":240,"fps":30,
+        "assets":[asset],"tracks":[track("effects","effect"),track("video","video")],
+        "clips":[plate,glow]
+    })).unwrap();
+    let output = work.path().join("glow.mp4");
+    export_project(&tools, &project, &output, "fast", None, &AtomicBool::new(false), |_| {}).unwrap();
+    let before = frame(&tools, "0.50", &output);
+    let after = frame(&tools, "1.50", &output);
+    let halo = 3 * (120 * 320 + 187);
+    let corner = 3 * (5 * 320 + 5);
+    assert!(before[halo] < 10);
+    assert!(after[halo] > before[halo] + 12, "{} -> {}", before[halo], after[halo]);
+    assert!(after[corner] < 10);
+}
+
+#[test]
+fn snowfall_moves_and_respects_the_effect_tracks_time_range() {
+    let work = tempfile::tempdir().unwrap();
+    let tools = Ffmpeg::locate(None);
+    let png = work.path().join("night.png");
+    let still = media::quiet_cmd(&tools.ffmpeg)
+        .args(["-v", "error", "-f", "lavfi", "-i", "color=black:s=320x240",
+            "-frames:v", "1", "-threads", "1"])
+        .arg(&png).output().unwrap();
+    assert!(still.status.success());
+    let asset = tools.probe(&png, "night".to_owned(), work.path()).unwrap();
+    let plate = clip("night", "video", "night", 0.0, 2.0);
+    let mut snow = clip("snow", "effects", "night", 0.7, 1.0);
+    snow["assetId"] = Value::Null;
+    snow["effects"] = json!(["e220"]);
+    let project: Project = serde_json::from_value(json!({
+        "version":1,"name":"Snow timing","width":320,"height":240,"fps":30,
+        "assets":[asset],"tracks":[track("effects","effect"),track("video","video")],
+        "clips":[plate,snow]
+    })).unwrap();
+    let output = work.path().join("snow.mp4");
+    export_project(&tools, &project, &output, "fast", None, &AtomicBool::new(false), |_| {}).unwrap();
+    let before = frame(&tools, "0.35", &output);
+    let first = frame(&tools, "1.00", &output);
+    let second = frame(&tools, "1.30", &output);
+    let after = frame(&tools, "1.85", &output);
+    assert!(before.iter().all(|&channel| channel < 6));
+    let bright_pixels = |frame: &[u8]| frame.iter().filter(|&&channel| channel >= 6).count();
+    // A lossy export can retain a few high-contrast residual pixels after the cut.
+    assert!(bright_pixels(&after) < bright_pixels(&first) / 80);
+    assert!(first.iter().filter(|&&channel| channel > 28).count() > 500);
+    assert!(first.iter().zip(&second).filter(|(&one,&two)| one.abs_diff(two) > 18).count() > 200);
+}
+
+#[test]
+fn titles_sharpen_and_fade_in_each_line_on_schedule() {
+    let work = tempfile::tempdir().unwrap();
+    let tools = Ffmpeg::locate(None);
+    let mut focus = clip("focus", "text", "unused", 0.0, 1.3);
+    focus["text"] = json!("FOCUS");
+    focus["fontSize"] = json!(11);
+    focus["textVisual"] = json!({"blurIn":true,"revealTime":0.86});
+    let mut stagger = clip("stagger", "text", "unused", 1.3, 1.5);
+    stagger["text"] = json!("FIRST\nSECOND\nTHIRD");
+    stagger["textVisual"] = json!({"reveal":"stagger","revealTime":1.2});
+    let project: Project = serde_json::from_value(json!({
+        "version":1,"name":"Title reveal timing","width":320,"height":240,"fps":30,
+        "assets":[],"tracks":[track("text","text")],"clips":[focus,stagger]
+    })).unwrap();
+    let output = work.path().join("titles.mp4");
+    export_project(&tools, &project, &output, "fast", None, &AtomicBool::new(false), |_| {}).unwrap();
+    let bright = |frame: &[u8], from: usize, to: usize| {
+        frame[320 * 3 * from..320 * 3 * to].iter().filter(|&&channel| channel > 225).count()
+    };
+    let soft = frame(&tools, "0.07", &output);
+    let sharp = frame(&tools, "0.93", &output);
+    assert!(bright(&sharp, 80, 160) > bright(&soft, 80, 160) + 50);
+    let first_line = frame(&tools, "1.77", &output);
+    let all_lines = frame(&tools, "2.60", &output);
+    assert!(bright(&first_line, 83, 109) > 20);
+    assert_eq!(bright(&first_line, 124, 160), 0);
+    assert!(bright(&all_lines, 124, 160) > 20);
+}

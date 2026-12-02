@@ -9,12 +9,12 @@ from pathlib import Path
 import re
 import subprocess
 
-from PIL import Image, ImageDraw, ImageFont, ImageOps
+from PIL import Image, ImageColor, ImageDraw, ImageFilter, ImageFont, ImageOps
 
-ROOT = Path(__file__).resolve().parents[1]
-SOURCE = ROOT / "preset-packs/v2"
+from preset_sources import ANIMATED_TRANSITIONS, ROOT, assert_complete, load_sources
 SIZE = (160, 90)
 COLUMNS = 5
+TILES_PER_ATLAS = 50
 FFMPEG = os.environ.get("CUTLANE_PREVIEW_FFMPEG", "ffmpeg")
 FONT = os.environ.get("CUTLANE_PREVIEW_FONT", "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf")
 
@@ -29,36 +29,27 @@ def release_asset(destination, prefix, extension, data):
     return filename
 
 
-def read_plan(pattern, kind, prefix, count):
-    category = ""
-    entries = []
-    for line in next(SOURCE.glob(pattern)).read_text(encoding="utf-8").splitlines():
-        if line.startswith("## ") and re.search(r" — \d+", line):
-            category = re.sub(r"^\w+\.\s+| — \d+.*$", "", line[3:])
-        if re.match(rf"^\| {prefix}\d{{3}} \|", line):
-            fields = [field.strip() for field in line.split("|")]
-            entries.append(dict(id=fields[1].lower(), kind=kind, name=fields[2],
-                                category=category, description=fields[3]))
-    expected = [f"{prefix.lower()}{n:03}" for n in range(1, count + 1)]
-    if [entry["id"] for entry in entries] != expected or not all(e["category"] for e in entries):
-        raise ValueError(f"Incomplete {kind} plan")
-    return entries
-
-
 def art(name):
     return ImageOps.fit(Image.open(ROOT / f"public/art/{name}.webp").convert("RGB"), SIZE)
 
 
-def filtered(name, filters):
+def filtered(name, filters, frames):
+    frame_bytes = SIZE[0] * SIZE[1] * 3
+    motion = ["-loop", "1", "-framerate", "10"] if frames > 1 else []
+    sample = ",select='not(mod(n,4))'" if frames > 1 else ""
     output = subprocess.run(
-        [FFMPEG, "-v", "error", "-threads", "1", "-i", str(ROOT / f"public/art/{name}.webp"),
+        [FFMPEG, "-v", "error", "-threads", "1", *motion, "-i", str(ROOT / f"public/art/{name}.webp"),
          "-filter_threads", "1", "-vf", f"scale={SIZE[0]}:{SIZE[1]}:force_original_aspect_ratio=increase,"
-         f"crop={SIZE[0]}:{SIZE[1]},{filters}", "-frames:v", "1", "-threads", "1", "-pix_fmt", "rgb24",
+         f"crop={SIZE[0]}:{SIZE[1]},{filters}{sample}", "-frames:v", str(frames), "-fps_mode", "passthrough",
+         "-threads", "1", "-pix_fmt", "rgb24",
          "-f", "rawvideo", "pipe:1"], capture_output=True,
     )
     if output.returncode:
         raise ValueError(f"Cannot preview {filters}: {output.stderr.decode(errors='replace')}")
-    return Image.frombytes("RGB", SIZE, output.stdout)
+    if len(output.stdout) != frames * frame_bytes:
+        raise ValueError(f"Preview rendered {len(output.stdout) // frame_bytes} of {frames} frames")
+    return [Image.frombytes("RGB", SIZE, output.stdout[offset:offset + frame_bytes])
+            for offset in range(0, len(output.stdout), frame_bytes)]
 
 
 def transition_frame(a, b, operation, progress):
@@ -86,7 +77,7 @@ def ease(p):
     return p * p * (3 - 2 * p)
 
 
-def mask_rank(shape, n, u, v):
+def mask_rank(shape, n, u, v, p):
     x, y = 2 * u - 1, 2 * v - 1
     r = math.hypot(x, y)
     if shape == "angle": return (u + v*n)/(1+n)
@@ -112,7 +103,47 @@ def mask_rank(shape, n, u, v):
         sector = 2*math.pi/n
         return r*math.cos((math.atan2(y,x)+sector/2)%sector-sector/2)/math.sqrt(2)
     if shape == "dots": return math.hypot(2*((u*n)%1)-1,2*((v*n)%1)-1)/math.sqrt(2)
+    if shape == "brush": return (u+n*(1+.21*math.sin(v*300)+.08*math.sin(v*1190)-.66*((math.floor(v*5)*3)%5)/4))/(1+2*n)
+    if shape == "curtain": return (abs(x)+n*(1+.68*math.sin(v*math.pi)+.2*math.sin(v*3*math.pi)))/(1+2*n)
+    if shape == "diamond": return (abs(x)+abs(y))/2
+    if shape == "outside": return 1-r/math.sqrt(2)
+    if shape == "rotating":
+        c,s = math.cos(p*math.pi/2),math.sin(p*math.pi/2)
+        return (abs(x*c+y*s)+abs(y*c-x*s))/2
+    if shape == "blob":
+        theta = math.atan2(y,x)
+        return r/(1.5+n*(.66*math.sin(3*theta)+.34*math.cos(5*theta)))
+    if shape == "liquid": return (v+n*(1+.7*math.sin(u*12+p*9)+.3*math.cos(u*31-p*6)))/(1+2*n)
+    if shape == "ink": return min(math.hypot(u-.18,v-.35),math.hypot(u-.65,v-.15)+.08,math.hypot(u-.79,v-.73)+.14)*(1+.12*math.sin(u*81)*math.sin(v*67))/n
     raise ValueError(f"Unknown cut shape {shape}")
+
+
+def transition_pose(keys, p, smooth):
+    if not keys:
+        return [0, 1, 1, 0, 0, 0, 1]
+    for left, right in zip(keys, keys[1:]):
+        if p < right[0]:
+            phase = max(0, (p - left[0]) / (right[0] - left[0]))
+            blend = ease(phase) if smooth else phase
+            return [a + (b - a) * blend for a, b in zip(left, right)]
+    return keys[-1]
+
+
+def warp_transition_sample(image, keys, p, smooth):
+    _, sx, sy, angle, x, y, alpha = transition_pose(keys, p, smooth)
+    width, height = SIZE
+    translated_x = width * (.5 + x / 100)
+    translated_y = height * (.5 + y / 100)
+    angle = math.radians(angle)
+    co, sn = math.cos(angle), math.sin(angle)
+    a, b, d, e = co / sx, sn / sx, -sn / sy, co / sy
+    matrix = (a, b, width / 2 - a * translated_x - b * translated_y,
+              d, e, height / 2 - d * translated_x - e * translated_y)
+    output = image.convert("RGBA").transform(SIZE, Image.Transform.AFFINE, matrix,
+                                               resample=Image.Resampling.BILINEAR)
+    if alpha < 1:
+        output.putalpha(output.getchannel("A").point(lambda value: round(value * alpha)))
+    return output
 
 
 def cut_preview(a, b, cut, p):
@@ -124,6 +155,11 @@ def cut_preview(a, b, cut, p):
         midpoint = (1-cut["hold"])/2
         if p < midpoint: return Image.blend(a,field,p/midpoint)
         return Image.blend(field,b,max(0,(p+midpoint-1)/midpoint))
+    if mode == "transform":
+        smooth = cut["curve"] == "smooth"
+        plate = warp_transition_sample(a, cut["exit"], p, smooth)
+        layer = warp_transition_sample(b, cut["enter"], p, smooth)
+        return Image.alpha_composite(plate, layer).convert("RGB")
     if mode == "blend":
         return Image.blend(a,b,ease(p) if cut["curve"] == "smooth" else p)
     if mode == "slide":
@@ -138,7 +174,7 @@ def cut_preview(a, b, cut, p):
     w,h = SIZE
     matte = Image.new("L", SIZE)
     soft = cut["soft"]
-    values = [mask_rank(cut["shape"],cut["amount"],i/w,j/h) for j in range(h) for i in range(w)]
+    values = [mask_rank(cut["shape"],cut["amount"],i/w,j/h,p) for j in range(h) for i in range(w)]
     matte.putdata([round(255*max(0,min(1,(p*(1+soft)-val)/soft))) if soft else 255*int(val<=p) for val in values])
     return Image.composite(b,a,matte)
 
@@ -193,12 +229,19 @@ def text_frame(base, recipe, progress):
     elif counter == "counter":
         sample = str(round(int(sample) * min(1, progress*recipe["duration"]/1.2)))
     reveal = visual.get("reveal")
-    if reveal:
+    if reveal == "decode":
+        step = min(24, int(progress * 24))
+        locked = len(sample) * step // 24
+        glyphs = "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789"
+        sample = "".join(character if index < locked or character.isspace()
+                         else glyphs[(index * 17 + step * 11) % len(glyphs)] for index, character in enumerate(sample))
+        center = (SIZE[0]*(x-.3), center[1])
+    elif reveal and reveal != "stagger":
         parts = sample.splitlines(keepends=True) if reveal == "lines" else re.findall(r"\S+\s*|\s+",sample) if reveal == "words" else list(sample)
         count = int(len(parts)*progress)
         sample = "".join(parts[:len(parts)-count if reveal == "erase" else count])
         center = (SIZE[0]*(x-.3), center[1])
-    anchor = "lm" if reveal else "mm"
+    anchor = "lm" if reveal and reveal != "stagger" else "mm"
     if recipe.get("box") and sample:
         l,t,r,b = draw.multiline_textbbox(center,sample,font=font,anchor=anchor,align="center")
         draw.rectangle((l-4,t-3,r+4,b+3),fill=visual.get("boxColor",(0,0,0,184)))
@@ -216,7 +259,15 @@ def text_frame(base, recipe, progress):
     if style == "stroke":
         rgb = Image.new("RGB",(1,1),fill).getpixel((0,0))
         fill = (*rgb,0)
-    if visual.get("layout") == "headline" and "\n" in sample:
+    if reveal == "stagger":
+        lines = sample.split("\n")
+        for index, line in enumerate(lines):
+            delay = .65 * index / max(1, len(lines) - 1)
+            opacity = max(0, min(1, (progress - delay) / .35))
+            down = (index - (len(lines)-1)/2) * 1.15 * size
+            color = (*ImageColor.getrgb(fill), round(opacity * 255))
+            draw.text((center[0], center[1]+down),line,font=font,fill=color,anchor=anchor)
+    elif visual.get("layout") == "headline" and "\n" in sample:
         headline, detail = sample.split("\n",1)
         draw.multiline_text((center[0],center[1]-.29*size), headline, font=font, fill=fill, anchor=anchor, align="center", stroke_width=stroke, stroke_fill=outline)
         smaller=ImageFont.truetype(font_path,max(1,round(size*.55)))
@@ -225,8 +276,39 @@ def text_frame(base, recipe, progress):
         draw.multiline_text(center,sample,font=font,fill=fill,anchor=anchor,align="center",stroke_width=stroke,stroke_fill=outline)
     if pose["rotation"]:
         layer=layer.rotate(-pose["rotation"],resample=Image.Resampling.BICUBIC,center=center)
+    if style == "underline":
+        left, _, right, bottom = draw.multiline_textbbox(center, sample, font=font, anchor=anchor, align="center")
+        draw.line((left,bottom+2,right,bottom+2),fill=recipe["color"],width=1)
+    axis = visual.get("axis")
+    if axis:
+        factor = 1 / max(.01, ease(progress))
+        sx, sy = (factor, 1) if axis == "width" else (1, factor)
+        layer = layer.transform(SIZE, Image.Transform.AFFINE,
+            (sx,0,center[0]*(1-sx),0,sy,center[1]*(1-sy)),resample=Image.Resampling.BILINEAR)
+    mask = visual.get("mask")
+    if mask:
+        phase = 1 - progress if mask == "erase" else progress
+        channel = layer.getchannel("A")
+        rendered = []
+        for k, original in enumerate(channel.getdata()):
+            u, v = (k % SIZE[0]) / SIZE[0], (k // SIZE[0]) / SIZE[1]
+            threshold = {
+                "left":u, "erase":u, "right":1-u, "up":1-v, "down":v, "scan":v,
+                "diagonal":(u+v)/2, "iris":math.hypot(2*u-1,2*v-1)/math.sqrt(2),
+                "curtain":abs(2*u-1), "shutter":(8*v)%1,
+            }[mask]
+            if phase <= 0: coverage = 0
+            elif phase >= 1: coverage = 1
+            elif mask == "scan": coverage = max(0,min(1,(1.05*phase-threshold)/.05))
+            else: coverage = int(phase>=threshold)
+            rendered.append(round(coverage*original))
+        channel.putdata(rendered)
+        layer.putalpha(channel)
     if alpha < 1:
         layer.putalpha(layer.getchannel("A").point(lambda p: round(p*alpha)))
+    if visual.get("blurIn"):
+        strength = 1 - math.floor(progress * 6) / 6
+        layer = layer.convert("RGBa").filter(ImageFilter.GaussianBlur(SIZE[1] * .008 * strength ** 2)).convert("RGBA")
     return Image.alpha_composite(plate.convert("RGBA"), layer).convert("RGB")
 
 
@@ -244,49 +326,46 @@ def animation_frame(base, recipe, progress):
     return dark
 
 
-def build(destination):
+def build(destination, require_complete=False):
+    recipes, cut_specs, plans = load_sources()
+    if require_complete:
+        assert_complete(recipes, plans)
     destination.mkdir(parents=True, exist_ok=True)
-    recipes = json.loads((SOURCE / "recipes.json").read_text(encoding="utf-8"))
-    cut_specs=json.loads((ROOT / "src/preset-cuts.json").read_text(encoding="utf-8"))
-    title_specs=json.loads((SOURCE / "text-recipes.json").read_text(encoding="utf-8"))
-    for key, definition in cut_specs.items():
-        if key in recipes["transition"]:
-            raise ValueError(f"Duplicate compiled transition: {key}")
-        recipes["transition"][key] = [key, definition["duration"]]
-    visual_fields = ("style","layout","align","font","plate","boxColor","reveal","revealTime","count","scrollPeriod")
-    for key, definition in title_specs.items():
-        if key in recipes["text"]:
-            raise ValueError(f"Duplicate compiled title: {key}")
-        visual = {field: definition.pop(field) for field in visual_fields if field in definition}
-        recipes["text"][key] = {**definition, "visual": visual} if visual else definition
-    effect_specs = json.loads((ROOT / "src/preset-effects.json").read_text(encoding="utf-8"))
-    for key, definition in effect_specs.items():
-        if key in recipes["effect"]:
-            raise ValueError(f"Duplicate compiled effect: {key}")
-        recipes["effect"][key] = [key, ",".join(
-            f"{filter_spec}{':' if '=' in filter_spec else '='}enable='gte(t,0)'"
-            for filter_spec in definition["filters"]
-        )]
-    plans = {
-        "text": read_plan("200-*.md", "text", "X", 200),
-        "effect": read_plan("500-EFFECTS-*.md", "effect", "E", 500),
-        "transition": read_plan("500-TRANSITIONS-*.md", "transition", "T", 500),
-        "animation": [], "filter": [],
-    }
     names = {
         "chapter-card": "Chapter Card · Simple", "iris-open": "Iris Open", "center-wipe": "Center Wipe",
         "glow": "Soft Glow", "blur": "Lens Blur", "detail": "Detail", "warmth": "Heat",
         "cold": "Cold Shift", "wash": "Color Wash", "dark": "Low Light", "half-tone": "Soft Monochrome",
     }
     a, b, motion, photo = (art(name) for name in ("color", "photo", "motion", "coast"))
+    effect_specs = json.loads((ROOT / "src/preset-effects.json").read_text(encoding="utf-8"))
+    moving_effects = {key for key, definition in effect_specs.items()
+                      if definition.get("particles") or definition.get("pulse")}
     atlases = {}
     for kind, definitions in recipes.items():
         index = {entry["id"]: entry for entry in plans[kind]}
-        cols = min(COLUMNS, len(definitions))
-        rows = math.ceil(len(definitions)/cols)
-        frames = 4 if kind in ("animation", "transition", "text") else 1
-        atlas = Image.new("RGB", (cols * frames * SIZE[0], rows * SIZE[1]), "#10171b")
-        for tile, (key, record) in enumerate(definitions.items()):
+        folder = destination / kind
+        folder.mkdir(exist_ok=True)
+        atlases[kind] = []
+        items = list(definitions.items())
+        if kind == "effect":
+            static = [entry for entry in items if entry[0] not in moving_effects]
+            moving = [entry for entry in items if entry[0] in moving_effects]
+            items = static + moving
+        else:
+            static = [] if kind in ("animation", "transition", "text") else items
+        for tile, (key, record) in enumerate(items):
+            animated = tile >= len(static)
+            page_offset = tile - (len(static) if animated else 0)
+            end = len(items) if animated else len(static)
+            page_tile = page_offset % TILES_PER_ATLAS
+            remaining = min(TILES_PER_ATLAS, end - tile)
+            frames = 4 if animated else 1
+            if page_tile == 0:
+                page_entries = []
+                bundle = bytearray()
+                cols = min(COLUMNS, remaining)
+                rows = math.ceil(remaining / cols)
+                atlas = Image.new("RGB", (cols * frames * SIZE[0], rows * SIZE[1]), "#10171b")
             name, category = names.get(key), "Cutlane"
             if kind == "animation":
                 name, category, style, enter, exit_ = record
@@ -310,31 +389,44 @@ def build(destination):
                 else:
                     operation, filters = record
                 recipe = dict(operation=operation, duration=4)
-                sample = [filtered("color", filters)]
+                sample = filtered("color", filters, frames)
             if key not in index:
                 if not name:
                     raise ValueError(f"Unknown preset {kind}/{key}")
                 index[key] = dict(id=key, kind=kind, name=name, category=category)
                 plans[kind].append(index[key])
-            index[key]["tile"] = tile
-            index[key]["package"] = release_asset(destination, "recipe", "json", json_bytes(recipe))
+            raw = json_bytes(recipe)
+            if len(raw) > 8192:
+                raise ValueError(f"Preset {key} exceeds the recipe size limit.")
+            entry = index[key]
+            entry.update(tile=page_tile, atlas=len(atlases[kind]),
+                         package=f"recipe-{hashlib.sha256(raw).hexdigest()}.json",
+                         offset=len(bundle), length=len(raw))
+            bundle.extend(raw)
+            page_entries.append(entry)
             # Fade In and Fade Out are clip animations in the source transition plan.
-            if kind == "animation" and key in ("t023", "t024"):
+            if kind == "animation" and key in ANIMATED_TRANSITIONS:
                 entry = next(entry for entry in plans["transition"] if entry["id"] == key)
                 index[key]["description"] = entry["description"]
                 plans["transition"].remove(entry)
             for frame, image in enumerate(sample):
-                atlas.paste(image, (((tile % cols) * frames + frame)*SIZE[0], (tile//cols)*SIZE[1]))
-        data = BytesIO()
-        atlas.save(data, format="WEBP", quality=83, method=6)
-        atlases[kind] = dict(file=release_asset(destination, "atlas", "webp", data.getvalue()),
-                             columns=cols, rows=rows, frames=frames)
+                atlas.paste(image, (((page_tile % cols) * frames + frame) * SIZE[0], (page_tile // cols) * SIZE[1]))
+            if page_tile == TILES_PER_ATLAS - 1 or tile == end - 1:
+                packed = release_asset(folder, "recipes", "bin", bundle)
+                for item in page_entries:
+                    item["bundle"] = packed
+                data = BytesIO()
+                atlas.save(data, format="WEBP", quality=83, method=6)
+                atlases[kind].append(dict(file=release_asset(folder, "atlas", "webp", data.getvalue()),
+                                          columns=cols, rows=rows, frames=frames))
     entries = [item for group in plans.values() for item in group]
-    (destination / "catalog.json").write_bytes(json_bytes(dict(version=2, entries=entries, atlases=atlases)))
+    (destination / "catalog.json").write_bytes(json_bytes(dict(version=4, entries=entries, atlases=atlases)))
     print(f"{sum('package' in e for e in entries)} downloadable presets, {len(entries)} catalog entries")
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("destination", type=Path)
-    build(parser.parse_args().destination)
+    parser.add_argument("--require-complete", action="store_true", help="Reject packs missing any of the 1,200 requested presets.")
+    args = parser.parse_args()
+    build(args.destination, args.require_complete)

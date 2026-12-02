@@ -1,5 +1,5 @@
 import { Check, CloudOff, Download, LoaderCircle, Plus, RefreshCw } from "lucide-react";
-import { useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type PointerEvent } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type PointerEvent } from "react";
 import type { Preset, PresetKind, PresetLibrary } from "./preset-downloads";
 import presetCuts from "./preset-cuts.json";
 import { Select } from "./select";
@@ -11,8 +11,26 @@ export const transitionNames: Record<string, string> = {
   ...Object.fromEntries(Object.entries(presetCuts).map(([id, cut]) => [id, cut.name])),
 };
 
-export function PresetPreview({ preview }: { preview: ReturnType<PresetLibrary["preview"]> }) {
-  if (!preview) return <span className="catalog-preview" />;
+export function PresetPreview({ preview, load }: {
+  preview: ReturnType<PresetLibrary["preview"]>;
+  load?: PresetLibrary["loadPreview"];
+}) {
+  const placeholder = useRef<HTMLSpanElement>(null);
+  const { kind, shard, revision } = preview ?? {};
+  const file = preview?.atlas.file;
+  const loaded = !!preview?.url;
+  useEffect(() => {
+    const element = placeholder.current;
+    if (!element || loaded || !kind || !shard || !file || !load) return;
+    const observer = new IntersectionObserver((items) => {
+      if (!items.some((item) => item.isIntersecting)) return;
+      observer.disconnect();
+      void load(kind, shard, file);
+    });
+    observer.observe(element);
+    return () => observer.disconnect();
+  }, [kind, shard, file, loaded, revision, load]);
+  if (!preview?.url) return <span className="catalog-preview" ref={placeholder} />;
   const { atlas, url, tile } = preview;
   const columns = atlas.columns * atlas.frames;
   const percent = (index: number, count: number) => count === 1 ? "0%" : `${index / (count - 1) * 100}%`;
@@ -108,7 +126,7 @@ export function Presets({
                   onMouseEnter={() => { if (kind === "filter" && status === "ready") sample(entry.id); }}
                   onMouseLeave={() => sample()}
                   onClick={() => { if (status === "ready" || status === "download") choose(entry); }}>
-                  <PresetPreview preview={library.preview(entry)} />
+                  <PresetPreview preview={library.preview(entry)} load={library.loadPreview} />
                   {isSelected && <span className="catalog-check"><Check size={12} /></span>}
                   <span className="catalog-name">
                     <span>{entry.name}</span>

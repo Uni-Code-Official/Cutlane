@@ -1,27 +1,19 @@
-name: Publish preset catalog
+name: Publish the complete preset catalog
 
 on:
-  push:
-    branches: [main]
-    paths:
-      - 'preset-packs/v2/**'
-      - 'scripts/build-presets.py'
-      - 'src/preset-effects.json'
-      - 'src/preset-cuts.json'
-      - '.github/workflows/publish-presets.yml'
-  workflow_dispatch:
+  workflow_call:
 
 permissions:
   contents: write
 
 concurrency:
-  group: cutlane-presets-v3
+  group: cutlane-presets-v4
   cancel-in-progress: false
 
 jobs:
   publish:
     runs-on: ubuntu-24.04
-    timeout-minutes: 12
+    timeout-minutes: 25
     steps:
       - uses: actions/checkout@v6
         with:
@@ -30,29 +22,43 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install --no-install-recommends -y ffmpeg python3-pil fonts-dejavu-core
-      - name: Generate and validate release files
-        run: /usr/bin/python3 scripts/build-presets.py preset-release
-      - name: Publish recipes, previews and manifest
+      - name: Build the complete preset catalog
+        run: /usr/bin/python3 scripts/build-presets.py preset-release --require-complete
+      - name: Publish recipes, preview sheets, and catalog
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
         shell: bash
         run: |
           set -euo pipefail
-          tag=presets-v3
-          if ! gh release view "$tag" >/dev/null 2>&1; then
-            gh release create "$tag" --target "$GITHUB_SHA" --title 'Cutlane Presets v3' --latest=false \
-              --notes 'Runtime preset catalog, preview images, and individually downloadable recipes for Cutlane 0.9.2 and later.'
-          fi
-          gh release view "$tag" --json assets --jq '.assets[].name' > "$RUNNER_TEMP/cutlane-assets"
-          assets=()
-          for path in preset-release/{atlas-*,recipe-*}; do
-            if ! rg --fixed-strings --line-regexp --quiet "${path##*/}" "$RUNNER_TEMP/cutlane-assets"; then
-              assets+=("$path")
+
+          ensure_release() {
+            if ! gh release view "$1" >/dev/null 2>&1; then
+              gh release create "$1" --target "$GITHUB_SHA" --title "$2" --latest=false \
+                --notes 'Preset assets for the complete Cutlane library.'
+            fi
+          }
+
+          for kind in text effect transition animation filter; do
+            tag="presets-v4-$kind"
+            ensure_release "$tag" "Cutlane Presets v4 · $kind"
+            gh release view "$tag" --json assets --jq '.assets[].name' > "$RUNNER_TEMP/cutlane-assets"
+            assets=()
+            for path in preset-release/"$kind"/*; do
+              if ! rg --fixed-strings --line-regexp --quiet "${path##*/}" "$RUNNER_TEMP/cutlane-assets"; then
+                assets+=("$path")
+              fi
+            done
+            if (( "$(wc -l < "$RUNNER_TEMP/cutlane-assets")" + ${#assets[@]} > 1000 )); then
+              echo "The release for $kind would exceed GitHub's asset limit." >&2
+              exit 1
+            fi
+            if (("${#assets[@]}")); then
+              gh release upload "$tag" "${assets[@]}"
             fi
           done
-          if (("${#assets[@]}")); then
-            gh release upload "$tag" "${assets[@]}"
-          fi
+
+          tag=presets-v4
+          ensure_release "$tag" 'Cutlane Presets v4'
           gh release upload "$tag" preset-release/catalog.json --clobber
-          gh release view "$tag" --json url,assets --jq '.url, (.assets | length)'
+          gh release view "$tag" --json url --jq .url
