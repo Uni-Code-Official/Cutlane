@@ -15,7 +15,7 @@ from PIL import Image
 from preset_sources import ROOT
 
 
-def render(recipes):
+def render(recipes, plate=None):
     if not recipes:
         return {}
     chrome = os.environ.get("CUTLANE_CHROME") or shutil.which("google-chrome") or shutil.which("chromium")
@@ -31,16 +31,25 @@ def render(recipes):
                         "--bundle", "--format=iife", "--target=chrome110", f"--outfile={bundle}"],
                        cwd=ROOT, check=True, capture_output=True)
         payload = json.dumps(recipes, ensure_ascii=False).replace("<", "\\u003c")
+        plate_tag = ""
+        if plate is not None:
+            pixels = BytesIO()
+            plate.save(pixels, "PNG")
+            png = base64.b64encode(pixels.getvalue()).decode("ascii")
+            plate_tag = f'<img id="preset-plate" src="data:image/png;base64,{png}" hidden>'
         page = work / "preview.html"
         page.write_text('<!doctype html><meta charset="UTF-8"><body>\n'
                         f'<script type="application/json" id="title-recipes">{payload}</script>'
-                        '<script src="./renderer.js"></script></body>', encoding="utf-8")
+                        f'{plate_tag}<script src="./renderer.js"></script></body>', encoding="utf-8")
         result = subprocess.run([chrome, "--headless", "--no-sandbox", "--disable-gpu",
                                  "--disable-background-networking", "--no-first-run",
                                  f"--user-data-dir={work / 'chrome'}", "--virtual-time-budget=20000",
                                  "--dump-dom", page.as_uri()], capture_output=True, check=True, timeout=120)
     match = re.search(rb'<pre id="title-frames">(.*?)</pre>', result.stdout)
     if not match:
+        failure = re.search(rb'<pre id="preset-preview-error">(.*?)</pre>', result.stdout)
+        if failure:
+            raise RuntimeError(failure[1].decode(errors="replace"))
         raise RuntimeError(f"Chrome did not return text preview frames: {result.stderr[-1800:].decode(errors='replace')}")
     frames = json.loads(match[1])
     if frames.keys() != recipes.keys() or any(len(pictures) != 4 for pictures in frames.values()):

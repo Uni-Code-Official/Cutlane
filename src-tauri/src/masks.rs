@@ -1,6 +1,6 @@
 use serde::{Deserialize, Serialize};
 
-#[derive(Deserialize, Serialize)]
+#[derive(Clone, Deserialize, Serialize)]
 pub struct Geometry {
     x: f64,
     y: f64,
@@ -12,13 +12,13 @@ pub struct Geometry {
     rounding: f64,
     opacity: f64,
 }
-#[derive(Deserialize, Serialize)]
+#[derive(Clone, Deserialize, Serialize)]
 pub struct Key {
     at: f64,
     #[serde(flatten)]
     geometry: Geometry,
 }
-#[derive(Deserialize, Serialize)]
+#[derive(Clone, Deserialize, Serialize)]
 #[serde(rename_all = "lowercase")]
 enum Shape {
     Circle,
@@ -31,7 +31,7 @@ enum Shape {
     Strip,
     Custom,
 }
-#[derive(Deserialize, Serialize)]
+#[derive(Clone, Deserialize, Serialize)]
 #[serde(rename_all = "lowercase")]
 enum Operation {
     Intersect,
@@ -39,7 +39,7 @@ enum Operation {
     Subtract,
 }
 
-#[derive(Deserialize, Serialize)]
+#[derive(Clone, Deserialize, Serialize)]
 pub struct Mask {
     id: String,
     shape: Shape,
@@ -158,6 +158,23 @@ fn sample(mask: &Mask, xs: f64, ys: f64) -> String {
         st(2,({rotation})*PI/180);st(3,ld(0)*cos(ld(2))+ld(1)*sin(ld(2)));st(4,-ld(0)*sin(ld(2))+ld(1)*cos(ld(2)));\
         st(5,({w})/200);st(6,({h})/200);st(8,({distance})-({expansion})/100);st(7,({feather})/100);\
         st(9,if(gt(ld(7),0),clip(.5-ld(8)/ld(7),0,1),lte(ld(8),0)));({alpha})*({opacity})/100)")
+}
+
+pub fn expanding(mask: &Mask, duration: f64) -> Mask {
+    let mut expanding = mask.clone();
+    let mut start = mask.geometry.clone();
+    start.width = 1.0;
+    start.height = 1.0;
+    let mut end = mask.geometry.clone();
+    end.width = 200.0;
+    end.height = 200.0;
+    expanding.geometry = start;
+    expanding.keys = vec![
+        Key { at:duration*0.64, geometry:mask.geometry.clone() },
+        Key { at:duration, geometry:end },
+    ];
+    expanding.interpolation = Some("smooth".into());
+    expanding
 }
 
 pub fn graph(masks: &[Mask], width: u32, height: u32, fps: u32, duration: f64) -> Option<String> {

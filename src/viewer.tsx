@@ -1,3 +1,5 @@
+import { frameType } from "./frame-effects";
+import { useFramePreview } from "./frame-preview";
 import presetEffects from "./preset-effects.json";
 import { ParticlePreview, particleFields } from "./preset-particles";
 import { GlowFilters, glowLayers } from "./preset-glow";
@@ -131,6 +133,8 @@ function Stream({
   fps,
   audio,
   splitAudio,
+  matteAsset,
+  projectAssets,
   quality,
   hitKey,
   focused,
@@ -143,6 +147,8 @@ function Stream({
   fps: number;
   audio?: ProgramAudio;
   splitAudio?: boolean;
+  matteAsset?: Asset;
+  projectAssets: Asset[];
   quality: string;
   asset: Asset;
   offset: number;
@@ -195,7 +201,10 @@ function Stream({
   const dissolve = transition?.kind === "dissolve";
   const cut = cutVisual(transition?.kind);
   const previousKey = transition && hitKey.slice(0,hitKey.lastIndexOf("/") + 1) + transition.from;
-  const lumaMask = useLumaCut(!sampling && cut?.mode === "luma" ? cut : undefined, previousKey, progress, width, height);
+  const lumaMask = useLumaCut(!sampling && cut?.mode === "luma" ? cut : undefined,previousKey,progress,width,height,{
+    url:mediaUrl(matteAsset?.path),kind:matteAsset?.kind,duration:transition?.duration,
+    text:transition?.matteText,shape:transition?.matteShape,
+  });
   const exit = cutVisual(outgoingCut?.kind);
   const shift = cut?.mode === "slide" ? slideOffset(cut, progress) : [0, 0];
   const exitP = outgoingCut
@@ -404,6 +413,9 @@ function Stream({
     };
   }, [key, url, previewSize]);
 
+  const rasterActive = visible && !sampling && asset.kind !== "audio" && clip.effects.some(frameType);
+  const raster = useFramePreview(asset,projectAssets,clip,frozen ? Math.max(0,freezeAt-1/fps) : local,
+    rasterActive,width,height,fps,playing);
   const transitionMask = !sampling && cut?.mode === "mask" && transition && progress < 1
     ? cutMask(transition.kind, cut, progress)
     : undefined;
@@ -440,13 +452,20 @@ function Stream({
       time={progress * (transition?.duration ?? 0)} fps={fps} width={width} height={height} audio={audio} />}
   </>;
   const visibleKey = key && chromaReady;
-  const sourceStyle = visibleKey ? { ...style, visibility: "hidden" as const } : style;
+  const sourceStyle = (visibleKey || raster.ready) ? { ...style, visibility: "hidden" as const } : style;
+  const rasterOutput = rasterActive && <canvas
+    ref={raster.surface}
+    className={`viewer-layer ${focused ? "viewer-selected" : ""}`}
+    style={raster.ready ? style : { ...style, visibility: "hidden" }}
+    data-view-key={raster.ready ? hitKey : undefined}
+    aria-label="Frame effect preview"
+  />;
   const keyedOutput = key && (
     <canvas
       ref={keyedSurface}
       className={`viewer-layer ${focused ? "viewer-selected" : ""}`}
-      style={chromaReady ? style : { ...style, visibility: "hidden" }}
-      data-view-key={chromaReady ? hitKey : undefined}
+      style={chromaReady && !raster.ready ? style : { ...style, visibility: "hidden" }}
+      data-view-key={chromaReady && !raster.ready ? hitKey : undefined}
       aria-label="Chroma key preview"
     />
   );
@@ -460,7 +479,7 @@ function Stream({
         {dip}
         <img
           className={`viewer-layer ${focused ? "viewer-selected" : ""}`}
-          data-view-key={visibleKey ? undefined : hitKey}
+          data-view-key={visibleKey || raster.ready ? undefined : hitKey}
           data-chroma-source={sampling || undefined}
           ref={image}
           draggable={false}
@@ -471,6 +490,7 @@ function Stream({
           alt=""
         />
         {keyedOutput}
+        {rasterOutput}
         {effectOverlay}
         {particleOverlay}
         {programOverlay}
@@ -497,7 +517,7 @@ function Stream({
       {dip}
       <video
         className={`viewer-layer ${focused ? "viewer-selected" : ""}`}
-        data-view-key={visible && !visibleKey ? hitKey : undefined}
+        data-view-key={visible && !visibleKey && !raster.ready ? hitKey : undefined}
         data-chroma-source={sampling || undefined}
         draggable={false}
         src={url}
@@ -513,6 +533,7 @@ function Stream({
         onLoadedMetadata={() => synchronize(true)}
       />
       {keyedOutput}
+        {rasterOutput}
       {effectOverlay}
       {particleOverlay}
       {programOverlay}
@@ -891,6 +912,8 @@ export function Viewer({
                   splitAudio={!!entry.audioWindow && (offset < 0 || offset >= clip.length)}
                   proxy={quality !== "Full"}
                   transition={cut}
+                  projectAssets={project.assets}
+                  matteAsset={cut?.matteAsset ? assets.get(cut.matteAsset) : undefined}
                   audioTail={audioTail}
                   outgoingCut={outgoingCut}
                   width={project.width}

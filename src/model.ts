@@ -1,5 +1,6 @@
 import type { TextVisual } from "./preset-text";
 import type { CutKind } from "./preset-downloads";
+import type { FrameInput } from "./frame-effects";
 import type { ChromaKey } from "./chroma";
 import { cutEdit } from "./preset-cut-preview";
 import type { Grade } from "./grade";
@@ -61,6 +62,9 @@ export type CutTransition = {
   kind: CutKind;
   duration: number;
   centered?: boolean;
+  matteAsset?: string;
+  matteText?: string;
+  matteShape?: Mask;
 };
 export const keyChannels: KeyChannel[] = [
   "x",
@@ -92,6 +96,7 @@ export type Clip = {
   fit: "contain" | "cover";
   look: string;
   effects: string[];
+  frameInputs?: Record<string, FrameInput>;
   fadeIn: number;
   fadeOut: number;
   visualFadeIn?: number;

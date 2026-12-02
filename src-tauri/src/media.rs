@@ -84,12 +84,19 @@ pub struct CaptionWord {
 }
 
 #[derive(Clone, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct CutTransition {
     pub from: String,
     pub kind: String,
     pub duration: f64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub centered: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub matte_asset: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub matte_text: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub matte_shape: Option<masks::Mask>,
 }
 
 impl CutTransition {
@@ -165,6 +172,8 @@ pub struct Clip {
     pub fit: String,
     pub look: String,
     pub effects: Vec<String>,
+    #[serde(default, skip_serializing_if = "HashMap::is_empty")]
+    pub frame_inputs: HashMap<String, serde_json::Value>,
     pub fade_in: f64,
     pub fade_out: f64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -704,6 +713,7 @@ struct LibraryEffect {
     filters: Vec<String>,
     geometry: Option<spatial_effect::Geometry>,
     program: Option<String>,
+    frame: Option<String>,
     print: Option<print_effect::Print>,
     silhouette: Option<silhouette_effect::Silhouette>,
     fringe: Option<Fringe>,
@@ -1017,6 +1027,7 @@ pub struct TitleFramePlan {
     pub origin: f64,
     pub first: usize,
     pub count: usize,
+    pub raster: bool,
 }
 
 pub struct PreparedTitle {
@@ -1054,18 +1065,34 @@ fn program_span(layer: &RenderLayer<'_>) -> Option<(f64, f64)> {
     Some((layer.from.max(start), layer.to.min(start + cut.duration)))
 }
 
+const RASTER_LAYER_BASE: usize = 1 << 30;
+
+fn uses_raster(clip: &Clip) -> bool {
+    clip.effects.iter().any(|id| library_effects().get(id).is_some_and(|effect| effect.frame.is_some()))
+}
+
 pub fn title_frame_plan(project: &Project, range: Option<ExportRange>) -> Vec<TitleFramePlan> {
-    project_layers(project).into_iter().enumerate().filter_map(|(i, layer)| {
+    let mut plans = Vec::new();
+    for (i, layer) in project_layers(project).into_iter().enumerate() {
         let span = if layer.track.kind == "text" && !layer.hidden && needs_title_frames(project, layer.clip)
             && !layer.clip.text.as_deref().unwrap_or(&layer.clip.label).trim().is_empty() {
-            (layer.from, layer.to)
+            Some((layer.from, layer.to))
         } else {
-            program_span(&layer)?
+            program_span(&layer)
         };
-        let (first, end) = frame_window(span.0, span.1, project.fps, range);
-        (end > first).then(|| TitleFramePlan { layer: i, clip_id: layer.clip.id.clone(),
-            origin: layer.start, first, count: end - first })
-    }).collect()
+        if let Some((from, to)) = span {
+            let (first, end) = frame_window(from, to, project.fps, range);
+            if end > first { plans.push(TitleFramePlan { layer: i, clip_id: layer.clip.id.clone(),
+                origin: layer.start, first, count: end-first, raster: false }); }
+        }
+        if layer.track.kind == "video" && !layer.hidden && uses_raster(layer.clip)
+            && project.assets.iter().any(|asset| Some(asset.id.as_str()) == layer.clip.asset_id.as_deref() && asset.kind != "audio") {
+            let count = (layer.clip.length * project.fps as f64).ceil() as usize;
+            if count > 0 { plans.push(TitleFramePlan { layer: RASTER_LAYER_BASE+i, clip_id: layer.clip.id.clone(),
+                origin: layer.start, first: 0, count, raster: true }); }
+        }
+    }
+    plans
 }
 
 fn overlay_program(
@@ -1120,6 +1147,7 @@ impl Graph {
                 start:layer.start, source:clip.source, rate:clip.rate, volume:clip.volume.clamp(0.0,200.0)/100.0,
             })
         }).collect::<Vec<_>>();
+        let mut outgoing_mattes = HashMap::new();
         let mut groups: Vec<(RenderGroup<'_>, String)> = Vec::new();
         for (i, layer) in layers.into_iter().enumerate() {
             let program = program_span(&layer);
@@ -1397,16 +1425,24 @@ impl Graph {
             inputs.push((asset.path.clone(), mode));
 
             if render_video {
-                let src_at = if image { 0.0 } else { source };
+                let raster = uses_raster(clip);
+                let (picture, src_at, picture_rate) = if raster {
+                    let frame = title_frames.get(&(RASTER_LAYER_BASE+i)).ok_or("Processed source frames are missing from this export.")?;
+                    let index = inputs.len();
+                    inputs.push((frame.path.clone(), InputMode::FrameSequence));
+                    (index, 0.0, 1.0)
+                } else {
+                    (input, if image { 0.0 } else { source }, rate)
+                };
                 let mut edits = vec![
-                    format!("trim=start={src_at:.6}:duration={:.6}", (length - freeze) * rate),
-                    format!("setpts=(PTS-STARTPTS)/{rate:.6}"),
+                    format!("trim=start={src_at:.6}:duration={:.6}", (length - freeze) * picture_rate),
+                    format!("setpts=(PTS-STARTPTS)/{picture_rate:.6}"),
                     format!("fps={fps}"),
                 ];
                 if freeze > 0.0 {
                     edits.push(format!("tpad=stop_mode=clone:stop_duration={freeze:.6}"));
                 }
-                if let Some(key) = clip.chroma_key.as_ref().and_then(ChromaKey::filter) {
+                if let Some(key) = clip.chroma_key.as_ref().filter(|_| !raster).and_then(ChromaKey::filter) {
                     edits.push("format=rgba".into());
                     edits.push(key);
                 }
@@ -1434,7 +1470,7 @@ impl Graph {
                 if matte_graph.is_none() {
                     edits.push(scaled.clone());
                 }
-                let mut source = format!("{input}:v:0");
+                let mut source = format!("{picture}:v:0");
                 let clock = VisualClock { sources:&active_audio,start,span:length,zero:start };
                 let branched = clip.effects.iter().any(|id| library_effects().get(id).is_some_and(|entry| !entry.glow.is_empty()));
                 if branched {
@@ -1601,28 +1637,83 @@ impl Graph {
                     ":format=auto"
                 };
                 let placement = format!("x='(W-w)/2+W*({x})/100':y='(H-h)/2+H*({y})/100'");
+                let mut video = format!("vid{i}");
+                if outgoing_cut.as_ref().and_then(|cut| library_cuts::lookup(&cut.kind))
+                    .and_then(library_cuts::matte_source).is_some_and(|source| matches!(source,"alpha"|"tracked")) {
+                    let regular = format!("vidmain{i}");
+                    graph.push(format!("[{video}]split=2[{regular}][tmatteClip{i}]"));
+                    graph.push(format!("color=c=black@0:s={w}x{h}:r={fps}:d={duration:.6},format=rgba[tmatteBlank{i}]"));
+                    let result = format!("tmatte{i}");
+                    graph.push(format!("[tmatteBlank{i}][tmatteClip{i}]overlay={placement}:eof_action=pass:repeatlast=0:format=auto[{result}]"));
+                    if let Some(old) = outgoing_mattes.insert(clip.id.as_str(),result) {
+                        graph.push(format!("[{old}]nullsink"));
+                    }
+                    video = regular;
+                }
                 let source_matte = library_cut.and_then(|(cut, look)| library_cuts::luma_matte(look, visual_start, cut.duration));
                 let mixer = library_cut.and_then(|(cut, look)| library_cuts::mix_filter(look,visual_start,cut.duration));
                 if let Some(matte) = source_matte {
-                    graph.push(format!("[{previous}]split=2[lumaA{i}][lumaSrc{i}]"));
-                    graph.push(format!("[lumaSrc{i}]{matte}[lumaMatte{i}]"));
+                    let (cut, look) = library_cut.expect("matte for an existing cut");
+                    let method = library_cuts::matte_source(look);
+                    let input = match method {
+                        Some("alpha" | "tracked") => outgoing_mattes.remove(cut.from.as_str()),
+                        Some("shape" | "path") => cut.matte_shape.as_ref().and_then(|shape| {
+                            let shape = masks::expanding(shape,cut.duration);
+                            let prepared = masks::graph(&[shape],w,h,fps,duration-visual_start)?;
+                            let node = format!("customMatte{i}");
+                            graph.push(format!("{prepared},setpts=PTS+({visual_start:.6})/TB[{node}]"));
+                            Some(node)
+                        }),
+                        Some("text") => {
+                            let text = cut.matte_text.as_deref().unwrap_or("CUTLANE").trim();
+                            let text: String = text.chars().take(40).collect();
+                            let font = provide_font(work,false,&text)?;
+                            let path = format!("cut-matte-{i}.txt");
+                            fs::write(work.join(&path),&text).map_err(str_error)?;
+                            let step = format!("clip((t-({visual_start:.6}))/{:.6},0,1)",cut.duration);
+                            let size = (h as f64 * 0.25).min(w as f64 * 1.53 / text.chars().count().max(1) as f64);
+                            let node = format!("typedMatte{i}");
+                            graph.push(format!("color=c=black:s={w}x{h}:r={fps}:d={duration:.6},drawtext=fontfile={font}:textfile={path}:expansion=none:fontcolor=white:fontsize='max(6,{size:.4}*(.55+.55*{step}))':x=(w-tw)/2:y=(h-th)/2:fix_bounds=1[{node}]"));
+                            Some(node)
+                        }
+                        Some("asset" | "logo" | "image" | "depth" | "subject" | "sky") => {
+                            if let Some(asset) = cut.matte_asset.as_deref().and_then(|id| assets.get(id))
+                                .filter(|asset| asset.kind != "audio") {
+                                if !asset.path.is_file() { return Err(format!("Matte is offline: {}",asset.name)); }
+                                let input = inputs.len();
+                                let mode = if asset.kind == "image" { InputMode::Still } else if asset.alpha_video { InputMode::AlphaVideo } else { InputMode::Media };
+                                inputs.push((asset.path.clone(),mode));
+                                let node = format!("customMatte{i}");
+                                graph.push(format!("[{input}:v:0]format=rgba,scale={w}:{h}:force_original_aspect_ratio=decrease,pad={w}:{h}:(ow-iw)/2:(oh-ih)/2:color=black@0,fps={fps},tpad=stop_mode=clone:stop_duration={duration:.6},trim=duration={:.6},setsar=1,setpts=PTS-STARTPTS+({visual_start:.6})/TB[{node}]",duration-visual_start));
+                                Some(node)
+                            } else { None }
+                        }
+                        _ => None,
+                    };
+                    if let Some(input) = input {
+                        graph.push(format!("[{input}]{matte}[lumaMatte{i}]"));
+                    } else {
+                        graph.push(format!("[{previous}]split=2[lumaA{i}][lumaSrc{i}]"));
+                        previous = format!("lumaA{i}");
+                        graph.push(format!("[lumaSrc{i}]{matte}[lumaMatte{i}]"));
+                    }
                     graph.push(format!("color=c=black@0:s={w}x{h}:r={fps}:d={duration:.6},format=rgba[lumaBlank{i}]"));
-                    graph.push(format!("[lumaBlank{i}][vid{i}]overlay={placement}:eof_action=pass:repeatlast=0:format=auto,format=gbrap,split=2[lumaB{i}][lumaAlphaIn{i}]"));
+                    graph.push(format!("[lumaBlank{i}][{video}]overlay={placement}:eof_action=pass:repeatlast=0:format=auto,format=gbrap,split=2[lumaB{i}][lumaAlphaIn{i}]"));
                     graph.push(format!("[lumaAlphaIn{i}]alphaextract[lumaAlpha{i}]"));
                     graph.push(format!("[lumaAlpha{i}][lumaMatte{i}]blend=all_mode=multiply:shortest=1[lumaMask{i}]"));
                     graph.push(format!("[lumaB{i}][lumaMask{i}]alphamerge[lumaBMask{i}]"));
-                    graph.push(format!("[lumaA{i}][lumaBMask{i}]overlay=eof_action=pass:repeatlast=0{format}:enable='{enable}'[stage{i}]"));
+                    graph.push(format!("[{previous}][lumaBMask{i}]overlay=eof_action=pass:repeatlast=0{format}:enable='{enable}'[stage{i}]"));
                 } else if let Some(mix) = mixer {
                     graph.push(format!("[{previous}]split=2[mixBack{i}][mixAraw{i}]"));
                     graph.push(format!("[mixAraw{i}]format=gbrap[mixA{i}]"));
                     graph.push(format!("color=c=black@0:s={w}x{h}:r={fps}:d={duration:.6},format=rgba[mixBlank{i}]"));
-                    graph.push(format!("[mixBlank{i}][vid{i}]overlay={placement}:eof_action=pass:repeatlast=0:format=auto,format=gbrap,split=2[mixB{i}][mixBraw{i}]"));
+                    graph.push(format!("[mixBlank{i}][{video}]overlay={placement}:eof_action=pass:repeatlast=0:format=auto,format=gbrap,split=2[mixB{i}][mixBraw{i}]"));
                     graph.push(format!("[mixBraw{i}]alphaextract[mixAlpha{i}]"));
                     graph.push(format!("[mixA{i}][mixB{i}]{mix}[mixRGB{i}]"));
                     graph.push(format!("[mixRGB{i}][mixAlpha{i}]alphamerge[mixed{i}]"));
                     graph.push(format!("[mixBack{i}][mixed{i}]overlay=eof_action=pass:repeatlast=0{format}:enable='{enable}'[stage{i}]"));
                 } else {
-                    graph.push(format!("[{previous}][vid{i}]overlay={placement}:eof_action=pass:repeatlast=0{format}:enable='{enable}'[stage{i}]"));
+                    graph.push(format!("[{previous}][{video}]overlay={placement}:eof_action=pass:repeatlast=0{format}:enable='{enable}'[stage{i}]"));
                 }
                 previous = format!("stage{i}");
                 overlay_program(&mut graph, &mut inputs, &mut previous, i, fps, program, range, title_frames)?;
@@ -1681,6 +1772,7 @@ impl Graph {
                 audio.push(format!("[aud{i}]"));
             }
         }
+        for (_, matte) in outgoing_mattes { graph.push(format!("[{matte}]nullsink")); }
         close_groups(&mut graph, &mut previous, &mut groups, 0, usize::MAX);
         let (video_trim, audio_trim, output_duration) = if let Some(range) = range {
             project.validate_range(range)?;

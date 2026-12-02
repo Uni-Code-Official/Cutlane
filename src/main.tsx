@@ -1,3 +1,5 @@
+import { FrameControls } from "./frame-controls";
+import { frameType } from "./frame-effects";
 import {
   Dashboard,
   projectCover,
@@ -29,7 +31,8 @@ import { Select } from "./select";
 import { TitleMotionControls } from "./title-motion-controls";
 import { titleAnimation } from "./title-motion";
 import { trackPoint } from "./point-tracking";
-import { cutEdit } from "./preset-cut-preview";
+import { cutEdit, cutVisual } from "./preset-cut-preview";
+import { TransitionMatteControls, initialMatte } from "./transition-matte-controls";
 import {
   AudioLines,
   ChevronDown,
@@ -307,6 +310,7 @@ function Inspector({
   openSettings,
   seek,
   onTrackPoint,
+  onTrackEffect,
 }: {
   project: Project;
   clip?: Clip;
@@ -324,6 +328,7 @@ function Inspector({
   openSettings: () => void;
   seek: (time: number) => void;
   onTrackPoint: () => void;
+  onTrackEffect: (id: string) => void;
 }) {
   const asset = project.assets.find((item) => item.id === clip?.assetId);
   if (!clip)
@@ -619,7 +624,8 @@ function Inspector({
               <p className="quiet">Apply an effect from the library.</p>
             )}
             {clip.effects.map((id, i) => (
-              <div className="effect-row" key={`${id}-${i}`}>
+              <div key={`${id}-${i}`}>
+              <div className="effect-row">
                 {effects.find((x) => x.id === id)?.name ?? id}
                 <div className="effect-actions">
                   <IconButton
@@ -655,6 +661,9 @@ function Inspector({
                     <X />
                   </IconButton>
                 </div>
+              </div>
+              <FrameControls id={id} clip={clip} assets={project.assets} trackPoint={onTrackEffect} change={(value)=>
+                patch({frameInputs:{ ...clip.frameInputs,[id]:value }})} />
               </div>
             ))}
             {numeric("Fade in (s)", "fadeIn", 0, clip.length, 0.1)}
@@ -2016,6 +2025,26 @@ function App() {
     });
   }
 
+  async function followEffectPoint(id: string) {
+    if (!clip || isLocked || busy || !clip.effects.includes(id) || frameType(id) !== "reticle") return;
+    const owner = clip;
+    const footage = project.assets.find(({id})=>id===owner.assetId);
+    const url = footage?.kind === "video" && io.mediaUrl(footage.path);
+    if (!url) { setNotice("Choose a video clip to track a reticle."); return; }
+    const settings = owner.frameInputs?.[id];
+    const plate = { ...owner, x:0,y:0,scale:100,rotation:0,keys:[], flipX:false,flipY:false,zoomIn:undefined,zoomOut:undefined };
+    const target = { ...plate,x:((settings?.x ?? .5)-.5)*100,y:((settings?.y ?? .5)-.5)*100 };
+    const epoch = projectEpoch.current;
+    setPlaying(false);
+    seek(owner.start);
+    await withBusy("Tracking reticle", async ()=>{
+      const result=await trackPoint(url,target,plate,project.width,project.height,project.fps);
+      if (projectEpoch.current !== epoch) return;
+      patchClip(owner.id,{frameInputs:{ ...owner.frameInputs,[id]:{ ...settings,track:result.keys } }},false);
+      if (!result.covered) setNotice("The reticle holds its position after the last tracked frame.");
+    });
+  }
+
   function patchClip(
     id: string,
     delta: Partial<Clip>,
@@ -2225,7 +2254,22 @@ function App() {
     const id = presetId === "none" && look ? "none" : recipe?.operation;
     if (!id) return;
     if (!look) setChosenEffect(presetId);
+    const raster = frameType(id);
     const ids = target ? new Set([target]) : selectedIds;
+    if (id === "e252") {
+      const text = project.clips.find((clip)=>ids.has(clip.id) &&
+        project.tracks.some((track)=>track.id===clip.trackId && track.kind==="text" && !track.locked));
+      const animation = { id:"x116", options:{ depth:43 } };
+      if (text) {
+        patchClip(text.id,{textVisual:{...text.textVisual,animation}},false);
+        setClipSelection(text.id);
+      } else {
+        const at = project.clips.find((item)=>ids.has(item.id))?.start ?? time;
+        placeOverlay("text",at,{label:"3D Text",text:"3D TEXT",color:"#f3cb91",fontSize:11,textVisual:{animation}});
+      }
+      setPanel("Motion");
+      return;
+    }
     const items = project.clips.filter((item) => {
       const lane = project.tracks.find((track) => track.id === item.trackId);
       return (
@@ -2233,11 +2277,13 @@ function App() {
         lane &&
         !lane.locked &&
         ((lane.kind === "video" && item.assetId) ||
-          (!look && lane.kind === "effect"))
+          (!look && !raster && lane.kind === "effect"))
       );
     });
     if (!items.length) {
-      if (!look) {
+      if (raster) {
+        setNotice("Select a video or image clip, or drop the effect onto it.");
+      } else if (!look) {
         const entry = presets.find(kind, presetId);
         if (entry)
           placeOverlay("effect", time, { label: entry.name, effects: [id], length: recipe?.duration });
@@ -2494,7 +2540,8 @@ function App() {
             length: sourceJump > 0 && mediaIn ? Math.min(adjusted.length,(mediaIn.duration-source)/clip.rate) : adjusted.length,
             transition: kind === "remove"
               ? undefined
-              : { from: outgoing.id, kind, duration: length, centered: !!edit || !legacy },
+              : { ...initialMatte(kind,outgoing,clip), ...(previous?.kind === kind ? previous : {}),
+                  from: outgoing.id, kind, duration: length, centered: !!edit || !legacy },
           };
         }
         if (shift && clip.trackId === incoming.trackId && clip.start > incoming.start)
@@ -3635,6 +3682,15 @@ function App() {
                         ))}
                       </Select>
                     </label>
+                    <TransitionMatteControls
+                      key={transitionClip.transition.kind}
+                      cut={transitionClip.transition}
+                      model={cutVisual(transitionClip.transition.kind)}
+                      assets={project.assets}
+                      clips={project.clips}
+                      incoming={transitionClip}
+                      change={(matte) => patchClip(transitionClip.id,{ transition:{ ...transitionClip.transition!,...matte } },false)}
+                    />
                     <label className="field">
                       <span>Duration (s)</span>
                       <input
@@ -3698,6 +3754,7 @@ function App() {
                   }
                   onTextCommit={(value) => clip && commitText(clip.id, value)}
                   onTrackPoint={() => { void followTitlePoint(); }}
+                  onTrackEffect={(id) => { void followEffectPoint(id); }}
                   filterReady={(id) => presets.state("filter", id) === "ready"}
                   cutoutTools={clip && (() => {
                     const asset = project.assets.find((item) => item.id === clip.assetId);

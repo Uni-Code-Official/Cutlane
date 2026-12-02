@@ -8,7 +8,7 @@ pub(crate) enum LibraryCut {
     Slide { x: f64, y: f64, push: bool, smooth: bool },
     Dip { color: String, hold: f64 },
     Blend { curve: String },
-    Luma { reverse: bool, soft: f64, span: f64, blend: f64 },
+    Luma { reverse: bool, soft: f64, span: f64, blend: f64, source: Option<String> },
     Edit { action: String },
     Mix { formula: String },
     Transform { curve: String, enter: Vec<[f64; 7]>, exit: Vec<[f64; 7]> },
@@ -143,9 +143,20 @@ pub(crate) fn alpha(cut: &LibraryCut, duration: f64) -> Option<String> {
     Some(format!("geq=r='r(X,Y)':g='g(X,Y)':b='b(X,Y)':a='alpha(X,Y)*({alpha})'"))
 }
 
+pub(crate) fn matte_source(cut: &LibraryCut) -> Option<&str> {
+    match cut {
+        LibraryCut::Luma { source, .. } => source.as_deref(),
+        _ => None,
+    }
+}
+
 pub(crate) fn luma_matte(cut: &LibraryCut, start: f64, duration: f64) -> Option<String> {
-    let LibraryCut::Luma { reverse, soft, span, blend } = cut else { return None; };
-    let luma = "(0.2126*r(X,Y)+0.7152*g(X,Y)+0.0722*b(X,Y))/255";
+    let LibraryCut::Luma { reverse, soft, span, blend, source } = cut else { return None; };
+    let luma = if matches!(source.as_deref(),Some("alpha" | "tracked" | "logo")) {
+        "alpha(X,Y)/255"
+    } else {
+        "(0.2126*r(X,Y)+0.7152*g(X,Y)+0.0722*b(X,Y))/255"
+    };
     let sample = if *reverse { luma.to_owned() } else { format!("1-({luma})") };
     let threshold = format!(".5+(({sample})-.5)*{span}");
     let p = format!("clip((T-({start:.8}))/{duration:.8},0,1)");

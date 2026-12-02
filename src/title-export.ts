@@ -1,3 +1,4 @@
+import { makeFrameReader } from "./frame-reader";
 import { invoke } from "@tauri-apps/api/core";
 import { animationScale, opacityAt, poseAt, renderClips, type Project, type RenderClip } from "./model";
 import { paintAdvancedTitle } from "./title-canvas";
@@ -5,7 +6,7 @@ import { titleTiming } from "./title-timing";
 import { cutProgram, effectProgram, paintProgram, programCutWeight, programUsesAudio } from "./preset-programs";
 import { audioAt, type ProgramAudio } from "./timeline-signal";
 
-type FramePlan = { layer: number; clipId: string; origin: number; first: number; count: number };
+type FramePlan = { layer: number; clipId: string; origin: number; first: number; count: number; raster?: boolean };
 export type ExportStart = { id: string; titles: FramePlan[] };
 
 function equal(a: Uint8Array | undefined, b: Uint8Array) {
@@ -59,6 +60,9 @@ export async function prepareExportTitles(project: Project, start: ExportStart) 
     const item = layers.find(({ clip }) => clip.id === plan.clipId && Math.abs(clip.start-plan.origin) < .000001);
     if (!item) throw new Error("An animated preset is missing from the export timeline.");
     const timing = titleTiming(project,layers,item);
+    const rasterSource=plan.raster && project.assets.find((asset)=>asset.id===item.clip.assetId);
+    if (plan.raster && !rasterSource) throw new Error("The source for a frame effect is offline.");
+    const raster=rasterSource ? makeFrameReader(rasterSource,project.assets,canvas.width,canvas.height,project.fps,720) : undefined;
     const reactive = item.clip.effects.some((effect) => programUsesAudio(effectProgram(effect)))
       || programUsesAudio(cutProgram(item.cut?.kind));
     let previous: Uint8Array | undefined;
@@ -88,22 +92,29 @@ export async function prepareExportTitles(project: Project, start: ExportStart) 
       bytes = 0;
     }
 
-    for (let index=0;index<plan.count;index++) {
-      ctx.clearRect(0,0,canvas.width,canvas.height);
-      const time = (plan.first + index) / project.fps - plan.origin;
-      if (item.track.kind === "text") paintAdvancedTitle(ctx,item.clip,Math.max(0,time),timing);
-      else drawOverlay(ctx,item,time,project.fps,reactive ? audioAt(project,layers,time + plan.origin) : undefined);
-      const png = "convertToBlob" in canvas
-        ? await canvas.convertToBlob({ type:"image/png" })
-        : await new Promise<Blob>((resolve,reject) => canvas.toBlob((image) => image
-          ? resolve(image) : reject(new Error("The preset frame could not be encoded."))));
-      const frame = new Uint8Array(await png.arrayBuffer());
-      const part = equal(previous,frame) ? empty : frame;
-      if (batch.length >= 20 || bytes+part.length > 8*1024*1024) await flush();
-      batch.push(part);
-      bytes += part.length+4;
-      previous = frame;
+    try {
+      for (let index=0;index<plan.count;index++) {
+        ctx.clearRect(0,0,canvas.width,canvas.height);
+        const time = (plan.first + index) / project.fps - (raster ? 0 : plan.origin);
+        if (raster) {
+          await raster.paint(item.clip,time);
+          ctx.drawImage(raster.picture,0,0,canvas.width,canvas.height);
+        } else if (item.track.kind === "text") paintAdvancedTitle(ctx,item.clip,Math.max(0,time),timing);
+        else drawOverlay(ctx,item,time,project.fps,reactive ? audioAt(project,layers,time + plan.origin) : undefined);
+        const png = "convertToBlob" in canvas
+          ? await canvas.convertToBlob({ type:"image/png" })
+          : await new Promise<Blob>((resolve,reject) => canvas.toBlob((image) => image
+            ? resolve(image) : reject(new Error("The preset frame could not be encoded."))));
+        const frame = new Uint8Array(await png.arrayBuffer());
+        const part = equal(previous,frame) ? empty : frame;
+        if (batch.length >= 20 || bytes+part.length > 8*1024*1024) await flush();
+        batch.push(part);
+        bytes += part.length+4;
+        previous = frame;
+      }
+      await flush();
+    } finally {
+      raster?.dispose();
     }
-    await flush();
   }
 }

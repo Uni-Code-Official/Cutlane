@@ -1,22 +1,72 @@
+import { frameClock, frameType, paintFrameEffects, resetMemory, type FrameInput } from "../src/frame-effects";
 import { paintAdvancedTitle } from "../src/title-canvas";
 import { titleAnimation } from "../src/title-motion";
 import type { TitleAnimation } from "../src/title-motion";
 import type { Clip } from "../src/model";
 import { cutProgram, effectProgram, paintProgram, programCutWeight, programUsesAudio } from "../src/preset-programs";
 
+type FrameRecipe = { raster: true };
 type ProgramRecipe = { program: true; cut?: boolean; duration: number };
 type TextRecipe = {
   sample: string; size: number; duration: number; color: string; x?: number; y?: number;
   visual: { animation: TitleAnimation; font?: "mono" };
 };
 
-const source = JSON.parse(document.getElementById("title-recipes")!.textContent!) as Record<string, TextRecipe | ProgramRecipe>;
+const source = JSON.parse(document.getElementById("title-recipes")!.textContent!) as Record<string, TextRecipe | ProgramRecipe | FrameRecipe>;
 const canvas = document.createElement("canvas");
 canvas.width = 160;
 canvas.height = 90;
 const ctx = canvas.getContext("2d")!;
 const output: Record<string,string[]> = {};
+async function paint() {
+const plate = document.querySelector<HTMLImageElement>("#preset-plate");
+if (plate) await plate.decode();
 for (const [id, recipe] of Object.entries(source)) {
+  if ("raster" in recipe) {
+    if (!plate) throw new Error("Missing preset preview footage");
+    const mode=frameType(id);
+    const memory=resetMemory();
+    const maps=new Map<string,ImageData>();
+    const inputs:Record<string,FrameInput> = { [id]:{ amount:.73 } };
+    const {width:w,height:h}=canvas;
+    const sample=[5,11,17,25];
+    const frames=[];
+    for (let i=0;i<26;i++) {
+      const p=frameClock([id],i/30,30)*30;
+      ctx.clearRect(0,0,w,h);
+      ctx.drawImage(plate,0,0,w,h);
+      const secondary=ctx.getImageData(0,0,w,h);
+      if (mode !== "lightwrap" && mode !== "merge") {
+        const center=w*(.43+.07*Math.sin(p*.15));
+        for (let y=0;y<h;y++) for (let x=0;x<w;x++) {
+          const index=(y*w+x)*4;
+          const tone=255*Math.max(0,1-Math.hypot((x-center)/w,(y-h/2)/h)*1.45);
+          secondary.data[index]=secondary.data[index+1]=secondary.data[index+2]=tone;
+        }
+      } else {
+        inputs[id].blend="screen";
+        ctx.save(); ctx.filter="hue-rotate(26deg) saturate(1.5)";
+        ctx.drawImage(plate,-w*.2,0,w*1.3,h*1.3); ctx.restore();
+        secondary.data.set(ctx.getImageData(0,0,w,h).data);
+      }
+      maps.set(id,secondary);
+      ctx.clearRect(0,0,w,h);
+      ctx.save();
+      if (["premul","unpremul","extend","despill","lightwrap"].includes(mode ?? "")) {
+        const edge=ctx.createRadialGradient(w*.5,h*.52,h*.18,w*.5,h*.52,h*.57);
+        edge.addColorStop(0,"white");edge.addColorStop(1,"transparent");
+        ctx.fillStyle=edge;ctx.fillRect(0,0,w,h);
+        ctx.globalCompositeOperation="source-in";
+      }
+      const zoom=.065+.005*p;
+      ctx.drawImage(plate,(-.042-.0021*p)*w,-.027*h,w*(1+zoom),h*(1+zoom));
+      ctx.restore();
+      paintFrameEffects(ctx,[id],inputs,maps,i/30,memory,30);
+      if (sample.includes(i)) frames.push(canvas.toDataURL("image/png").split(",")[1]);
+    }
+    output[id]=frames;
+    continue;
+  }
   if ("program" in recipe) {
     const graphic = recipe.cut ? cutProgram(id) : effectProgram(id);
     if (!graphic) throw new Error(`Cannot render preset ${id}`);
@@ -66,3 +116,10 @@ const pre = document.createElement("pre");
 pre.id = "title-frames";
 pre.textContent = JSON.stringify(output);
 document.body.append(pre);
+
+}
+void paint().catch((error) => {
+  const failure = document.createElement("pre");
+  failure.id = "preset-preview-error"; failure.textContent = String(error);
+  document.body.append(failure);
+});

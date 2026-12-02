@@ -246,8 +246,31 @@ def cut_preview(a, b, cut, p, effect_specs):
     if mode == "edit":
         return a if p < .5 else b
     if mode == "luma":
+        plate = a.convert("L")
+        source = cut.get("source")
+        if source:
+            w,h = SIZE
+            plate = Image.new("L",SIZE)
+            draw = ImageDraw.Draw(plate)
+            if source in ("shape","path"):
+                count = 5 if source == "path" else 4
+                points = [(w*.5 + (14+66*p)*math.cos(math.pi*.5+i*2*math.pi/count),
+                           h*.5 + (9+43*p)*math.sin(math.pi*.5+i*2*math.pi/count)) for i in range(count)]
+                draw.polygon(points,fill=255)
+            elif source == "text":
+                font = ImageFont.truetype(FONT,round(20+7*p))
+                draw.text((w/2,h/2),"CUTLANE",font=font,anchor="mm",fill=255)
+            elif source == "sky":
+                draw.polygon([(0,h*.43),(w*.25,h*.32),(w*.48,h*.37),(w*.69,h*.23),(w,h*.30),(w,0),(0,0)],fill=255)
+            elif source == "depth":
+                plate.putdata([round(255*(.15+.85*(y/h))) for y in range(h) for _ in range(w)])
+            elif source in ("image","asset"):
+                plate = b.convert("L").filter(ImageFilter.GaussianBlur(2 if source == "asset" else .5))
+            else:
+                shift = w * .12 * (p-.48) if source == "tracked" else 0
+                draw.rounded_rectangle((w*.28+shift,h*.26,w*.72+shift,h*.74),radius=round(h*.21),fill=255)
         ranks = (0.5 + ((value if cut["reverse"] else 1-value) - 0.5) * cut["span"]
-                 for value in (sample / 255 for sample in a.convert("L").getdata()))
+                 for value in (sample / 255 for sample in plate.getdata()))
         values = (max(0,min(1,(p*(1+cut["soft"])-rank)/cut["soft"])) for rank in ranks)
         alpha = Image.new("L",SIZE)
         alpha.putdata([round(255*(cut["blend"]*p+(1-cut["blend"])*value)) for value in values])
@@ -557,10 +580,13 @@ def build(destination, require_complete=False):
         assert_complete(recipes, plans)
     advanced = {key: recipe for key, recipe in recipes["text"].items()
                 if TITLE_MOTION.get(recipe.get("visual", {}).get("animation", {}).get("id", ""), {}).get("renderer") == "canvas"}
+    advanced["e252"] = dict(sample="3D TEXT", duration=3.4, size=11, color="#f3cb91",
+                            visual=dict(animation=dict(id="x116", options=dict(depth=43))))
     effect_specs = json.loads((ROOT / "src/preset-effects.json").read_text(encoding="utf-8"))
     programs = {key: dict(program=True, duration=3.4) for key, spec in effect_specs.items() if spec.get("program")}
     programs.update({key: dict(program=True, cut=True, duration=spec["duration"]) for key, spec in cut_specs.items() if spec.get("program")})
-    pictures = render_canvas_previews({**advanced, **programs})
+    raster = {key: dict(raster=True) for key, spec in effect_specs.items() if spec.get("frame")}
+    pictures = render_canvas_previews({**advanced, **programs, **raster}, art("color") if raster else None)
     destination.mkdir(parents=True, exist_ok=True)
     names = {
         "chapter-card": "Chapter Card · Simple", "iris-open": "Iris Open", "center-wipe": "Center Wipe",
@@ -568,8 +594,8 @@ def build(destination, require_complete=False):
         "cold": "Cold Shift", "wash": "Color Wash", "dark": "Low Light", "half-tone": "Soft Monochrome",
     }
     a, b, motion, photo = (art(name) for name in ("color", "photo", "motion", "coast"))
-    moving_effects = {key for key, definition in effect_specs.items()
-                      if definition.get("particles") or definition.get("pulse") or definition.get("program") or definition.get("audio")
+    moving_effects = {"e252"} | {key for key, definition in effect_specs.items()
+                      if definition.get("particles") or definition.get("pulse") or definition.get("program") or definition.get("audio") or definition.get("frame")
                       or any(glow.get("pulse") for glow in definition.get("glow", []))
                       or definition.get("silhouette", {}).get("drift") or definition.get("geometry", {}).get("dynamic")}
     atlases = {}
@@ -631,6 +657,11 @@ def build(destination, require_complete=False):
                 recipe = dict(operation=operation, duration=4)
                 if key in programs:
                     sample = [Image.alpha_composite(a.convert("RGBA"), overlay).convert("RGB") for overlay in pictures[key]]
+                elif key == "e252":
+                    sample = [Image.alpha_composite(photo.convert("RGBA"), frame).convert("RGB") for frame in pictures[key]]
+                elif key in raster:
+                    slate = Image.new("RGBA", SIZE, "#17212a")
+                    sample = [Image.alpha_composite(slate, frame).convert("RGB") for frame in pictures[key]]
                 else:
                     matte = effect_specs.get(key, {}).get("matte") or effect_specs.get(key, {}).get("silhouette")
                     sample = [matte_sample(a, filters, frame * .4) for frame in range(frames)] if matte else filtered("color", filters, frames)
