@@ -112,7 +112,7 @@ function validAtlas(value: unknown): value is Atlas {
     Number.isInteger(atlas.frames) && bounded(atlas.frames, 1, 4);
 }
 
-function parseCatalog(value: unknown): Catalog {
+export function parseCatalog(value: unknown): Catalog {
   const catalog = value as Catalog | undefined;
   if (catalog?.version !== 4 || !Array.isArray(catalog.entries) || !catalog.atlases ||
       !catalog.entries.length || catalog.entries.length > 5_000)
@@ -148,7 +148,7 @@ function parseCatalog(value: unknown): Catalog {
   return { ...catalog, atlases };
 }
 
-function validRecipe(kind: PresetKind, value: unknown): value is Recipe {
+export function validRecipe(kind: PresetKind, value: unknown): value is Recipe {
   if (!value || typeof value !== "object") return false;
   const recipe = value as Recipe;
   if (!bounded(recipe.duration, 0.05, 30)) return false;
