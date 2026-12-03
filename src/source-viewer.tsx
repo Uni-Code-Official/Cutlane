@@ -1,13 +1,15 @@
 import { Brackets, Plus, X } from "lucide-react";
-import { useEffect, useRef, useState, type PointerEvent } from "react";
+import { useEffect, useImperativeHandle, useRef, useState, type PointerEvent, type Ref } from "react";
 import { mediaUrl } from "./desktop";
 import { clamp, roundTime, timecode, type Asset, type EditRange, type Track } from "./model";
 
-export function SourceViewer({ asset, fps, jump, playing, pauseProgram, close, add, drag, reveal, ignoreClick, tracks, edit }: {
+export type SourceEdit = (mode: "insert" | "overwrite") => boolean;
+
+export function SourceViewer({ asset, fps, jump, playing, pauseProgram, close, add, drag, reveal, ignoreClick, tracks, edit, editRef }: {
   asset: Asset; fps: number; jump?: { time: number }; playing: boolean; pauseProgram: () => void; close: () => void;
   reveal?: (time: number) => void; ignoreClick: () => boolean;
   add: (range?: EditRange) => void; drag: (event: PointerEvent<HTMLButtonElement>, range?: EditRange) => void;
-  tracks: Track[]; edit: (track: Track, mode: "insert" | "overwrite", range?: EditRange) => void;
+  tracks: Track[]; editRef: Ref<SourceEdit>; edit: (track: Track, mode: "insert" | "overwrite", range?: EditRange) => void;
 }) {
   const media = useRef<HTMLMediaElement | null>(null);
   const [current, setCurrent] = useState(0);
@@ -22,6 +24,13 @@ export function SourceViewer({ asset, fps, jump, playing, pauseProgram, close, a
   const start = markIn ?? 0, end = markOut ?? asset.duration;
   const marked = markIn !== undefined || markOut !== undefined;
   const range = marked ? { start, end } : undefined;
+
+  const apply: SourceEdit = (mode) => {
+    if (!target || unavailable || !url) return false;
+    edit(target, mode, range);
+    return true;
+  };
+  useImperativeHandle(editRef, () => apply);
 
   function seek(time: number) {
     const value = clamp(time, 0, asset.duration);
@@ -66,8 +75,8 @@ export function SourceViewer({ asset, fps, jump, playing, pauseProgram, close, a
         <select aria-label="Source edit target" value={target.id} onChange={(event) => setTargetId(event.currentTarget.value)}>
           {tracks.map(({ id, name }) => <option key={id} value={id}>{name}</option>)}
         </select>
-        <button disabled={unavailable || !url} onClick={() => edit(target, "insert", range)}>Insert</button>
-        <button disabled={unavailable || !url} onClick={() => edit(target, "overwrite", range)}>Overwrite</button>
+        <button disabled={unavailable || !url} onClick={() => apply("insert")}>Insert</button>
+        <button disabled={unavailable || !url} onClick={() => apply("overwrite")}>Overwrite</button>
       </details>}
       {reveal && <button className="subtle" onClick={() => reveal(current)}>Reveal on timeline</button>}
     </div>

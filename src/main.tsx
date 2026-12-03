@@ -8,11 +8,16 @@ import {
   Dashboard,
   projectCover,
   recentProjects,
+  storeRecent,
   type HomeTool,
   type Recent,
 } from "./dashboard";
 import { ColorWorkspace } from "./grade";
 import { EditorRecovery } from "./recovery";
+import { VersionsPanel } from "./project-versions";
+import { exportFormats, exportResolutions, exportVariants, type ExportFormat, type ExportResolution, type ExportVariant } from "./export-variants";
+import { recordEdit, redoEdit, restoreHistory, saveHistory, undoEdit,
+  type HistoryState, type SavedHistory } from "./project-history";
 import {
   ShortcutEditor,
   readKeys,
@@ -21,11 +26,13 @@ import {
 } from "./shortcuts";
 import {
   changeTimeline,
+  clipboardMedia,
   clearVacatedTracks,
   compoundAt,
   insertClips,
   listCompounds,
   mainTimeline,
+  resolveClipboardMedia,
   timelineKey,
   timelineView,
   type ClipBundle,
@@ -34,13 +41,20 @@ import {
 import { Select } from "./select";
 import { EditorSearch, type SearchEntry } from "./editor-search";
 import { PlayheadTimecode, ProjectStart } from "./editor-dialogs";
-import { SourceViewer } from "./source-viewer";
+import { SourceViewer, type SourceEdit } from "./source-viewer";
+import { VoiceOver } from "./voice-over";
+import { audioAt } from "./timeline-signal";
+import { MediaHoverPreview, AssetOrganizationControls, LibraryControls, ManageBins } from "./library-controls";
+import { addMediaBin, defaultLibraryFilter, libraryMatches, mediaLabels, removeMediaBin, renameMediaBin } from "./media-library";
+import { SpeechPanel, type SpeechScan } from "./speech-panel";
+import { reorderSpeech, trimSpeech } from "./speech-edit";
 import { attributeGroups, chaptersFromMarkers, editMarkedRange, matchCanvas, mediaMetadata, pasteClipAttributes,
-  placeSourceOnTrack, selectedExport, sourceReplace, splitAt, type AttributeGroup } from "./editor-tools";
+  cutTime, dissolveCuts, nudgeClips, placeSourceOnTrack, selectedExport, sourceReplace, splitAt, tidyTimeline, type AttributeGroup, type NudgeMode } from "./editor-tools";
 import { captionClips, parseSubtitles, subtitleImportLimit, writeSubtitles, type SubtitleFormat } from "./subtitles";
 import { TitleMotionControls } from "./title-motion-controls";
 import { titleAnimation } from "./title-motion";
 import { trackPoint } from "./point-tracking";
+import { reframeClip, reframeSourcePoint } from "./reframe";
 import { isEditorialCut, cutScene, cutEdit, cutVisual } from "./preset-cut-preview";
 import { TransitionMatteControls, initialMatte } from "./transition-matte-controls";
 import {
@@ -71,6 +85,7 @@ import {
   PanelTopOpen,
   LoaderCircle,
   Magnet,
+  Mic,
   Maximize,
   Minus,
   Music2,
@@ -84,6 +99,7 @@ import {
   Search,
   Settings2,
   SlidersHorizontal,
+  Star,
   Sparkles,
   SquarePlus,
   Type,
@@ -125,6 +141,7 @@ import {
   timecode,
   uid,
   type Asset,
+  type AssetOrganization,
   type EditRange,
   type Clip,
   type Job,
@@ -148,7 +165,7 @@ import {
   type Interpolation,
   maskAt,
 } from "./mask";
-import { Viewer } from "./viewer";
+import { Viewer, type ViewerGuide, type ViewerBackground, type ViewerZoom } from "./viewer";
 import { PhotoEditor } from "./photo-editor";
 import { CutoutPanel } from "./cutout-panel";
 import { PluginManager, PluginPanel, loadPlugins, savePlugins, type OpenPluginPanel } from "./plugins";
@@ -178,7 +195,6 @@ const errorMessage = (error: unknown) =>
       ? error.message
       : String(error);
 
-type HistoryState = { past: Project[]; current: Project; future: Project[] };
 type Panel = "Video" | "Color" | "Motion" | "Audio" | "Speed" | "Mask" | "Cutout";
 type Dialog =
   | "settings"
@@ -198,12 +214,17 @@ type Dialog =
   | "captions"
   | "timecode"
   | "paste-attributes"
+  | "speech"
+  | "edit-log"
+  | "media-bins"
+  | "versions"
+  | "voice-over"
   | null;
 
 const dialogNames: Record<Exclude<Dialog, null>, string> = {
   settings: "Project settings",
   preferences: "Settings",
-  export: "Export MP4",
+  export: "Export",
   jobs: "Background jobs",
   plugins: "Plugins",
   canvas: "Custom canvas",
@@ -215,6 +236,11 @@ const dialogNames: Record<Exclude<Dialog, null>, string> = {
   captions: "Caption files",
   timecode: "Go to timecode",
   "paste-attributes": "Paste clip attributes",
+  speech: "Speech editing",
+  "edit-log": "Edit log",
+  "media-bins": "Media bins",
+  versions: "Project versions",
+  "voice-over": "Record voice-over",
   compound: "Compound clips",
   "new-project": "Start a new project",
   "delete-track": "Delete track",
@@ -241,6 +267,16 @@ function dragPreview(item: Payload, project: Project, library: PresetLibrary) {
     </>
   );
 }
+
+type SpeechDraft = {
+  clip: Clip;
+  address: string;
+  id?: string;
+  running?: SpeechScan;
+  pauses?: EditRange[];
+  captions?: Caption[];
+  error?: string;
+};
 
 type PluginJob = {
   id: string;
@@ -573,6 +609,7 @@ function Inspector({
                 >
                   <option value="contain">Fit</option>
                   <option value="cover">Fill / crop</option>
+                  <option value="stretch">Stretch</option>
                 </Select>
               </label>
             )}
@@ -871,7 +908,7 @@ function App() {
     () => timelineView(rootProject, activeAddress),
     [rootProject, activeAddress],
   );
-  const clipboard = useRef<ClipBundle | { asset: string } | undefined>(
+  const clipboard = useRef<ClipBundle | undefined>(
     undefined,
   );
   const [shortcuts, setShortcuts] = useState(readKeys);
@@ -904,7 +941,11 @@ function App() {
   );
   const [mediaSelected, setMediaSelected] = useState<string | null>(null);
   const [source, setSource] = useState<{ asset: string; jump?: { time: number }; clip?: string }>();
+  const sourceEdit = useRef<SourceEdit>(null);
+  const voiceStart = useRef(0);
   const [mediaFilter, setMediaFilter] = useState("all");
+  const [libraryFilter, setLibraryFilter] = useState(defaultLibraryFilter);
+  const [mediaList, setMediaList] = useState(false);
   const [missingMedia, setMissingMedia] = useState<ReadonlySet<string>>(() => new Set());
   const captionInput = useRef<HTMLInputElement>(null);
   const attributesClipboard = useRef<{ clip: Clip; kind: Track["kind"] } | undefined>(undefined);
@@ -919,38 +960,84 @@ function App() {
   const [time, setTime] = useState(0);
   const position = useRef(0);
   const transitionPreviewEnd = useRef<number | null>(null);
-  const [playing, setPlaying] = useState(false);
+  const [playing, setPlayback] = useState(false);
+  const [shuttleRate, setShuttleRate] = useState(1);
+  const [scrubEnabled, setScrubEnabled] = useState(true);
+  const [scrubbing, setScrubbing] = useState(false);
+  const scrubTimer = useRef<number | undefined>(undefined);
+  useEffect(() => () => window.clearTimeout(scrubTimer.current), []);
+  const setPlaying = useCallback((running: boolean) => {
+    setShuttleRate(1);
+    setPlayback(running);
+  }, []);
   const [snap, setSnap] = useState(true);
   const [ripple, setRipple] = useState(false);
   const [pps, setPps] = useState(77);
   const [quality, setQuality] = useState("Auto");
-  const [fit, setFit] = useState(true);
+  const [viewerZoom, setViewerZoom] = useState<ViewerZoom>("fit");
+  const [viewerGuide, setViewerGuide] = useState<ViewerGuide>("off");
+  const [viewerBackground, setViewerBackground] = useState<ViewerBackground>("black");
+  const [viewerColor, setViewerColor] = useState("#383838");
+  const [nudgeMode, setNudgeMode] = useState<NudgeMode>("move");
   const [dialog, setDialog] = useState<Dialog>(null);
   const [jobs, setJobs] = useState<Job[]>([]);
   const [plugins, setPlugins] = useState(loadPlugins);
   const [pluginPanel, setPluginPanel] = useState<OpenPluginPanel>();
   const pluginJobs = useRef(new Map<string, PluginJob>());
+  const [speech, setSpeech] = useState<SpeechDraft>();
+  const speechJobs = useRef(new Set<string>());
+
   const [colorPickClip, setColorPickClip] = useState<string | null>(null);
+  const [reframePick, setReframePick] = useState<{ clip: string; ratio: "portrait" | "square" }>();
+  const latestProject = useRef(rootProject);
+  latestProject.current = rootProject;
   const [cutoutForClip, setCutoutForClip] = useState<Record<string, string>>({});
   const cutoutRequests = useRef(new Map<string, { clip: string; asset: string; address: TimelineAddress; epoch: number }>());
   const projectEpoch = useRef(0);
   const presets = usePresetDownloads();
   const [busy, setBusy] = useState("");
   const [notice, setNotice] = useState("");
-  const [recover, setRecover] = useState<Project | null>(null);
+  const [recover, setRecover] = useState<HistoryState | null>(null);
   const [exportQuality, setExportQuality] = useState("balanced");
   const [exportScale, setExportScale] = useState(1);
+  const [exportMode, setExportMode] = useState("single");
+  const [exportFormat, setExportFormat] = useState<ExportFormat>("h264");
+  const [exportFps, setExportFps] = useState("");
+  const [exportSize, setExportSize] = useState<ExportResolution>("project");
+  const [exportWidth, setExportWidth] = useState("");
+  const [exportHeight, setExportHeight] = useState("");
+  const [exportBitrate, setExportBitrate] = useState("");
+  const exportKind = exportFormats[exportFormat].kind;
+  const advancedBitrate = exportBitrate && exportKind === "video" ? Number(exportBitrate) : undefined;
+  const invalidBitrate = advancedBitrate !== undefined &&
+    (!Number.isInteger(advancedBitrate) || advancedBitrate < 100 || advancedBitrate > 100000);
+  const customSize = exportMode === "single" && exportKind !== "audio" && exportSize === "custom";
+  const validSize = (dimension: number) => dimension >= 240 && dimension <= 3840 && dimension % 2 === 0;
+  const invalidExportSize = customSize && (!validSize(Number(exportWidth)) || !validSize(Number(exportHeight)));
+  const [variants, setVariants] = useState<ExportVariant[]>(["landscape", "portrait", "square"]);
+  const batchProjects = useRef(new Map<string, Project>());
   const [timelineHeight, setTimelineHeight] = useState(41);
   const [fileMenu, setFileMenu] = useState(false);
   const [trackMenu, setTrackMenu] = useState(false);
   const fileInput = useRef<HTMLInputElement>(null);
   const duration = useMemo(() => durationOf(project), [project]);
   const range = useMemo(() => editRange(project), [project]);
+  const meterLayers = useMemo(() => renderClips(project), [project]);
   const sourceAsset = project.assets.find(({ id }) => id === source?.asset);
   const timelineCaptions = useMemo(() => captionClips(project), [project]);
   const exportSelection = exportScope === "selected" ? selectedExport(project, selectedIds) : undefined;
-  const loopStart = loopRange ? range?.start : undefined;
-  const loopEnd = loopRange ? range?.end : undefined;
+  const selectionRange = useMemo(() => {
+    let start = Infinity, end = 0;
+    for (const item of project.clips) {
+      if (!selectedIds.has(item.id)) continue;
+      start = Math.min(start, item.start);
+      end = Math.max(end, endOf(item));
+    }
+    return start < end ? { start, end } : undefined;
+  }, [project.clips, selectedIds]);
+  const playbackRange = range ?? selectionRange;
+  const loopStart = loopRange ? playbackRange?.start : undefined;
+  const loopEnd = loopRange ? playbackRange?.end : undefined;
   const editingMarker = project.markers?.find(
     (marker) => marker.id === markerId,
   );
@@ -986,6 +1073,14 @@ function App() {
   const pickingChroma = !!clip?.chromaKey && colorPickClip === clip.id && panel === "Cutout" &&
     !home && mode === "Edit" && !dialog && !playing && !isLocked &&
     time >= clip.start && time < endOf(clip);
+  const reframeAsset = clip && project.assets.find(({ id, kind }) => id === clip.assetId && kind === "video");
+  const canReframe = !!(reframeAsset?.width && reframeAsset.height && clip && !isLocked &&
+    project.tracks.some(({ id, hidden, kind }) => id === clip.trackId && !hidden && kind === "video"));
+  const pickingReframe = canReframe && reframePick?.clip === clip?.id && !home && !dialog && !playing &&
+    !!clip && Math.abs(time - clip.start) < 0.01;
+  useEffect(() => {
+    if (reframePick && !pickingReframe) setReframePick(undefined);
+  }, [pickingReframe, reframePick]);
   useEffect(() => {
     if (colorPickClip && !pickingChroma) setColorPickClip(null);
   }, [pickingChroma, colorPickClip]);
@@ -1019,16 +1114,7 @@ function App() {
     /> : null;
 
   const commitRoot = useCallback((update: (current: Project) => Project) => {
-    setHistory((old) => {
-      const current = update(old.current);
-      return current === old.current
-        ? old
-        : {
-            past: [...old.past.slice(-99), old.current],
-            current,
-            future: [],
-          };
-    });
+    setHistory((old) => recordEdit(old, update));
   }, []);
   const commit = useCallback(
     (update: (current: Project) => Project) => {
@@ -1036,26 +1122,8 @@ function App() {
     },
     [activeAddress, commitRoot],
   );
-  const undo = () =>
-    setHistory((old) =>
-      old.past.length
-        ? {
-            past: old.past.slice(0, -1),
-            current: old.past[old.past.length - 1],
-            future: [old.current, ...old.future],
-          }
-        : old,
-    );
-  const redo = () =>
-    setHistory((old) =>
-      old.future.length
-        ? {
-            past: [...old.past, old.current],
-            current: old.future[0],
-            future: old.future.slice(1),
-          }
-        : old,
-    );
+  const undo = () => setHistory(undoEdit);
+  const redo = () => setHistory(redoEdit);
   const compoundItems = useMemo(
     () => listCompounds(rootProject),
     [rootProject],
@@ -1344,6 +1412,13 @@ function App() {
     setPlaying(false);
     setPosition(next);
   }
+  function scrubPreview(next: number) {
+    seek(next);
+    if (!scrubEnabled || !project.assets.some((asset) => asset.audio)) return;
+    setScrubbing(true);
+    window.clearTimeout(scrubTimer.current);
+    scrubTimer.current = window.setTimeout(() => setScrubbing(false), 110);
+  }
   function setClipSelection(id: string | null, extend = false) {
     setTransitionSelected(null);
     setMaskDraft(null);
@@ -1431,15 +1506,17 @@ function App() {
     if (!playing) return;
     let frame = 0;
     let lastDraw = performance.now();
-    let recorded = lastDraw - position.current * 1000;
+    let clock = lastDraw;
+    let origin = position.current;
     let lastPreviewEnd: number | null = null;
     function tick(now: number) {
       const previewEnd = transitionPreviewEnd.current;
       if (previewEnd !== null && previewEnd !== lastPreviewEnd) {
-        recorded = now - position.current * 1000;
+        clock = now;
+        origin = position.current;
       }
       lastPreviewEnd = previewEnd;
-      let next = (now - recorded) / 1000;
+      let next = origin + ((now - clock) / 1000) * shuttleRate;
       if (previewEnd !== null && next >= previewEnd) {
         transitionPreviewEnd.current = null;
         setPosition(previewEnd);
@@ -1450,16 +1527,19 @@ function App() {
         previewEnd === null &&
         loopStart !== undefined &&
         loopEnd !== undefined &&
-        next >= loopEnd
+        (shuttleRate > 0 ? next >= loopEnd : next < loopStart)
       ) {
-        next = loopStart + ((next - loopEnd) % (loopEnd - loopStart));
-        recorded = now - next * 1000;
+        const span = loopEnd - loopStart;
+        next = loopStart + (((next - loopStart) % span) + span) % span;
+        clock = now;
+        origin = next;
       }
-      if (now - lastDraw >= 24 || next >= duration) {
+      const endReached = shuttleRate > 0 ? next >= duration : next <= 0;
+      if (now - lastDraw >= 24 || endReached) {
         setPosition(next);
         lastDraw = now;
       }
-      if (next >= duration) {
+      if (endReached) {
         setPlaying(false);
         return;
       }
@@ -1467,7 +1547,7 @@ function App() {
     }
     frame = requestAnimationFrame(tick);
     return () => cancelAnimationFrame(frame);
-  }, [playing, duration, setPosition, loopStart, loopEnd]);
+  }, [playing, shuttleRate, duration, setPosition, setPlaying, loopStart, loopEnd]);
 
   useEffect(() => {
     if (!Number.isFinite(time) || time < 0 || time > duration) setPosition(Number.isFinite(time) ? time : 0);
@@ -1477,16 +1557,35 @@ function App() {
     if (!io.desktop) return;
     let stopped = false;
     const cleanup = io.watchJobs((job) => {
+      if (job.state !== "running") batchProjects.current.delete(job.id);
       if (job.state === "canceled" || job.state === "failed") {
         cutoutRequests.current.delete(job.id);
         pluginJobs.current.delete(job.id);
+        if (speechJobs.current.delete(job.id)) setSpeech((draft) => draft?.id === job.id
+          ? { ...draft, running: undefined, error: job.state === "failed" ? job.detail : "Analysis canceled." } : draft);
       }
       setJobs((items) => {
-        const next = items.filter((item) => item.id !== job.id);
-        return [job, ...next].slice(0, 15);
+        const previous = items.find((item) => item.id === job.id);
+        const startedAt = previous?.startedAt ?? Date.now();
+        const eta = job.state === "running" && job.progress > 0.01
+          ? Math.ceil((Date.now() - startedAt) * (1 - job.progress) / (1000 * job.progress)) : undefined;
+        return [{ ...job, startedAt, eta }, ...items.filter((item) => item.id !== job.id)].slice(0, 15);
       });
     });
-    const captions = io.watchCaptions(({ id, captions }) => applyPluginCaptions(id, captions));
+    const frames = io.watchBatchFrames(({ batch, frames, width, height }) => {
+      const snapshot = batchProjects.current.get(batch);
+      if (!snapshot) return;
+      void prepareFrames({ ...snapshot, width, height }, frames, batch);
+    });
+    const pauses = io.watchPauses(({ id, pauses }) => {
+      speechJobs.current.delete(id);
+      setSpeech((draft) => draft?.id === id ? { ...draft, pauses, running: undefined } : draft);
+    });
+    const captions = io.watchCaptions(({ id, captions }) => {
+      if (speechJobs.current.delete(id))
+        setSpeech((draft) => draft?.id === id ? { ...draft, captions, running: undefined } : draft);
+      else applyPluginCaptions(id, captions);
+    });
     const cutouts = io.watchCutouts((asset) => {
       const request = cutoutRequests.current.get(asset.id);
       cutoutRequests.current.delete(asset.id);
@@ -1516,18 +1615,18 @@ function App() {
       event.preventDefault();
       activeWorkspace.current.returnHome();
     });
-    for (const task of [cleanup, captions, cutouts, drops, importErrors, close])
+    for (const task of [cleanup, frames, pauses, captions, cutouts, drops, importErrors, close])
       void task.catch((error) => setNotice(errorMessage(error)));
     io.recoverProject()
       .then((draft) => {
         if (
           draft &&
-          (draft.clips.length ||
-            draft.assets.length ||
-            draft.sequences?.some((item) => item.clips.length)) &&
+          (draft.project.clips.length ||
+            draft.project.assets.length || draft.history ||
+            draft.project.sequences?.some((item) => item.clips.length)) &&
           !stopped
         )
-          setRecover(draft);
+          setRecover(restoreHistory(draft.project, draft.history));
       })
       .catch((error) => {
         if (!stopped)
@@ -1537,27 +1636,22 @@ function App() {
       });
     return () => {
       stopped = true;
-      for (const task of [cleanup, captions, cutouts, drops, importErrors, close])
+      for (const task of [cleanup, frames, pauses, captions, cutouts, drops, importErrors, close])
         void task.then((unlisten) => unlisten()).catch(() => {});
     };
   }, []);
   useEffect(() => {
-    if (
-      !io.desktop ||
-      (!rootProject.assets.length &&
-        !rootProject.clips.length &&
-        !rootProject.sequences?.length)
-    )
-      return;
+    if (!io.desktop || (!history.past.length && !history.future.length &&
+        !rootProject.assets.length && !rootProject.clips.length && !rootProject.sequences?.length)) return;
     const timer = window.setTimeout(() => {
-      void queueBackup(rootProject).catch((error) =>
+      void queueBackup(history).catch((error) =>
         setNotice(
           `Recovery draft could not be saved. ${errorMessage(error)}`,
         ),
       );
     }, 350);
     return () => window.clearTimeout(timer);
-  }, [rootProject]);
+  }, [history]);
 
   useEffect(() => {
     function failed(event: PromiseRejectionEvent) {
@@ -1569,23 +1663,15 @@ function App() {
     return () => window.removeEventListener("unhandledrejection", failed);
   }, []);
 
-  function queueBackup(value: Project) {
+  function queueBackup(value: HistoryState) {
     const result = backupQueue.current
       .catch(() => {})
-      .then(() => io.backupProject(value));
+      .then(() => io.backupProject(value.current, saveHistory(value)));
     backupQueue.current = result;
     return result;
   }
   function remember(path: string, value: Project) {
     const at = Date.now();
-    function storeRecent(items: Recent[]) {
-      try {
-        localStorage.setItem("cutlane.recent", JSON.stringify(items));
-      } catch {
-        // Keep the recent list available in this session if storage is full.
-      }
-      return items;
-    }
     setRecent((items) =>
       storeRecent(
         [
@@ -1594,9 +1680,10 @@ function App() {
             name: value.name,
             at,
             cover: items.find((item) => item.path === path)?.cover,
+            pinned: items.find((item) => item.path === path)?.pinned,
           },
           ...items.filter((item) => item.path !== path),
-        ].slice(0, 12),
+        ],
       ),
     );
     const source = homeCover(value);
@@ -1617,9 +1704,8 @@ function App() {
   const dirty =
     rootProject !== saved &&
     !!(
-      rootProject.assets.length ||
-      rootProject.clips.length ||
-      rootProject.sequences?.length
+      history.past.length || history.future.length || rootProject.assets.length ||
+      rootProject.clips.length || rootProject.sequences?.length
     );
   function newProject() {
     setFileMenu(false);
@@ -1632,14 +1718,14 @@ function App() {
       return;
     }
     if (!io.desktop) {
-      const snapshot = rootProject;
+      const snapshot = history;
       load(next, null, false);
       setRecover(snapshot);
       return;
     }
     void withBusy("Saving recovery draft", async () => {
-      await queueBackup(rootProject);
-      const snapshot = rootProject;
+      await queueBackup(history);
+      const snapshot = history;
       load(next, null, false);
       setRecover(snapshot);
     });
@@ -1662,9 +1748,9 @@ function App() {
     setContext(undefined);
     if (mode === "Photo") setMode("Edit");
     if (dirty && mode !== "Photo") {
-      setRecover(rootProject);
+      setRecover(history);
       if (io.desktop)
-        void queueBackup(rootProject).catch((error) => setNotice(errorMessage(error)));
+        void queueBackup(history).catch((error) => setNotice(errorMessage(error)));
     }
   }
   async function withBusy(name: string, action: () => Promise<void>) {
@@ -1679,10 +1765,11 @@ function App() {
     }
   }
 
-  function load(p: Project, path: string | null, didSave: boolean) {
+  function load(p: Project, path: string | null, didSave: boolean, edits?: SavedHistory | null) {
     projectEpoch.current++;
     setCutoutForClip({});
-    setHistory({ past: [], current: p, future: [] });
+    setSpeech(undefined);
+    setHistory(restoreHistory(p, edits));
     setHome(false);
     setMode("Edit");
 
@@ -1690,7 +1777,6 @@ function App() {
     if (path && didSave) remember(path, p);
     setAddress(mainTimeline);
     setWorkspaceTabs([mainTimeline, ...(p.sequences ?? []).map(({ id }) => ({ sequence: id, path: [] }))]);
-    clipboard.current = undefined;
     attributesClipboard.current = undefined;
     setProjectPath(path);
     setSaved(didSave ? p : undefined);
@@ -1707,9 +1793,15 @@ function App() {
     setMediaSelected(null);
     setSource(undefined);
     setMediaFilter("all");
+    setLibraryFilter(defaultLibraryFilter);
     setRecover(null);
     setFileMenu(false);
     setNotice("");
+  }
+  function loadRecovery() {
+    if (!recover) return;
+    load(recover.current, null, false);
+    setHistory(recover);
   }
   function open(path?: string) {
     if (!io.desktop) {
@@ -1719,9 +1811,9 @@ function App() {
       return;
     }
     void withBusy("Opening project", async () => {
-      if (dirty) await queueBackup(rootProject);
+      if (dirty) await queueBackup(history);
       const result = await io.openProject(path);
-      if (result) load(result.project, result.path, true);
+      if (result) load(result.project, result.path, true, result.history);
     });
   }
   function save(as = false, copy = false) {
@@ -1733,6 +1825,7 @@ function App() {
       const result = await io.saveProject(
         rootProject,
         as || copy ? null : projectPath,
+        saveHistory(history),
       );
       if (result && copy) setNotice("Project copy saved.");
       else if (result) {
@@ -1744,10 +1837,44 @@ function App() {
   }
   function addAssets(assets: Asset[]) {
     if (!assets.length) return;
-    commit((p) => ({ ...p, assets: [...p.assets, ...assets] }));
-    setMediaSelected(assets[0].id);
+    const addedAt = Date.now();
+    const binId = libraryFilter.bin && libraryFilter.bin !== "unfiled" &&
+      rootProject.bins?.some((bin) => bin.id === libraryFilter.bin) ? libraryFilter.bin : undefined;
+    const imported = assets.map((asset) => ({
+      ...asset, organization: { addedAt, binId, ...asset.organization },
+    }));
+    commitRoot((p) => ({ ...p, assets: [...p.assets, ...imported] }));
+    setMediaSelected(imported[0].id);
     setTab("Media");
   }
+
+  function organizeAsset(id: string, delta: Partial<AssetOrganization>) {
+    commitRoot((p) => ({ ...p, assets: p.assets.map((asset) => asset.id === id
+      ? { ...asset, organization: { ...asset.organization, ...delta } }
+      : asset) }));
+  }
+
+  function addBin(name: string, parentId?: string) {
+    const result = addMediaBin(rootProject, name, parentId);
+    if (!result.id) return false;
+    commitRoot(() => result.project);
+    setLibraryFilter((filter) => ({ ...filter, bin: result.id! }));
+    return true;
+  }
+
+  function renameBin(id: string, name: string) {
+    const next = renameMediaBin(rootProject, id, name);
+    if (next === rootProject) return false;
+    commitRoot(() => next);
+    return true;
+  }
+
+  function removeBin(id: string) {
+    const next = removeMediaBin(rootProject, id);
+    commitRoot(() => next);
+    if (!next.bins?.some((bin) => bin.id === libraryFilter.bin)) setLibraryFilter((filter) => ({ ...filter, bin: "" }));
+  }
+
   function importMedia() {
     if (!io.desktop) {
       fileInput.current?.click();
@@ -1763,7 +1890,7 @@ function App() {
 
   function collectProject() {
     void withBusy("Collecting project and media", async () => {
-      const output = await io.collectProject(rootProject);
+      const output = await io.collectProject(rootProject, saveHistory(history));
       if (output) setNotice(`Project copy saved to ${output}`);
     });
   }
@@ -2069,8 +2196,14 @@ function App() {
       action("captions", "Import or export caption files", () => { setNotice(""); setDialog("captions"); }, undefined, "srt webvtt subtitles");
       action("timecode", "Go to timecode", () => setDialog("timecode"), "goToTimecode");
       action("fit", "Fit timeline", fitTimeline, "fit");
+      action("tidy", "Remove empty tracks and close timeline gaps", () => commit(tidyTimeline), undefined, "tidy timeline");
+      action("select-forward", "Select clips forward from playhead", () => selectMatching((item) => item.start >= position.current - 0.00001), "selectForward");
+      action("source-insert", "Insert source range at playhead", () => editSource("insert"), "sourceInsert");
+      action("source-overwrite", "Overwrite with source range at playhead", () => editSource("overwrite"), "sourceOverwrite");
       action("split", "Split selection at playhead", () => split(), "split");
       action("split-all", "Split all unlocked tracks", () => split(true), "splitAll");
+      action("quick-dissolve", "Apply cross dissolve at cut", quickDissolve, "quickDissolve");
+      if (selectedIds.size > 1) action("dissolve-selected", "Cross dissolve all selected cuts", dissolveSelected);
       action("flag", "Add timeline marker", addMarker, "marker");
       action("sequence", "Add timeline", addTimeline);
       action("titles", "Select all text clips", () => selectMatching((item) => item.text !== undefined));
@@ -2088,6 +2221,16 @@ function App() {
       if (clip && clip.volume > 0 && !isLocked
           && project.tracks.some(({ id, kind }) => id === clip.trackId && kind === "video") && pluginAsset?.audio)
         action("detach-audio", "Detach audio from selected video", () => detachAudio(clip), undefined, "extract audio");
+      if (canReframe) {
+        action("reframe-portrait", "Track subject and reframe to 9:16", () => beginReframe("portrait"));
+        action("reframe-square", "Track subject and reframe to 1:1", () => beginReframe("square"));
+      }
+      if (canTranscribe) action("speech", "Speech editing", openSpeech, undefined, "silence pauses transcript filler words");
+      if (io.desktop && clip && !isLocked && pluginAsset?.kind === "video")
+        action("freeze-frame", "Insert freeze frame", () => void freezeFrame(clip), undefined, "hold still frame");
+      if (io.desktop) action("voice-over", "Record voice-over", openVoiceOver, undefined, "microphone narration");
+      if (io.desktop && projectPath) action("versions", "Project versions", () => setDialog("versions"));
+      if (rootProject.automationEdits?.length) action("edit-log", "Open edit log", () => setDialog("edit-log"));
       if (history.past.length) action("undo", "Undo", undo, "undo");
       if (history.future.length) action("redo", "Redo", redo, "redo");
       if (range) {
@@ -2095,7 +2238,7 @@ function App() {
         action("extract", "Extract marked range", () => applyMarkedEdit(true), undefined, "ripple delete");
       }
       if (project.markers?.length) action("chapters", "Copy chapters from markers", copyChapters, undefined, "youtube timestamp");
-      if (duration) action("export", "Export MP4", () => setDialog("export"));
+      if (duration) action("export", "Export", () => setDialog("export"));
       action("settings", "Project settings", () => setDialog("settings"), undefined, "canvas resolution frame rate");
       action("preferences", "Editor preferences", () => setDialog("preferences"));
       action("shortcuts", "Keyboard shortcuts", () => setDialog("shortcuts"));
@@ -2455,6 +2598,53 @@ function App() {
       return moving && autoTracks ? clearVacatedTracks(p, result) : result;
     });
   }
+  async function freezeFrame(item: Clip) {
+    const asset = project.assets.find(({ id }) => id === item.assetId);
+    const lane = project.tracks.find(({ id }) => id === item.trackId);
+    if (!io.desktop || !asset || asset.kind !== "video" || lane?.kind !== "video" || lane.locked) return;
+    const at = clamp(roundTime(position.current, project.fps), item.start, Math.max(item.start, endOf(item) - 1 / project.fps));
+    const offset = at - item.start;
+    const source = Math.max(0, Math.min(item.source + offset * item.rate, asset.duration - 1 / (asset.fps || project.fps)));
+    const epoch = projectEpoch.current;
+    seek(at);
+    await withBusy("Reading source frame", async () => {
+      const still = await io.freezeSourceFrame(asset, source);
+      if (projectEpoch.current !== epoch) return;
+      const sampled = sliceClip(item, offset, 1 / project.fps);
+      const hold: Clip = {
+        ...sampled, id: uid(), assetId: still.id, label: still.name, source: 0, rate: 1, length: 2,
+        keys: [], volume: 0, fadeIn: 0, fadeOut: 0, transition: undefined,
+      };
+      commitRoot((root) => changeTimeline(root, activeAddress, (current) => {
+        if (!current.clips.some(({ id }) => id === item.id) || current.tracks.find(({ id }) => id === lane.id)?.locked) return current;
+        return placeSourceOnTrack({ ...current, assets: [...current.assets, still] }, hold, false);
+      }));
+      setClipSelection(hold.id);
+      setNotice("Freeze frame added. Drag its end to adjust the hold.");
+    });
+  }
+
+  function openVoiceOver() {
+    if (!io.desktop) { setNotice("Open the Cutlane desktop app to record a voice-over."); return; }
+    voiceStart.current = roundTime(position.current, project.fps);
+    seek(voiceStart.current);
+    setDialog("voice-over");
+  }
+
+  async function saveVoiceOver(audio: Blob, target: string) {
+    const at = voiceStart.current;
+    const epoch = projectEpoch.current;
+    const asset = await io.saveVoiceTake(await audio.arrayBuffer());
+    if (projectEpoch.current !== epoch) return;
+    const existing = project.tracks.find(({ id, locked }) => id === target && !locked);
+    const free = existing && !project.clips.some((item) => item.trackId === existing.id && item.start < at + asset.duration && endOf(item) > at);
+    const { layer, tracks } = free ? { layer: existing, tracks: project.tracks } : newLayer(project, "audio", "bottom");
+    const take = { ...newClip(layer, at, asset), length: Math.max(1 / project.fps, asset.duration) };
+    commit((p) => ({ ...p, assets: [...p.assets, asset], tracks, clips: [...p.clips, take] }));
+    setClipSelection(take.id);
+    setDialog(null);
+  }
+
   function detachAudio(item: Clip) {
     const asset = project.assets.find(({ id }) => id === item.assetId);
     const track = project.tracks.find(({ id }) => id === item.trackId);
@@ -2513,18 +2703,16 @@ function App() {
   }
   function selectedBundle(): ClipBundle {
     const tracks = project.tracks.filter((track) => !track.locked);
-    return {
-      tracks,
-      clips: project.clips.filter(
-        (item) =>
-          selectedIds.has(item.id) &&
-          tracks.some((track) => track.id === item.trackId),
-      ),
-    };
+    const savedTracks = new Set(tracks.map(({ id }) => id));
+    const clips = project.clips.filter((item) => selectedIds.has(item.id) && savedTracks.has(item.trackId));
+    return { tracks, clips, assets: clipboardMedia(clips, project.assets) };
   }
   function copySelection() {
-    if (mediaSelected) {
-      clipboard.current = { asset: mediaSelected };
+    const asset = mediaSelected ? project.assets.find(({ id }) => id === mediaSelected) : undefined;
+    if (asset) {
+      const track = createTrack(asset.kind === "audio" ? "audio" : "video", 1);
+      const clips = [{ ...newClip(track, 0, asset), length: asset.duration || 4 }];
+      clipboard.current = { clips, tracks: [track], assets: clipboardMedia(clips, project.assets) };
       setNotice("Copied media.");
       return;
     }
@@ -2534,20 +2722,20 @@ function App() {
       setNotice(`Copied ${items.clips.length} clip(s).`);
     }
   }
-  function pasteClips(bundle = clipboard.current, at = time) {
-    if (!bundle) return;
-    if ("asset" in bundle) {
-      addAsset(bundle.asset, undefined, at);
-      return;
-    }
+  function cutSelection() {
+    const bundle = selectedBundle();
     if (!bundle.clips.length) return;
-    const { tracks, added } = insertClips(
-      project,
-      bundle,
-      roundTime(at, project.fps),
-      uid,
-    );
-    commit((p) => ({ ...p, tracks, clips: [...p.clips, ...added] }));
+    clipboard.current = bundle;
+    const ids = new Set(bundle.clips.map(({ id }) => id));
+    commit((p) => ({ ...p, clips: p.clips.filter((item) => !ids.has(item.id)) }));
+    setClipSelection(null);
+    setNotice(`Cut ${ids.size} clip(s).`);
+  }
+  function pasteClips(bundle = clipboard.current, at = position.current) {
+    if (!bundle?.clips.length) return;
+    const { assets, clips } = resolveClipboardMedia(project, bundle, uid);
+    const { tracks, added } = insertClips(project, { ...bundle, clips }, roundTime(at, project.fps), uid);
+    commit((p) => ({ ...p, tracks, assets, clips: [...p.clips, ...added] }));
     setClipSelection(added.at(-1)?.id ?? null);
     setSelection(added.map((item) => item.id));
   }
@@ -2788,6 +2976,26 @@ function App() {
     });
   }
 
+  function quickDissolve() {
+    const pairs = cutPairs(project);
+    const byId = new Map(project.clips.map((item) => [item.id, item]));
+    const at = position.current;
+    const cut = [...pairs].find(([, from]) => Math.abs(endOf(byId.get(from)!) - at) <= 1 / project.fps);
+    const id = transitionSelected ?? (selected && pairs.has(selected) ? selected : cut?.[0]);
+    if (!id) { setNotice("Select a cut or move the playhead to it."); return; }
+    applyTransition(id, "dissolve");
+  }
+
+  function dissolveSelected() {
+    const result = dissolveCuts(project, selectedIds);
+    if (!result.count) {
+      setNotice("Select adjacent clips on unlocked video tracks with enough room for a cross dissolve.");
+      return;
+    }
+    commit(() => result.project);
+    setNotice(`Cross dissolve applied to ${result.count} ${result.count === 1 ? "cut" : "cuts"}.`);
+  }
+
   function applyTransition(
     id: string,
     kind: CutTransition["kind"] | "remove",
@@ -2976,6 +3184,11 @@ function App() {
     });
   }
 
+  function nudgeSelection(frames: number) {
+    if (!selectedIds.size) return;
+    commit((current) => nudgeClips(current, selectedIds, nudgeMode, frames));
+  }
+
   function trimAtPlayhead(head: boolean) {
     if (!clip || isLocked) return;
     const at = roundTime(time - clip.start, project.fps);
@@ -3060,6 +3273,24 @@ function App() {
         }));
     });
   }
+  function shuttle(direction: -1 | 1) {
+    if (!duration) return;
+    transitionPreviewEnd.current = null;
+    const at = position.current;
+    const first = loopStart ?? 0;
+    const last = loopEnd ?? duration;
+    if (at < first || at >= last || (direction < 0 && at <= first)) {
+      setPosition(direction < 0 ? Math.max(first, last - 1 / project.fps) : first);
+    }
+    const speed = playing && Math.sign(shuttleRate) === direction ? Math.min(8, Math.abs(shuttleRate) * 2) : 1;
+    setShuttleRate(speed * direction);
+    setPlayback(true);
+  }
+
+  function editSource(mode: "insert" | "overwrite") {
+    if (!sourceEdit.current?.(mode)) setNotice("Open media in the Source viewer and choose an unlocked track.");
+  }
+
   function togglePlay() {
     transitionPreviewEnd.current = null;
     if (duration <= 0) return;
@@ -3097,6 +3328,106 @@ function App() {
     if (!pickingChroma || !clip?.chromaKey) return;
     patchClip(clip.id, { chromaKey: { ...clip.chromaKey, color } }, false);
     setColorPickClip(null);
+  }
+
+  function beginReframe(ratio: "portrait" | "square") {
+    if (!canReframe || !clip || busy) return;
+    setColorPickClip(null);
+    seek(clip.start);
+    setReframePick({ clip: clip.id, ratio });
+  }
+
+  function sampleReframe(x: number, y: number) {
+    if (!clip || !reframeAsset || !reframePick) return;
+    const url = io.mediaUrl(reframeAsset.proxy ?? reframeAsset.path);
+    if (!url) { setNotice("The selected video is unavailable."); return; }
+    const item = clip, original = rootProject;
+    const ratio = reframePick.ratio;
+    let point: { x: number; y: number };
+    try {
+      point = reframeSourcePoint(item, reframeAsset, project.width, project.height, x, y);
+    } catch (error) { setNotice(errorMessage(error)); return; }
+    setReframePick(undefined);
+    const source = { ...item, x: 0, y: 0, scale: 100, rotation: 0, fit: "contain" as const,
+      flipX: false, flipY: false, zoomIn: undefined, zoomOut: undefined, keys: [] };
+    const tracker = { ...source, ...point };
+    void withBusy("Following the subject", async () => {
+      const tracked = await trackPoint(url, tracker, source, reframeAsset.width, reframeAsset.height, project.fps);
+      if (latestProject.current !== original) {
+        setNotice("Project changed. Select the subject again to reframe.");
+        return;
+      }
+      const { width, height } = exportVariants[ratio];
+      const framed = reframeClip(item, reframeAsset, tracked.keys, width, height);
+      const entry = { id: uid(), action: `Reframed shot to ${ratio === "portrait" ? "9:16" : "1:1"}`, clip: item.label };
+      commitRoot((root) => {
+        if (root !== original) return root;
+        return {
+          ...changeTimeline(root, activeAddress, (timeline) => ({
+            ...timeline, width, height, matchFirstClip: undefined,
+            clips: timeline.clips.map((candidate) => candidate === item ? framed : candidate),
+          })),
+          automationEdits: [...(root.automationEdits ?? []), entry],
+        };
+      });
+      setNotice(tracked.covered ? entry.action : "The framing holds after the last tracked frame.");
+    });
+  }
+
+  function openSpeech() {
+    if (!clip || !canTranscribe) {
+      setNotice("Select an unlocked local clip with audio, up to 30 minutes long.");
+      return;
+    }
+    const key = timelineKey(activeAddress);
+    setSpeech((draft) => draft?.clip === clip && draft.address === key ? draft : { clip, address: key });
+    setPlaying(false);
+    setDialog("speech");
+  }
+
+  function scanSpeech(mode: SpeechScan, threshold: number, minimum: number) {
+    if (!speech || speech.running || activeJob || speech.clip !== clip || !canTranscribe || !pluginAsset) return;
+    const id = uid();
+    const seconds = Math.min(speech.clip.length * speech.clip.rate, pluginAsset.duration - speech.clip.source);
+    const total = mode === "pauses" ? minimum * speech.clip.rate : minimum;
+    speechJobs.current.add(id);
+    setSpeech({ ...speech, id, running: mode, error: undefined,
+      pauses: mode === "pauses" ? undefined : speech.pauses, captions: mode === "transcript" ? undefined : speech.captions });
+    const task = mode === "pauses" ? io.startPauseScan(id, pluginAsset, speech.clip.source, seconds, threshold, total)
+      : io.startCaptions(id, pluginAsset, speech.clip.source, seconds, true);
+    void task.catch((error) => {
+      speechJobs.current.delete(id);
+      setSpeech((draft) => draft?.id === id ? { ...draft, running: undefined, error: errorMessage(error) } : draft);
+    });
+  }
+
+  function previewSpeech(range: EditRange) {
+    if (!speech || speech.clip !== clip) return;
+    const start = speech.clip.start + Math.max(0, range.start);
+    const end = Math.min(endOf(speech.clip), speech.clip.start + range.end);
+    if (end <= start) return;
+    setPosition(start);
+    transitionPreviewEnd.current = end;
+    setPlaying(true);
+  }
+
+  function applySpeech(action: string, edit: (project: Project, clip: Clip) => Project) {
+    if (!speech || !clip || clip !== speech.clip || speech.address !== timelineKey(activeAddress) || isLocked) return;
+    try {
+      const updated = edit(project, clip);
+      if (updated === project) throw new Error("The selected changes need at least one timeline frame.");
+      const entry = { id: uid(), action, clip: clip.label };
+      commitRoot((root) => ({
+        ...changeTimeline(root, activeAddress, () => updated),
+        automationEdits: [...(root.automationEdits ?? []), entry],
+      }));
+      setSpeech(undefined);
+      setDialog(null);
+      seek(clip.start);
+      setNotice(`${action}. Use Undo to restore the previous edit.`);
+    } catch (error) {
+      setSpeech({ ...speech, error: errorMessage(error) });
+    }
   }
 
   function startBackgroundRemoval(item: Clip, asset: Asset) {
@@ -3214,44 +3545,68 @@ function App() {
     }).catch((error) => setNotice(`Could not download the preset. ${errorMessage(error)}`));
   }
 
+  async function prepareFrames(snapshot: Project, frames: import("./title-export").ExportStart, job = frames.id) {
+    try {
+      const { prepareExportTitles } = await import("./title-export");
+      await prepareExportTitles(snapshot, frames);
+    } catch (error) {
+      void io.cancelJob(job).catch(() => {});
+      setNotice(`Could not prepare preset frames. ${errorMessage(error)}`);
+    }
+  }
+
   async function exportVideo() {
     if (!io.desktop) {
       setNotice("Export from the Cutlane desktop app.");
       return;
     }
-    if ((exportScope === "selected" && !exportSelection) || (exportScope === "marked" && !range)) {
+    if (exportKind !== "still" && ((exportScope === "selected" && !exportSelection) || (exportScope === "marked" && !range))) {
       setNotice("Choose a valid export range.");
       return;
     }
     await withBusy("Starting export", async () => {
-      const width = Math.max(
-        240,
-        Math.round((project.width * exportScale) / 2) * 2,
-      );
-      const height = Math.max(
-        240,
-        Math.round((project.height * exportScale) / 2) * 2,
-      );
-      const exportProject = { ...(exportSelection ?? project), width, height };
-      const job = await io.startExport(
-        exportProject,
-        exportQuality,
-        exportScope === "marked" ? range : undefined,
-      );
+      if (invalidBitrate || invalidExportSize) return;
+      const source = exportKind === "still" ? project : exportSelection ?? project;
+      const snapshot = { ...source, fps: exportKind === "audio" || exportKind === "still" ? source.fps : Number(exportFps) || source.fps };
+      const frame = 1 / snapshot.fps;
+      const lastFrame = Math.max(0, Math.floor((duration + 0.000001) / frame) - 1);
+      const stillAt = Math.min(Math.floor((position.current + 0.000001) / frame), lastFrame) * frame;
+      const exportRange = exportKind === "still" ? { start: stillAt, end: stillAt + frame }
+        : exportScope === "marked" ? range : undefined;
+      if (exportMode === "batch") {
+        if (!variants.length) return;
+        const id = uid();
+        batchProjects.current.set(id, snapshot);
+        let started = false;
+        try {
+          started = await io.startBatchExport(id, snapshot, exportQuality, variants, exportScale === 0.5, exportRange, exportFormat, advancedBitrate);
+          if (started) setDialog("jobs");
+        } finally {
+          if (!started) batchProjects.current.delete(id);
+        }
+        return;
+      }
+      const half = (size: number) => Math.max(240, Math.round(size / 4) * 2);
+      const resolution = exportKind === "audio" || exportSize === "project" ? snapshot
+        : exportSize === "half" ? { width: half(snapshot.width), height: half(snapshot.height) }
+        : exportSize === "custom" ? { width: Number(exportWidth), height: Number(exportHeight) }
+        : exportResolutions[exportSize];
+      const exportProject = { ...snapshot, width: resolution.width, height: resolution.height };
+      const job = await io.startExport(exportProject, exportQuality, exportRange, exportFormat, advancedBitrate);
       if (job) {
         setDialog("jobs");
-        if (job.titles.length) void import("./title-export")
-          .then(({ prepareExportTitles }) => prepareExportTitles(exportProject, job))
-          .catch((error) => {
-            void io.cancelJob(job.id).catch(() => {});
-            setNotice(`Could not prepare preset frames. ${errorMessage(error)}`);
-          });
+        if (job.titles.length) void prepareFrames(exportProject, job);
       }
     });
   }
   useEffect(() => {
     function keydown(event: KeyboardEvent) {
       if (event.defaultPrevented) return;
+      if (event.key === "Escape" && pickingReframe) {
+        event.preventDefault();
+        setReframePick(undefined);
+        return;
+      }
       if (event.key === "Escape" && pickingChroma) {
         event.preventDefault();
         setColorPickClip(null);
@@ -3302,6 +3657,13 @@ function App() {
       if (dialog || home || mode === "Photo") return;
       const actions: Record<keyof KeyMap, () => void> = {
         play: togglePlay,
+        shuttleBack: () => shuttle(-1),
+        shuttleStop: () => setPlaying(false),
+        shuttleForward: () => shuttle(1),
+        sourceInsert: () => editSource("insert"),
+        sourceOverwrite: () => editSource("overwrite"),
+        cut: cutSelection,
+        selectForward: () => selectMatching((item) => item.start >= position.current - 0.00001),
         copy: copySelection,
         paste: () => pasteClips(),
         duplicate,
@@ -3318,6 +3680,7 @@ function App() {
         commands: () => setDialog("commands"),
         timelineIndex: () => setDialog("timeline-index"),
         matchFrame,
+        quickDissolve,
         goToTimecode: () => setDialog("timecode"),
         remove: () => remove(),
         undo,
@@ -3325,8 +3688,19 @@ function App() {
         save: () => save(),
         saveAs: () => save(true),
         open,
-        previousFrame: () => seek(time - 1 / project.fps),
-        nextFrame: () => seek(time + 1 / project.fps),
+        previousFrame: () => seek(position.current - 1 / project.fps),
+        nextFrame: () => seek(position.current + 1 / project.fps),
+        previousSecond: () => seek(position.current - 1),
+        nextSecond: () => seek(position.current + 1),
+        previousFiveSeconds: () => seek(position.current - 5),
+        nextFiveSeconds: () => seek(position.current + 5),
+        previousCut: () => seek(cutTime(project, position.current, -1)),
+        nextCut: () => seek(cutTime(project, position.current, 1)),
+        nudgePrevious: () => nudgeSelection(-1),
+        nudgeNext: () => nudgeSelection(1),
+        nudgePreviousTen: () => nudgeSelection(-10),
+        nudgeNextTen: () => nudgeSelection(10),
+        nudgeMode: () => setNudgeMode((mode) => mode === "move" ? "head" : mode === "head" ? "tail" : "move"),
         previousKey: () => jumpKey(-1),
         nextKey: () => jumpKey(1),
         transformKey: () => toggleKey(),
@@ -3376,7 +3750,9 @@ function App() {
         if (
           !event.repeat ||
           action === "previousFrame" ||
-          action === "nextFrame"
+          action === "nextFrame" ||
+          action === "nudgePrevious" || action === "nudgeNext" ||
+          action === "nudgePreviousTen" || action === "nudgeNextTen"
         )
           actions[action]();
       }
@@ -3428,10 +3804,16 @@ function App() {
     document.addEventListener("pointerdown", close, true);
     return () => document.removeEventListener("pointerdown", close, true);
   }, [fileMenu, trackMenu]);
+  const meter = (playing && shuttleRate > 0 || scrubbing) ? audioAt(project, meterLayers, time) : undefined;
+  const peak = meter?.available ? meter.waveform.reduce((value, sample) => Math.max(value, Math.abs(sample)), 0) : 0;
+  const meterDb = 20 * Math.log10(Math.max(0.001, peak));
   const libraryKind: PresetKind =
     tab === "Text" ? "text" : tab === "Animations" ? "animation" :
     tab === "Effects" ? "effect" : tab === "Filters" ? "filter" : "transition";
-  const filteredAssets = project.assets.filter(
+  const bins = rootProject.bins ?? [];
+  const visibleLibraryFilter = libraryFilter.bin !== "unfiled" && !bins.some(({ id }) => libraryFilter.bin === id)
+    ? { ...libraryFilter, bin: "" } : libraryFilter;
+  const filteredAssets = libraryMatches(project.assets, bins, visibleLibraryFilter).filter(
     (asset) =>
       (tab === "Audio" ? asset.kind === "audio" : asset.kind !== "audio") &&
       (tab !== "Media" || mediaFilter === "all" || asset.kind === mediaFilter ||
@@ -3490,7 +3872,7 @@ function App() {
           recent={recent}
           recover={
             recover
-              ? { name: recover.name, cover: homeCover(recover) }
+              ? { name: recover.current.name, cover: homeCover(recover.current) }
               : undefined
           }
           resume={dirty || saved ? rootProject.name : undefined}
@@ -3499,8 +3881,10 @@ function App() {
           create={newProject}
           open={() => open()}
           openRecent={(path) => open(path)}
+          pinRecent={(path) => setRecent((items) => storeRecent(items.map((item) =>
+            item.path === path ? { ...item, pinned: !item.pinned } : item)))}
           restore={() => {
-            if (recover) load(recover, null, false);
+            if (recover) loadRecovery();
           }}
           continueEdit={() => {
             if (mode === "Photo") setMode("Edit");
@@ -3565,8 +3949,10 @@ function App() {
                     <button disabled={!!busy} onClick={() => { setFileMenu(false); collectProject(); }}><Copy /> Collect project with media</button>
                   </>}
                   <button onClick={() => { setFileMenu(false); setNotice(""); setDialog("captions"); }}><Type /> Caption files</button>
+                  {io.desktop && projectPath && <button onClick={() => { setFileMenu(false); setDialog("versions"); }}><History /> Project versions</button>}
+                  {!!rootProject.automationEdits?.length && <button onClick={() => { setFileMenu(false); setDialog("edit-log"); }}><History /> Edit log</button>}
                   {recover && (
-                    <button onClick={() => load(recover, null, false)}>
+                    <button onClick={() => loadRecovery()}>
                       <History /> Restore recent draft
                     </button>
                   )}
@@ -3787,6 +4173,8 @@ function App() {
                   <div className={`asset-content${tab === "Media" || tab === "Audio" ? "" : " preset-content"}`}>
                     {tab === "Media" || tab === "Audio" ? (
                       <>
+                        <LibraryControls filters={visibleLibraryFilter} setFilters={setLibraryFilter} bins={bins}
+                          list={mediaList} setList={setMediaList} manage={() => setDialog("media-bins")} />
                         {!filteredAssets.length && (
                           <div className="empty-library">
                             {tab === "Audio" ? <Music2 /> : <Film />}
@@ -3808,14 +4196,14 @@ function App() {
                             </button>
                             {recover && (
                               <button
-                                onClick={() => load(recover, null, false)}
+                                onClick={() => loadRecovery()}
                               >
                                 <History size={14} /> Restore recent draft
                               </button>
                             )}
                           </div>
                         )}
-                        <div className="media-grid">
+                        <div className={`media-grid${mediaList ? " media-list" : ""}`}>
                           {filteredAssets.map((a) => (
                             <article
                               key={a.id}
@@ -3837,17 +4225,20 @@ function App() {
                                 onDoubleClick={() => showSource(a)}
                                 title={`${a.name} · Double-click to preview · Alt-drag to replace a timeline clip`}
                               >
-                                {a.poster ? (
-                                  <img
-                                    loading="lazy"
-                                    src={io.mediaUrl(a.poster)}
-                                    alt=""
-                                  />
-                                ) : a.kind === "audio" ? (
-                                  <Wave peaks={a.peaks} />
-                                ) : (
-                                  <Film size={24} />
-                                )}
+                                <MediaHoverPreview url={a.kind === "video" && !missingMedia.has(a.path)
+                                  ? io.mediaUrl(a.proxy || a.path) : undefined} duration={a.duration}>
+                                  {a.poster ? (
+                                    <img
+                                      loading="lazy"
+                                      src={io.mediaUrl(a.poster)}
+                                      alt=""
+                                    />
+                                  ) : a.kind === "audio" ? (
+                                    <Wave peaks={a.peaks} />
+                                  ) : (
+                                    <Film size={24} />
+                                  )}
+                                </MediaHoverPreview>
                                 <span>
                                   {timecode(a.duration, project.fps).slice(
                                     3,
@@ -3856,7 +4247,11 @@ function App() {
                                 </span>
                               </button>
                               <div className="asset-meta">
-                                <span title={a.name}>{a.name}
+                                <span title={a.name}>{mediaLabels.some(({ id }) => id === a.organization?.label) &&
+                                  <i className="media-label-dot" style={{ background: mediaLabels.find(({ id }) => id === a.organization?.label)?.color }} />}
+                                  {a.name}
+                                  {a.organization?.favorite && <Star size={11} className="media-favorite" aria-label="Favorite" />}
+                                  {mediaList && <small className="muted">{mediaMetadata(a, project.fps)}</small>}
                                   {missingMedia.has(a.path) && <small className="offline-label">Missing file</small>}
                                 </span>
                                 <IconButton
@@ -3873,6 +4268,8 @@ function App() {
                           <div className="media-metadata" aria-label="Media metadata">
                             <strong title={selectedAsset.name}>{selectedAsset.name}</strong>
                             <span>{mediaMetadata(selectedAsset, project.fps)}</span>
+                            <AssetOrganizationControls asset={selectedAsset} bins={bins}
+                              update={(delta) => organizeAsset(selectedAsset.id, delta)} />
                             <button className="subtle" onClick={() => showSource(selectedAsset)}><ScanLine size={14} /> Open source viewer</button>
                           </div>
                         )}
@@ -3930,13 +4327,29 @@ function App() {
               <div className="viewer-bar">
                 <span>Preview</span>
                 <div>
+                  <Select aria-label="Viewer guides" value={viewerGuide} onChange={(value) => setViewerGuide(value as ViewerGuide)}>
+                    <option value="off">Guides off</option>
+                    <option value="grid">Thirds grid</option>
+                    <option value="title">Title safe</option>
+                    <option value="social">Vertical social safe</option>
+                  </Select>
+                  <Select aria-label="Viewer background" value={viewerBackground}
+                    onChange={(value) => setViewerBackground(value as ViewerBackground)}>
+                    <option value="black">Black</option>
+                    <option value="checker">Checkerboard</option>
+                    <option value="color">Custom color</option>
+                  </Select>
+                  {viewerBackground === "color" && <input type="color" className="preview-background-color"
+                    aria-label="Custom viewer color" value={viewerColor} onChange={(event) => setViewerColor(event.target.value)} />}
                   <Select
                     aria-label="Viewer framing"
-                    value={fit ? "fit" : "fill"}
-                    onChange={(value) => setFit(value === "fit")}
+                    value={viewerZoom}
+                    onChange={(value) => setViewerZoom(value as ViewerZoom)}
                   >
                     <option value="fit">Fit</option>
                     <option value="fill">Fill</option>
+                    <option value="100">100%</option>
+                    <option value="200">200%</option>
                   </Select>
                   <Select
                     aria-label="Preview quality"
@@ -3951,7 +4364,7 @@ function App() {
               </div>
               <div className={`viewer-pair${sourceAsset ? " with-source" : ""}`}>
                 {sourceAsset && <SourceViewer key={sourceAsset.path} asset={sourceAsset} fps={project.fps}
-                  jump={source?.jump} playing={playing} pauseProgram={() => setPlaying(false)} close={() => setSource(undefined)}
+                  editRef={sourceEdit} jump={source?.jump} playing={playing} pauseProgram={() => setPlaying(false)} close={() => setSource(undefined)}
                   reveal={source?.clip && project.clips.some(({ id }) => id === source.clip) ? (at) => revealSourceFrame(source.clip!, at) : undefined}
                   add={(range) => addAsset(sourceAsset.id, undefined, undefined, undefined, false, range)}
                   tracks={project.tracks.filter((track) => track.kind === (sourceAsset.kind === "audio" ? "audio" : "video") && !track.locked)}
@@ -3962,14 +4375,22 @@ function App() {
                 <Viewer
                   project={project}
                   time={time}
-                  playing={playing}
+                  playing={playing || scrubbing}
+                  playbackRate={shuttleRate}
+                  scrubbing={scrubbing}
                   quality={quality}
-                  fit={fit}
+                  zoom={viewerZoom}
+                  guide={viewerGuide}
+                  background={viewerBackground}
+                  backgroundColor={viewerColor}
                   sampleLook={sampleLook}
                   selected={selected}
                   maskEdit={maskEdit}
                   bypassGrade={bypassGrade && mode === "Color"}
                   textDraft={textDraft}
+                  pointPicker={pickingReframe && clip ? {
+                    clipId: clip.id, choose: sampleReframe, cancel: () => setReframePick(undefined),
+                  } : undefined}
                   colorPicker={pickingChroma ? {
                     clipId: clip.id,
                     choose: choosePreviewColor,
@@ -4002,7 +4423,7 @@ function App() {
                   max={duration || 1}
                   step={1 / project.fps}
                   value={time}
-                  onChange={(event) => seek(+event.currentTarget.value)}
+                  onChange={(event) => scrubPreview(+event.currentTarget.value)}
                 />
                 <div className="transport">
                   <div className="viewer-tools">
@@ -4018,6 +4439,10 @@ function App() {
                       change={updateCanvas}
                       custom={() => setDialog("canvas")}
                     />
+                    <IconButton label="Audio while scrubbing" active={scrubEnabled} onClick={() => {
+                      setScrubEnabled((value) => !value);
+                      setScrubbing(false);
+                    }}><AudioLines size={15} /></IconButton>
                     <IconButton
                       label="Fullscreen viewer"
                       onClick={() => {
@@ -4057,9 +4482,12 @@ function App() {
                     </IconButton>
                   </div>
                   <div className="timecode">
+                    <meter className="program-peak-meter" min={-60} max={0} low={-18} high={-3} optimum={-12}
+                      value={meterDb} aria-label="Program peak level" title={`Program peak ${Math.round(meterDb)} dBFS`} />
                     <button type="button" title={`Go to timecode (${shortcuts.goToTimecode})`}
                       aria-label="Go to timecode" onClick={() => setDialog("timecode")}>{timecode(time, project.fps)}</button>
                     <span> / {timecode(duration, project.fps)}</span>
+                    {playing && shuttleRate !== 1 && <span className="shuttle-rate"> {shuttleRate}×</span>}
                   </div>
                 </div>
               </div>
@@ -4378,6 +4806,13 @@ function App() {
               >
                 <AudioLines size={15} /> Ripple
               </button>
+              <Select aria-label="Nudge mode" value={nudgeMode}
+                onChange={(value) => setNudgeMode(value as NudgeMode)}>
+                <option value="move">Nudge clip</option>
+                <option value="head">Nudge start</option>
+                <option value="tail">Nudge end</option>
+              </Select>
+              {io.desktop && <IconButton label="Record voice-over" disabled={!!busy} onClick={openVoiceOver}><Mic size={16} /></IconButton>}
               <div className="separator" />
               <IconButton
                 label="Undo"
@@ -4457,9 +4892,9 @@ function App() {
                   Out
                 </button>
                 <IconButton
-                  label="Loop marked range"
-                  active={loopRange && !!range}
-                  disabled={!range}
+                  label={range ? "Loop marked range" : "Loop selected clips"}
+                  active={loopRange && !!playbackRange}
+                  disabled={!playbackRange}
                   onClick={() => setLoopRange((v) => !v)}
                 >
                   <Repeat />
@@ -4504,7 +4939,9 @@ function App() {
               pps={pps}
               snap={snap}
               seek={seek}
+              scrub={scrubPreview}
               select={setClipSelection}
+              selectMany={(ids) => { setClipSelection(ids.at(-1) ?? null); setSelection(ids); }}
               change={changeClip}
               reorderTrack={reorderTrack}
               editMarker={openMarker}
@@ -4590,6 +5027,9 @@ function App() {
                 <Magnet size={15} /> Close gap before clip
               </button>
             )}
+            {io.desktop && project.assets.some(({ id, kind }) => id === menuItem.assetId && kind === "video") &&
+              project.tracks.some(({ id, kind, locked }) => id === menuItem.trackId && kind === "video" && !locked) &&
+              <button onClick={() => contextAction(() => void freezeFrame(menuItem))}><ImageIcon size={15} /> Insert freeze frame</button>}
             {menuItem.compound && (
               <button
                 onClick={() => contextAction(() => openCompound(menuItem.id))}
@@ -4628,6 +5068,9 @@ function App() {
               <X size={15} />{" "}
               {selectedIds.size > 1 ? "Delete selected clips" : "Delete clip"}
             </button>
+            {!menuLocked && canTranscribe && menuItem.id === selected && (
+              <button onClick={() => contextAction(openSpeech)}><AudioLines size={15} /> Speech editing</button>
+            )}
             <button onClick={() => contextAction(() => copyAttributes(menuItem))}><Copy size={15} /> Copy attributes</button>
             {attributeSource && attributeTargets().length > 0 &&
               <button onClick={() => contextAction(() => setDialog("paste-attributes"))}><Copy size={15} /> Paste attributes</button>}
@@ -4651,7 +5094,7 @@ function App() {
       )}
       {dialog && (
         <div
-          className="modal-background"
+          className={dialog === "speech" ? "modal-background speech-background" : "modal-background"}
           onMouseDown={(event) => {
             if (event.target === event.currentTarget) setDialog(null);
           }}
@@ -4880,15 +5323,15 @@ function App() {
                 <form
                   onSubmit={(event) => {
                     event.preventDefault();
-                    const name = String(
-                      new FormData(event.currentTarget).get("trackName"),
-                    ).trim();
+                    const fields = new FormData(event.currentTarget);
+                    const name = String(fields.get("trackName")).trim();
+                    const height = Number(fields.get("trackHeight")) || undefined;
                     if (!name) return;
                     commit((p) => ({
                       ...p,
                       tracks: p.tracks.map((track) =>
                         track.id === editingTrack.id
-                          ? { ...track, name }
+                          ? { ...track, name, height }
                           : track,
                       ),
                     }));
@@ -4904,8 +5347,18 @@ function App() {
                       defaultValue={editingTrack.name}
                     />
                   </label>
+                  <label className="field">
+                    <span>Track height</span>
+                    <select name="trackHeight" defaultValue={editingTrack.height ?? ""}>
+                      <option value="">Default</option>
+                      <option value={30}>Compact</option>
+                      <option value={56}>Medium</option>
+                      <option value={88}>Large</option>
+                      <option value={128}>Extra large</option>
+                    </select>
+                  </label>
                   <button type="submit" className="primary wide">
-                    Save track name
+                    Save track settings
                   </button>
                   <button
                     type="button"
@@ -5040,16 +5493,54 @@ function App() {
                     Done
                   </button>
                 </>
+              ) : dialog === "versions" && projectPath ? (
+                <VersionsPanel key={projectPath} project={rootProject} address={activeAddress} path={projectPath}
+                  list={io.listProjectVersions} read={io.openProjectVersion}
+                  create={(label) => io.createProjectVersion(projectPath, label, rootProject, saveHistory(history))}
+                  open={(document) => {
+                    if (dirty) void queueBackup(history).catch((error) => setNotice(errorMessage(error)));
+                    load(document.project, null, false, document.history);
+                  }}
+                  restore={(document) => {
+                    commitRoot(() => document.project);
+                    setSelection([]);
+                    setDialog(null);
+                    setNotice("Project version restored. Undo brings back the previous edit.");
+                  }} />
+              ) : dialog === "media-bins" ? (
+                <ManageBins bins={bins} create={addBin} rename={renameBin} remove={removeBin} />
+              ) : dialog === "voice-over" ? (
+                <VoiceOver tracks={project.tracks.filter(({ kind, locked }) => kind === "audio" && !locked)} start={voiceStart.current} save={saveVoiceOver} />
+              ) : dialog === "speech" ? (
+                speech && speech.clip === clip ? <SpeechPanel key={speech.clip.id} label={speech.clip.label}
+                  start={speech.clip.start} length={speech.clip.length} rate={speech.clip.rate} fps={project.fps}
+                  busy={activeJob || !!speech.running} result={speech} scan={scanSpeech} preview={previewSpeech}
+                  cancel={() => { if (speech.id) stopJob(speech.id); }}
+                  applyCuts={(ranges, mode) => applySpeech(mode === "pauses" ? "Removed selected pauses" : "Cut marked words",
+                    (timeline, item) => trimSpeech(timeline, item, ranges))}
+                  reorder={(blocks, order) => applySpeech("Reordered speech sentences",
+                    (timeline, item) => reorderSpeech(timeline, item, blocks, order))} /> :
+                  <p className="quiet">Select the speech clip again to continue editing.</p>
+              ) : dialog === "edit-log" ? (
+                <div className="editor-form">
+                  {[...(rootProject.automationEdits ?? [])].reverse().map((entry) =>
+                    <article className="job" key={entry.id}>
+                      <strong>{entry.action}</strong><small>{entry.clip}</small>
+                    </article>)}
+                  {!!rootProject.automationEdits?.length && history.past.length > 0 &&
+                    history.past.at(-1)?.automationEdits?.at(-1)?.id !== rootProject.automationEdits.at(-1)?.id &&
+                    <button onClick={undo}>Revert latest logged edit</button>}
+                </div>
               ) : dialog === "export" ? (
                 <>
                   <div className="export-details">
-                    <span>Duration</span>
+                    <span>{exportKind === "still" ? "Playhead" : "Duration"}</span>
                     <b>
-                      {timecode(exportSelection ? durationOf(exportSelection) :
+                      {timecode(exportKind === "still" ? time : exportSelection ? durationOf(exportSelection) :
                         exportScope === "marked" && range ? range.end - range.start : duration, project.fps)}
                     </b>
                   </div>
-                  {(range || selectedIds.size > 0) && (
+                  {exportKind !== "still" && (range || selectedIds.size > 0) && (
                     <label className="field">
                       <span>Range</span>
                       <Select aria-label="Export range" value={exportScope} onChange={setExportScope}>
@@ -5060,35 +5551,104 @@ function App() {
                     </label>
                   )}
                   <label className="field">
-                    <span>Resolution</span>
-                    <Select
-                      value={exportScale}
-                      onChange={(value) => setExportScale(+value)}
-                    >
-                      <option value={1}>
-                        Project · {project.width} × {project.height}
-                      </option>
-                      <option value={0.5}>Half resolution</option>
+                    <span>Output</span>
+                    <Select aria-label="Export output" value={exportMode} onChange={(mode) => {
+                      setExportMode(mode);
+                      if (mode === "batch" && exportKind !== "video") setExportFormat("h264");
+                    }}>
+                      <option value="single">One file</option>
+                      <option value="batch">Multiple aspect ratios</option>
                     </Select>
                   </label>
                   <label className="field">
-                    <span>Quality</span>
-                    <Select
-                      value={exportQuality}
-                      onChange={(value) => setExportQuality(value)}
-                    >
-                      <option value="balanced">Balanced</option>
-                      <option value="fast">Fast</option>
-                      <option value="high">High quality</option>
+                    <span>Format</span>
+                    <Select aria-label="Export format" value={exportFormat} onChange={(format) => setExportFormat(format as ExportFormat)}>
+                      {(Object.keys(exportFormats) as ExportFormat[]).filter((id) =>
+                        exportMode !== "batch" || exportFormats[id].kind === "video"
+                      ).map((id) => <option value={id} key={id}>{exportFormats[id].label}</option>)}
                     </Select>
                   </label>
+                  {exportMode === "batch" && <fieldset className="export-variants">
+                    <legend>Aspect ratios</legend>
+                    {(Object.keys(exportVariants) as ExportVariant[]).map((variant) => {
+                      const item = exportVariants[variant];
+                      return <label key={variant}>
+                        <input type="checkbox" checked={variants.includes(variant)} onChange={(event) => {
+                          const selected = event.currentTarget.checked;
+                          setVariants((current) => selected ? [...current, variant] : current.filter((key) => key !== variant));
+                        }} />
+                        <span>{item.name}</span>
+                        <small>{item.width * exportScale} × {item.height * exportScale}</small>
+                      </label>;
+                    })}
+                  </fieldset>}
+                  {exportKind !== "audio" && <>
+                    <label className="field">
+                      <span>Resolution</span>
+                      {exportMode === "batch"
+                        ? <Select aria-label="Export resolution" value={exportScale} onChange={(value) => setExportScale(+value)}>
+                          <option value={1}>Full preset resolution</option>
+                          <option value={0.5}>Half resolution</option>
+                        </Select>
+                        : <Select aria-label="Export resolution" value={exportSize} onChange={(value) => {
+                          if (value === "custom" && !exportWidth && !exportHeight) {
+                            setExportWidth(String(project.width));
+                            setExportHeight(String(project.height));
+                          }
+                          setExportSize(value as ExportResolution);
+                        }}>
+                          <option value="project">Project · {project.width} × {project.height}</option>
+                          <option value="half">Half resolution</option>
+                          {Object.entries(exportResolutions).map(([id, item]) => <option key={id} value={id}>{item.label}</option>)}
+                          <option value="custom">Custom resolution</option>
+                        </Select>}
+                    </label>
+                    {customSize && <div className="canvas-dimensions">
+                      <label>Width <input type="number" min={240} max={3840} step={2} value={exportWidth}
+                        onChange={(event) => setExportWidth(event.target.value)} /></label>
+                      <label>Height <input type="number" min={240} max={3840} step={2} value={exportHeight}
+                        onChange={(event) => setExportHeight(event.target.value)} /></label>
+                    </div>}
+                    {exportKind !== "still" && <label className="field">
+                      <span>Frame rate</span>
+                      <Select aria-label="Export frame rate" value={exportFps} onChange={setExportFps}>
+                        <option value="">Project · {project.fps} fps</option>
+                        {[15, 24, 25, 30, 50, 60].filter((fps) => fps !== project.fps || exportFps === String(fps))
+                          .map((fps) => <option key={fps} value={fps}>{fps} fps</option>)}
+                      </Select>
+                    </label>}
+                  </>}
+                  {exportKind !== "still" && exportFormat !== "gif" && exportFormat !== "apng" && exportFormat !== "wav" &&
+                    <label className="field">
+                      <span>Quality</span>
+                      <Select value={exportQuality} onChange={setExportQuality}>
+                        <option value="balanced">Balanced</option>
+                        <option value="fast">Fast</option>
+                        <option value="high">High quality</option>
+                      </Select>
+                    </label>}
+                  {exportKind === "video" && <label className="field">
+                    <span>Video bitrate (kb/s)</span>
+                    <input aria-label="Video bitrate" type="number" min={100} max={100000} step={1}
+                      aria-invalid={invalidBitrate} placeholder="Automatic" value={exportBitrate} onChange={(event) => setExportBitrate(event.target.value)} />
+                  </label>}
+                  {!invalidBitrate && (advancedBitrate !== undefined || exportKind === "audio") && (() => {
+                    const seconds = exportSelection ? durationOf(exportSelection) :
+                      exportScope === "marked" && range ? range.end - range.start : duration;
+                    const audioRate = exportFormat === "wav" ? 1536 : exportQuality === "high" ? 320 : exportQuality === "fast" ? 128 : 192;
+                    const kbps = advancedBitrate === undefined ? audioRate : advancedBitrate + (exportFormat === "webm" ? 128 : 192);
+                    const mb = Math.max(0.01, seconds * kbps * (exportMode === "batch" ? variants.length : 1) / 8000);
+                    return <small className="minor-copy">Estimated size · {mb.toFixed(mb < 100 ? 1 : 0)} MB</small>;
+                  })()}
+                  {invalidBitrate && <p className="error">Enter a bitrate from 100 to 100,000 kb/s.</p>}
+                  {invalidExportSize && <p className="error">Enter even dimensions between 240 and 3840 pixels.</p>}
                   {!!notice && <p className="error">{notice}</p>}
                   <button
                     className="primary wide"
-                    disabled={!!busy || activeJob}
+                    disabled={!!busy || activeJob || invalidBitrate || invalidExportSize || (exportMode === "batch" && !variants.length)}
                     onClick={() => void exportVideo()}
                   >
-                    <Download size={16} /> Choose destination and export
+                    <Download size={16} /> {exportMode === "batch" ? "Choose folder and export" : "Choose destination and export"}
                   </button>
                 </>
               ) : (
@@ -5107,6 +5667,13 @@ function App() {
                         </small>
                       </div>
                       <progress value={job.progress} max={1} />
+                      {job.state === "running" && job.eta !== undefined && job.eta > 0 &&
+                        <small>{`About ${job.eta >= 60 ? `${Math.ceil(job.eta / 60)} min` : `${job.eta} s`} remaining`}</small>}
+                      {job.deliverable && <div className="job-actions">
+                        <button onClick={() => void io.openExportOutput(job.id, true).catch((error) => setNotice(errorMessage(error)))}>Open folder</button>
+                        {job.deliverable === "file" && <button onClick={() => void io.openExportOutput(job.id, false)
+                          .catch((error) => setNotice(errorMessage(error)))}>Open file</button>}
+                      </div>}
                       {job.detail && (
                         <p className={job.state === "failed" ? "error" : ""}>
                           {job.detail}

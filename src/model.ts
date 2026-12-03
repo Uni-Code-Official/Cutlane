@@ -23,6 +23,9 @@ export type Tab =
   | "Effects"
   | "Filters";
 
+export type MediaBin = { id: string; name: string; parentId?: string };
+export type AssetOrganization = { binId?: string; favorite?: boolean; rating?: number; label?: string; addedAt?: number };
+
 export type Asset = {
   id: string;
   name: string;
@@ -44,6 +47,7 @@ export type Asset = {
   signal?: { step: number; data: string };
   alphaVideo?: boolean;
   originalAssetId?: string;
+  organization?: AssetOrganization;
 };
 
 export type Track = {
@@ -53,6 +57,8 @@ export type Track = {
   locked: boolean;
   muted: boolean;
   hidden: boolean;
+  solo?: boolean;
+  height?: number;
 };
 export type KeyChannel = "x" | "y" | "scale" | "rotation" | "opacity";
 export type Key = {
@@ -100,7 +106,7 @@ export type Clip = {
   opacity: number;
   chromaKey?: ChromaKey;
   volume: number;
-  fit: "contain" | "cover";
+  fit: "contain" | "cover" | "stretch";
   look: string;
   effects: string[];
   frameInputs?: Record<string, FrameInput>;
@@ -202,11 +208,14 @@ export function renderClips(project: Project): RenderClip[] {
         map.set(cut.from, Math.max(map.get(cut.from) ?? 0, length));
       }
     }
+    const pictureSolo = tracks.some((track) => track.kind !== "audio" && track.solo && !track.hidden);
+    const audioSolo = tracks.some((track) => track.kind === "audio" && track.solo && !track.muted);
     for (const lane of [...tracks].reverse()) {
+      const excluded = lane.kind !== "audio" && pictureSolo && !lane.solo;
       const track = {
         ...lane,
-        hidden: lane.hidden || hidden,
-        muted: lane.muted || muted,
+        hidden: lane.hidden || hidden || excluded,
+        muted: lane.muted || muted || excluded || (audioSolo && (lane.kind !== "audio" || !lane.solo)),
       };
       for (const original of (byTrack.get(track.id) ?? []).sort(
         (a, b) => a.start - b.start,
@@ -265,6 +274,7 @@ export function renderClips(project: Project): RenderClip[] {
 
 export type Marker = { id: string; at: number; name: string; color: string };
 export type EditRange = { start: number; end: number };
+export type AutomationEdit = { id: string; action: string; clip: string };
 export type Project = {
   version: 1;
   name: string;
@@ -274,6 +284,8 @@ export type Project = {
   matchFirstClip?: boolean;
   reduceTextMotion?: boolean;
   reduceClipMotion?: boolean;
+  automationEdits?: AutomationEdit[];
+  bins?: MediaBin[];
   assets: Asset[];
   sequences?: Sequence[];
   tracks: Track[];
@@ -288,6 +300,9 @@ export type Job = {
   state: "running" | "done" | "failed" | "canceled";
   progress: number;
   detail?: string;
+  deliverable?: "file" | "folder";
+  startedAt?: number;
+  eta?: number;
 };
 
 export const uid = () => crypto.randomUUID();
