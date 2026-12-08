@@ -3,8 +3,8 @@ import { createServer } from "vite";
 
 const vite = await createServer({ configFile: false, server: { middlewareMode: true }, appType: "custom" });
 try {
-  const { emptyProject, newClip, endOf, sliceClip } = await vite.ssrLoadModule("/src/model.ts");
-  const { advancedTrim, deleteClips, fourPointEdit, styleSelectedCuts, transferKeyframes, chaptersFromMarkers, cutTime, dissolveCuts, editMarkedRange, matchCanvas, nudgeClips, parseTimecode,
+  const { emptyProject, newClip, endOf, sliceClip, renderClips } = await vite.ssrLoadModule("/src/model.ts");
+  const { advancedTrim, splitAudioDuration, deleteClips, fourPointEdit, styleSelectedCuts, transferKeyframes, chaptersFromMarkers, cutTime, dissolveCuts, editMarkedRange, matchCanvas, nudgeClips, parseTimecode,
     pasteClipAttributes, placeSourceOnTrack, setClipLinks, sourcePatchClips, selectedExport, sourceReplace, splitAt, tidyTimeline, timelineGaps } =
     await vite.ssrLoadModule("/src/editor-tools.ts");
   const { parseSubtitles, writeSubtitles, captionClips, checkCaptions, formatCaptions } = await vite.ssrLoadModule("/src/subtitles.ts");
@@ -43,6 +43,18 @@ try {
   const second = { ...newClip(video, 4, asset), length: 4,
     transition: { from: first.id, kind: "dissolve", duration: 0.5, centered: true } };
   const bed = { ...newClip(audio, 0, asset), length: 8 };
+  const jLength = splitAudioDuration("lead", .31, 1, 30, first, second);
+  assert.equal(jLength, 9 / 30);
+  assert.equal(splitAudioDuration("tail", .31, .01, 30, first, second), 0);
+  const jCut = { ...second, source: 2, transition: { from: first.id, kind: "t004", duration: jLength, centered: true } };
+  const lCut = { ...second, transition: { ...jCut.transition, kind: "t005" } };
+  const jLayers = renderClips({ ...project, assets: [asset], clips: [first, jCut] });
+  const lLayers = renderClips({ ...project, assets: [asset], clips: [first, lCut] });
+  assert.equal(jLayers.find(({ clip }) => clip.id === second.id).audioWindow.from, 3.7);
+  assert.equal(lLayers.find(({ clip }) => clip.id === first.id).audioWindow.to, 4.3);
+  assert.equal(jLayers.find(({ clip }) => clip.id === second.id).from, 4);
+  assert.equal(lLayers.find(({ clip }) => clip.id === first.id).to, 4);
+
   const { mergeTranscript, transcriptEntries } = await vite.ssrLoadModule("/src/timeline-index.ts");
   const transcript = mergeTranscript([{ start: 0, end: 1, text: "Before" }], [
     { start: 1.5, end: 2.5, text: "Interview answer" }, { start: 3, end: 4, text: "Last" },
@@ -255,6 +267,26 @@ try {
     [{ start: 2, end: 4 }, { start: 4, end: 6 }, { start: 6, end: 10 }]);
   assert.equal(newClip(video, 0, shots.project.assets.at(-1)).length, 4);
   const { fillTemplateSlot, makeProjectTemplate } = await vite.ssrLoadModule("/src/project-templates.ts");
+  const { socialSafeZones } = await vite.ssrLoadModule("/src/safe-zones.ts");
+  for (const platform of ["shorts", "reels", "tiktok"]) {
+    const branded = makeProjectTemplate("ad", 30, "", platform);
+    assert.deepEqual([branded.width, branded.height], [1080, 1920]);
+    for (const item of branded.clips.filter(({ text }) => text)) {
+      const zone = socialSafeZones[platform];
+      assert.ok(item.y + item.fontSize / 2 < 50 - zone.bottom);
+      assert.ok(item.y - item.fontSize / 2 > zone.top - 50);
+      assert.ok(item.x < 50 - zone.right);
+    }
+  }
+  const { poseAt } = await vite.ssrLoadModule("/src/model.ts");
+  const eased = { ...first, x: 0, keys: [{ at: 4, x: 100, y: 20, curves: { x: [0, 0] } }] };
+  assert.equal(poseAt(eased, 2).x, 12.5);
+  assert.equal(poseAt(eased, 2).y, 10);
+  const section = sliceClip(eased, .5, 2.5);
+  for (const point of [0, .25, 1, 1.8, 2.5]) {
+    assert.ok(Math.abs(poseAt(section, point).x - poseAt(eased, point + .5).x) < 1e-7);
+  }
+
   const ad = makeProjectTemplate("ad", 30, "Launch video");
   const slots = ad.clips.filter((item) => item.templateSlot);
   assert.equal(slots.length, 4);
@@ -309,7 +341,6 @@ try {
   const sequence = { id: "new", name: "New sequence", tracks: [video], clips: [first] };
   assert.deepEqual(compareProjectVersions({ ...project, sequences: [sequence] }, project, { path: [], sequence: sequence.id })
     .map(({ kind }) => kind), ["Added"]);
-  const { renderClips } = await vite.ssrLoadModule("/src/model.ts");
   const soloed = renderClips({ ...project, tracks: [titles, video, { ...audio, solo: true }] });
   assert.equal(soloed.find(({ clip }) => clip.id === first.id).track.hidden, false);
   assert.equal(soloed.find(({ clip }) => clip.id === first.id).track.muted, true);

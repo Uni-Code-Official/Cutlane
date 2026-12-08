@@ -1,3 +1,4 @@
+import { socialSafeZones } from "./safe-zones";
 import { barHeight } from "./letterbox";
 import { effectStyleUsesAudio } from "./effect-styles";
 import { ScenePreview } from "./scene-preview";
@@ -110,9 +111,9 @@ function OverlayEffect({ clip, time, width, height, fps, audio }: {
 
 export type ViewerZoom = "fit" | "fill" | "100" | "200";
 export type ViewerGuide = "off" | "grid" | "title" | "social" | "shorts" | "reels" | "tiktok";
-const viewerSafeZones: Partial<Record<ViewerGuide, string>> = {
-  social: "13% 18% 24% 8%", shorts: "10% 19% 23% 6%", reels: "13% 18% 27% 7%", tiktok: "10% 21% 29% 8%",
-};
+const viewerSafeZones: Partial<Record<ViewerGuide, string>> = Object.fromEntries(
+  Object.entries(socialSafeZones).map(([id, zone]) => [id, `${zone.top}% ${zone.right}% ${zone.bottom}% ${zone.left}%`]),
+);
 export type ViewerBackground = "black" | "checker" | "color";
 
 type Props = {

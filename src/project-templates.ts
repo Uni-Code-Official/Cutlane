@@ -1,3 +1,4 @@
+import { placeTitleInSafeZone, type SocialSafeZone } from "./safe-zones";
 import { createTrack, emptyProject, newClip, type Asset, type Clip, type EditRange, type Project, type Track } from "./model";
 
 export const projectTemplates = {
@@ -12,7 +13,7 @@ export const projectTemplates = {
 } as const;
 export type ProjectTemplate = keyof typeof projectTemplates;
 
-export function makeProjectTemplate(id: ProjectTemplate, fps: number, name: string): Project {
+export function makeProjectTemplate(id: ProjectTemplate, fps: number, name: string, platform?: Exclude<SocialSafeZone, "social">): Project {
   const template = projectTemplates[id];
   const track = (kind: Track["kind"], name: string): Track => ({ ...createTrack(kind), name });
   const titles = track("text", "Titles and callouts"), captions = track("text", "Captions");
@@ -22,7 +23,7 @@ export function makeProjectTemplate(id: ProjectTemplate, fps: number, name: stri
     ...newClip(video, start), label: name, length, fit: "blur", templateSlot: { name },
   }));
   const cueAt = id === "ad" ? start : 0.5;
-  return {
+  const project: Project = {
     ...emptyProject(), name: name.trim() || template.name, width: template.width, height: template.height, fps,
     tracks: [titles, captions, video, { ...voice, audioRole: "dialogue" }, { ...music, audioRole: "music" }],
     clips: [
@@ -32,6 +33,9 @@ export function makeProjectTemplate(id: ProjectTemplate, fps: number, name: stri
       ...placements,
     ],
   };
+  if (!platform) return project;
+  return { ...project, width: 1080, height: 1920,
+    clips: project.clips.map((clip) => placeTitleInSafeZone(clip, 1080 / 1920, platform)) };
 }
 
 export function fillTemplateSlot(slot: Clip, asset: Asset, range?: EditRange): Clip {

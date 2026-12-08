@@ -152,6 +152,8 @@ pub struct Key {
     pub scale: Option<f64>,
     pub rotation: Option<f64>,
     pub opacity: Option<f64>,
+    #[serde(default, skip_serializing_if = "HashMap::is_empty")]
+    pub curves: HashMap<String, [f64; 2]>,
 }
 
 #[derive(Clone, Deserialize, Serialize)]
@@ -1209,24 +1211,30 @@ fn slide_position(x: &mut String, y: &mut String, at: f64, duration: f64, direct
     y.push_str(&format!("+100*({})*({shifted})", direction.1));
 }
 
-fn motion(clip: &Clip, at: &str, base: f64, value: fn(&Key) -> Option<f64>) -> String {
-    let mut points = vec![(0.0, base)];
+fn motion(clip: &Clip, at: &str, channel: &str, base: f64, value: fn(&Key) -> Option<f64>) -> String {
+    let mut points = vec![(0.0, base, None)];
     for key in &clip.keys {
         if key.at >= 0.0 && key.at <= clip.length {
             if let Some(next) = value(key) {
-                points.push((key.at, next));
+                points.push((key.at, next, key.curves.get(channel)));
             }
         }
     }
     points.sort_by(|a, b| a.0.total_cmp(&b.0));
-    let (mut time, mut pos) = points[0];
+    let (mut time, mut pos, _) = points[0];
     let mut segments = vec![];
-    for (next, to) in points.into_iter().skip(1) {
+    for (next, to, handles) in points.into_iter().skip(1) {
         if next > time {
-            segments.push((
-                next,
-                masks::segment(clip.interpolation.as_deref(), at, time, next, pos, to),
-            ));
+            let expression = handles.map_or_else(
+                || masks::segment(clip.interpolation.as_deref(), at, time, next, pos, to),
+                |[outgoing, incoming]| {
+                    let out = outgoing.clamp(0.0, 1.0);
+                    let into = incoming.clamp(0.0, 1.0);
+                    let t = format!("clip(({at}-{time:.9})/{:.9},0,1)", next - time);
+                    format!("({pos:.6}+({:.8})*(3*pow(1-{t},2)*{t}*{out:.8}+3*(1-{t})*pow({t},2)*{into:.8}+pow({t},3)))", to-pos)
+                },
+            );
+            segments.push((next, expression));
         }
         time = next;
         pos = to;
@@ -1882,8 +1890,8 @@ impl Graph {
                 let font = provide_font(work, visual.font.as_deref(), text)?;
                 let fontbase = h as f64 * clip.font_size.clamp(1.0, 30.0) / 100.0;
                 let clock = format!("(t-({start:.6}))");
-                let text_scale = motion(clip, &clock, clip.scale, |key| key.scale);
-                let opacity = motion(clip, &clock, clip.opacity, |key| key.opacity);
+                let text_scale = motion(clip, &clock, "scale", clip.scale, |key| key.scale);
+                let opacity = motion(clip, &clock, "opacity", clip.opacity, |key| key.opacity);
                 let fade_in = if clip.fade_in > 0.0 {
                     format!("min(1,{clock}/{:.6})", clip.fade_in)
                 } else { "1".into() };
@@ -1893,8 +1901,8 @@ impl Graph {
                 let alpha = format!("clip(({opacity})/100,0,1)*clip(min({fade_in},{fade_out}),0,1)");
                 let color = animation.as_ref().and_then(|effect| effect.tint())
                     .or_else(|| library_text::hex(&clip.color)).unwrap_or("FFFFFF");
-                let x = motion(clip, &clock, clip.x.clamp(-150.0, 150.0), |k| k.x);
-                let y = motion(clip, &clock, clip.y.clamp(-150.0, 150.0), |k| k.y);
+                let x = motion(clip, &clock, "x", clip.x.clamp(-150.0, 150.0), |k| k.x);
+                let y = motion(clip, &clock, "y", clip.y.clamp(-150.0, 150.0), |k| k.y);
                 if let Some(plate) = visual.plate.as_deref().and_then(library_text::hex) {
                     let next = format!("title_plate{i}");
                     graph.push(format!("[{previous}]drawbox=c=0x{plate}:t=fill:enable='{enable}'[{next}]"));
@@ -2026,7 +2034,7 @@ impl Graph {
                 if let Some(stretch) = stretch { draws.push(stretch); }
                 draws.extend(animation_filters);
                 if rotating {
-                    let angle = motion(clip, &clock, clip.rotation, |key| key.rotation);
+                    let angle = motion(clip, &clock, "rotation", clip.rotation, |key| key.rotation);
                     draws.push(format!("rotate=angle='({angle})*PI/180':c=none"));
                 }
                 if let Some(mask) = mask { draws.push(mask); }
@@ -2034,7 +2042,7 @@ impl Graph {
                 if isolated {
                     graph.push(format!("[{source}]{}[title_render{i}]", draws.join(",")));
                     let offset_x = if centered_text {
-                        format!("W*({})/100", motion(clip, &clock, clip.x.clamp(-150.0, 150.0), |k| k.x))
+                        format!("W*({})/100", motion(clip, &clock, "x", clip.x.clamp(-150.0, 150.0), |k| k.x))
                     } else { "0".to_owned() };
                     let offset_y = if centered_text { format!("H*({y})/100") } else { "0".to_owned() };
                     graph.push(format!("[{previous}][title_render{i}]overlay=x='{offset_x}':y='{offset_y}':format=auto:eof_action=pass:repeatlast=0:enable='{enable}'[stage{i}]"));
@@ -2162,7 +2170,7 @@ impl Graph {
                 if clip.fit == "cover" {
                     edits.push(format!("crop={w}:{h}"));
                 }
-                let scale = motion(clip, "t", clip.scale.clamp(5.0, 400.0), |k| {
+                let scale = motion(clip, "t", "scale", clip.scale.clamp(5.0, 400.0), |k| {
                     k.scale.map(|v| v.clamp(5.0, 400.0))
                 });
                 let zoom_in = clip.zoom_in.filter(|time| *time > 0.0)
@@ -2227,7 +2235,7 @@ impl Graph {
                     edits.push("vflip".into());
                 }
                 if clip.rotation != 0.0 || clip.keys.iter().any(|key| key.rotation.is_some()) {
-                    let angle = motion(clip, "t", clip.rotation, |key| key.rotation);
+                    let angle = motion(clip, "t", "rotation", clip.rotation, |key| key.rotation);
                     // Bound the canvas for animated angles without retaining transparent GPU-sized buffers.
                     edits.push(format!(
                         "rotate=angle='({angle})*PI/180':ow='hypot(iw,ih)':oh=ow:c=none"
@@ -2238,7 +2246,7 @@ impl Graph {
                 let legacy_cut = transition.as_ref().filter(|cut| !cut.centered());
                 let wipe = legacy_cut.and_then(|cut| wipe_axis(&cut.kind).map(|axis| (cut, axis)));
                 if crop > 0.0 || animated_opacity || wipe.is_some() {
-                    let opacity = motion(clip, "T", clip.opacity.clamp(0.0, 100.0), |key| {
+                    let opacity = motion(clip, "T", "opacity", clip.opacity.clamp(0.0, 100.0), |key| {
                         key.opacity.map(|value| value.clamp(0.0, 100.0))
                     });
                     let mut mask = format!("alpha(X,Y)*({opacity})/100");
@@ -2328,8 +2336,8 @@ impl Graph {
                 }
                 edits.push(format!("setpts=PTS-STARTPTS+({visual_start:.6})/TB"));
                 graph.push(format!("[{input_label}]{}[vid{i}]", edits.join(",")));
-                let mut x = motion(clip, &format!("(t-({start:.6}))"), clip.x, |k| k.x);
-                let mut y = motion(clip, &format!("(t-({start:.6}))"), clip.y, |k| k.y);
+                let mut x = motion(clip, &format!("(t-({start:.6}))"), "x", clip.x, |k| k.x);
+                let mut y = motion(clip, &format!("(t-({start:.6}))"), "y", clip.y, |k| k.y);
                 if let Some((cut, LibraryCut::Slide { x: dx, y: dy, smooth, .. })) = library_cut {
                     slide_position(&mut x, &mut y, visual_start, cut.duration, (*dx, *dy), *smooth, false);
                 }

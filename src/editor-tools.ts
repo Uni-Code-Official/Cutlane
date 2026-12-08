@@ -27,6 +27,14 @@ export function sourcePatchClips(picture: Clip, source: Asset, audio: Track | un
   }];
 }
 
+export function splitAudioDuration(kind: "lead" | "tail" | "bridge", headroom: number, tailroom: number,
+  fps: number, outgoing: Clip, incoming: Clip, requested = .44) {
+  const handle = kind === "lead" ? headroom : kind === "tail" ? tailroom : 2 * Math.max(headroom, tailroom);
+  const maximum = Math.floor(Math.min(handle, incoming.length / 2, outgoing.length / 2, 5) * fps + 1e-7);
+  if (maximum < 1) return 0;
+  return clamp(Math.round(requested * fps), 1, maximum) / fps;
+}
+
 export const projectPresets = [
   { name: "YouTube · 1080p", width: 1920, height: 1080, fps: 30 },
   { name: "YouTube · 4K", width: 3840, height: 2160, fps: 30 },

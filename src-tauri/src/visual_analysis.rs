@@ -19,14 +19,25 @@ impl SourceCrop {
     }
 }
 
-fn analyze(tools: &Ffmpeg, path: &Path, start: f64, seconds: f64, filter: &str, stop: &AtomicBool) -> Result<String> {
+enum AnalysisOutput { FilterLog, GrayFrames }
+
+fn analyze(tools: &Ffmpeg, path: &Path, start: f64, seconds: f64, filter: &str, output: AnalysisOutput, stop: &AtomicBool) -> Result<Vec<u8>> {
+    if stop.load(Ordering::Relaxed) { return Err("Canceled".into()); }
     let log = tempfile::NamedTempFile::new().map_err(str_error)?;
+    let frames = match output {
+        AnalysisOutput::FilterLog => None,
+        AnalysisOutput::GrayFrames => Some(tempfile::NamedTempFile::new().map_err(str_error)?),
+    };
+    let (format, destination, stdout) = match &frames {
+        Some(file) => ("rawvideo", "pipe:1", Stdio::from(file.reopen().map_err(str_error)?)),
+        None => ("null", "-", Stdio::null()),
+    };
     let mut child = quiet_cmd(&tools.ffmpeg)
         .args(["-nostdin", "-nostats", "-v", "info", "-threads", "2", "-filter_threads", "2", "-ss",
             &format!("{start:.6}"), "-t", &format!("{seconds:.6}"), "-protocol_whitelist", "file,pipe", "-i"])
         .arg(path)
-        .args(["-map", "0:v:0", "-an", "-vf", filter, "-f", "null", "-"])
-        .stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::from(log.reopen().map_err(str_error)?))
+        .args(["-map", "0:v:0", "-an", "-vf", filter, "-threads", "1", "-f", format, destination])
+        .stdin(Stdio::null()).stdout(stdout).stderr(Stdio::from(log.reopen().map_err(str_error)?))
         .spawn().map_err(str_error)?;
     let deadline = Instant::now() + Duration::from_secs(240);
     loop {
@@ -38,9 +49,11 @@ fn analyze(tools: &Ffmpeg, path: &Path, start: f64, seconds: f64, filter: &str, 
         }
         match child.try_wait() {
             Ok(Some(status)) => {
-                let bytes = fs::read(log.path()).map_err(str_error)?;
-                if !status.success() { return Err(error_tail(&bytes)); }
-                return Ok(String::from_utf8_lossy(&bytes).into_owned());
+                if !status.success() {
+                    let bytes = fs::read(log.path()).map_err(str_error)?;
+                    return Err(error_tail(&bytes));
+                }
+                return fs::read(frames.as_ref().unwrap_or(&log).path()).map_err(str_error);
             }
             Ok(None) => std::thread::sleep(Duration::from_millis(80)),
             Err(error) => {
@@ -57,7 +70,8 @@ pub fn detect_shots(tools: &Ffmpeg, path: &Path, start: f64, seconds: f64, thres
         return Err("Choose a valid clip of up to 30 minutes and a scene threshold from 5% to 90%.".into());
     }
     let filter = format!("scale=w=256:h=-2,select='gt(scene,{threshold:.3})',showinfo");
-    let log = analyze(tools, path, start, seconds, &filter, stop)?;
+    let bytes = analyze(tools, path, start, seconds, &filter, AnalysisOutput::FilterLog, stop)?;
+    let log = String::from_utf8_lossy(&bytes);
     let mut cuts = Vec::new();
     for time in log.lines().filter(|line| line.contains("Parsed_showinfo")).filter_map(|line| {
         line.split_once("pts_time:")?.1.split_whitespace().next()?.parse::<f64>().ok()
@@ -68,6 +82,28 @@ pub fn detect_shots(tools: &Ffmpeg, path: &Path, start: f64, seconds: f64, thres
         }
     }
     Ok(cuts)
+}
+
+const SAMPLE_SIDE: usize = 320;
+
+fn symmetric_border(frame: &[u8]) -> Option<SourceCrop> {
+    // Require more than a few bright pixels to avoid counting isolated compression noise.
+    let has_picture = |line: &mut dyn Iterator<Item = u8>| line.filter(|sample| *sample > 16).take(4).count() == 4;
+    let rows = || (0..SAMPLE_SIDE).filter(|&y| {
+        has_picture(&mut frame[y * SAMPLE_SIDE..(y + 1) * SAMPLE_SIDE].iter().copied())
+    });
+    let columns = || (0..SAMPLE_SIDE).filter(|&x| {
+        has_picture(&mut frame.iter().skip(x).step_by(SAMPLE_SIDE).copied())
+    });
+    let top = rows().next()?;
+    let bottom = SAMPLE_SIDE - 1 - rows().next_back()?;
+    let left = columns().next()?;
+    let right = SAMPLE_SIDE - 1 - columns().next_back()?;
+    if top.abs_diff(bottom) > 5 || left.abs_diff(right) > 5 { return None; }
+    Some(SourceCrop {
+        horizontal: left.min(right) as f64 / SAMPLE_SIDE as f64,
+        vertical: top.min(bottom) as f64 / SAMPLE_SIDE as f64,
+    })
 }
 
 pub fn detect_black_borders(tools: &Ffmpeg, path: &Path, start: f64, seconds: f64, stop: &AtomicBool) -> Result<Option<SourceCrop>> {
@@ -81,17 +117,9 @@ pub fn detect_black_borders(tools: &Ffmpeg, path: &Path, start: f64, seconds: f6
     };
     let mut samples = Vec::new();
     for at in starts {
-        let log = analyze(tools, path, at, sample_seconds,
-            "fps=8,scale=320:320,setsar=1,cropdetect=limit=24:round=2:reset_count=1:skip=0", stop)?;
-        for bbox in log.lines().filter_map(|line| line.rsplit_once("crop=")?.1.split_whitespace().next()) {
-            let coords: Vec<_> = bbox.split(':').filter_map(|part| part.parse::<i32>().ok()).collect();
-            let [width, height, x, y] = coords.as_slice() else { continue; };
-            if *width <= 0 || *height <= 0 || *x < 0 || *y < 0 || width + x > 320 || height + y > 320 { continue; }
-            let right = 320 - width - x;
-            let bottom = 320 - height - y;
-            if (right - x).abs() > 5 || (bottom - y).abs() > 5 { continue; }
-            samples.push(SourceCrop { horizontal: i32::min(*x, right) as f64 / 320.0, vertical: i32::min(*y, bottom) as f64 / 320.0 });
-        }
+        let frames = analyze(tools, path, at, sample_seconds, "fps=8,scale=320:320,setsar=1,format=gray",
+            AnalysisOutput::GrayFrames, stop)?;
+        samples.extend(frames.chunks_exact(SAMPLE_SIDE * SAMPLE_SIDE).filter_map(symmetric_border));
     }
     if samples.len() < 3 { return Ok(None); }
     let lower_quantile = |component: fn(&SourceCrop) -> f64| {

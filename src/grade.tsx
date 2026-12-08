@@ -320,6 +320,11 @@ function Scopes({
   );
 }
 
+export const filmLookEffects = {
+  e191: "Film grain", e033: "Halation", e031: "Bloom",
+  e474: "Vignette", e175: "Gate weave", e035: "Lens flare",
+} as const;
+
 export function ColorWorkspace({
   clip,
   time,
@@ -327,6 +332,7 @@ export function ColorWorkspace({
   edit,
   bypass,
   compare,
+  toggleFilmEffect,
 }: {
   clip?: Clip;
   time: number;
@@ -334,6 +340,7 @@ export function ColorWorkspace({
   edit: (grades: Grade[]) => void;
   bypass: boolean;
   compare: () => void;
+  toggleFilmEffect?: (id: keyof typeof filmLookEffects) => void;
 }) {
   const [stageId, setStageId] = useState("");
   const [channel, setChannel] = useState<Channel>("all");
@@ -394,6 +401,13 @@ export function ColorWorkspace({
         </button>
       </div>
       <fieldset disabled={locked}>
+        {toggleFilmEffect && <details className="export-options">
+          <summary>Film look effects</summary>
+          <div className="job-actions">
+            {Object.entries(filmLookEffects).map(([id, label]) => <button type="button" key={id}
+              aria-pressed={clip.effects.includes(id)} onClick={() => toggleFilmEffect(id as keyof typeof filmLookEffects)}>{label}</button>)}
+          </div>
+        </details>}
         <div className="grade-node-list">
           {grades.map((item, index) => (
             <button

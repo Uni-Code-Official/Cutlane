@@ -538,6 +538,49 @@ fn preset_shape_and_caption_styles_render_with_lgpl_ffmpeg() {
 }
 
 #[test]
+fn bezier_opacity_and_reveal_masks_render_in_export() {
+    let work = tempfile::tempdir().unwrap();
+    let tools = Ffmpeg::locate(None);
+    let assets: Vec<_> = ["red", "blue"].iter().map(|color| {
+        let path = work.path().join(format!("{color}.png"));
+        assert!(media::quiet_cmd(&tools.ffmpeg)
+            .args(["-v", "error", "-f", "lavfi", "-i", &format!("color={color}:s=320x240"),
+                "-frames:v", "1", "-threads", "1"])
+            .arg(&path).status().unwrap().success());
+        tools.probe(&path, color.to_string(), work.path()).unwrap()
+    }).collect();
+
+    let mut alpha = clip("fade", "picture", "red", 0., 1.);
+    alpha["opacity"] = json!(0);
+    alpha["keys"] = json!([{ "at": 1, "opacity": 100, "curves": { "opacity": [0, 0] } }]);
+    let project: Project = serde_json::from_value(json!({
+        "version":1,"name":"Curve","width":320,"height":240,"fps":24,
+        "assets":assets,"tracks":[track("picture","video")],"clips":[alpha]
+    })).unwrap();
+    let curved = work.path().join("curved.mp4");
+    export_project(&tools,&project,&curved,"fast",None,&AtomicBool::new(false), |_| {}).unwrap();
+    let middle = frame(&tools,"0.5",&curved);
+    assert!((20..65).contains(&middle[3 * (320 * 120 + 160)]));
+
+    for kind in ["iris", "diagonal", "t079", "t080"] {
+        let mut incoming = clip("incoming", "picture", "blue", 1., 1.);
+        incoming["transition"] = json!({"from":"outgoing","kind":kind,"duration":0.6,"centered":true});
+        let project: Project = serde_json::from_value(json!({
+            "version":1,"name":"Reveal","width":320,"height":240,"fps":24,
+            "assets":assets,"tracks":[track("picture","video")],
+            "clips":[clip("outgoing","picture","red",0.,1.), incoming]
+        })).unwrap();
+        let path = work.path().join(format!("{kind}.mp4"));
+        export_project(&tools,&project,&path,"fast",None,&AtomicBool::new(false), |_| {}).unwrap();
+        assert!(frame(&tools, "0.50", &path)[0] > 180, "{kind} before");
+        assert!(frame(&tools, "1.50", &path)[2] > 180, "{kind} after");
+        let middle = frame(&tools, "1", &path);
+        assert!(middle.chunks_exact(3).any(|rgb| rgb[0] > 110 && rgb[0] > rgb[2]), "{kind} outgoing");
+        assert!(middle.chunks_exact(3).any(|rgb| rgb[2] > 110 && rgb[2] > rgb[0]), "{kind} incoming");
+    }
+}
+
+#[test]
 fn library_titles_and_centered_cuts_render_to_video() {
     let work = tempfile::tempdir().unwrap();
     let tools = Ffmpeg::locate(None);

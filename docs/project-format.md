@@ -34,6 +34,8 @@ A track has an `id`, `name`, and `kind` (`video`, `audio`, `text`, or `effect`).
 
 A clip has an `id`, `trackId`, a `label`, and an `assetId` when linked to media. `start` is its timeline position, `source` is its media in-point, and `length` is its timeline duration. Times use seconds. `rate` scales source time, so a two-second clip at `2` uses four seconds of source. Scalar transform and audio fields define defaults. `keys` contains timestamped transform keys relative to clip start. `transition` refers to another clip on the same track, and `compound` stores a nested timeline. Marker comments and their resolved status travel with the project.
 
+A transform key can store `curves` for any of its keyed channels. For example, `"curves": {"x": [0.1, 0.7]}` sets the easing leading into that key. The pair gives the normalized vertical positions of the two Bézier handles. Their time positions sit one third and two thirds into the interval.
+
 `templateSlot` marks a clip as a replaceable footage slot and stores its `name`. An empty slot has no `assetId`. `fit: "blur"` keeps the image fitted in front of a blurred, zoomed copy. `sourceCrop` stores normalized `horizontal` and `vertical` fractions removed from each edge of the source before framing.
 
 An optional `audioStrip` on a clip or track stores `gain` as a percent, `pan` from `-100` to `100`, channel routing and processing settings. The role buses and master reuse the same strip settings. A clip’s `audioAutomation` stores `gain` and `pan` arrays of `{ "at": seconds, "value": number }` points. Point times are relative to the start of the clip and values interpolate linearly.

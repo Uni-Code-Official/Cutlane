@@ -1,3 +1,4 @@
+import { cropCurve, curveProgress, type CurveHandles } from "./transform-curves";
 import type { Letterbox } from "./letterbox";
 import type { SharedTextStyle } from "./shared-text-styles";
 import type { TextVisual } from "./preset-text";
@@ -94,6 +95,7 @@ export type Key = {
   scale?: number;
   rotation?: number;
   opacity?: number;
+  curves?: Partial<Record<KeyChannel, CurveHandles>>;
 };
 export type CutTransition = {
   from: string;
@@ -518,7 +520,8 @@ export function poseAt(clip: Clip, t: number): Pose {
       if (key.at > t) {
         const amount =
           key.at > before ? clamp((t - before) / (key.at - before), 0, 1) : 0;
-        value += (next - value) * interpolate(amount, clip.interpolation);
+        const curve = key.curves?.[channel];
+        value += (next - value) * (curve ? curveProgress(amount, curve) : interpolate(amount, clip.interpolation));
         break;
       }
       before = key.at;
@@ -608,6 +611,31 @@ export function sliceClip(clip: Clip, from: number, length: number): Clip {
       ),
     );
   };
+  const keys: Key[] = clip.keys.length ? [
+    boundary(from, 0),
+    ...clip.keys.filter((key) => key.at > from && key.at < from + length)
+      .map(({ curves: _curves, ...key }) => ({ ...key, at: key.at - from })),
+    boundary(from + length, length),
+  ] : [];
+  const keysByTime = new Map(keys.map((key) => [key.at, key]));
+  for (const channel of animated) {
+    let previous = 0;
+    for (const key of clip.keys) {
+      if (typeof key[channel] !== "number") continue;
+      const width = key.at - previous;
+      const handles = key.curves?.[channel];
+      const keptStart = Math.max(from, previous);
+      const keptEnd = Math.min(from + length, key.at);
+      if (handles && width > 0 && keptEnd > keptStart) {
+        const destination = keptEnd === from + length ? keys.at(-1) : keysByTime.get(keptEnd - from);
+        if (destination) destination.curves = {
+          ...destination.curves,
+          [channel]: cropCurve(handles, (keptStart - previous) / width, (keptEnd - previous) / width),
+        };
+      }
+      previous = key.at;
+    }
+  }
   return {
     ...clip,
     start: clip.start + from,
@@ -624,15 +652,7 @@ export function sliceClip(clip: Clip, from: number, length: number): Clip {
       from === 0 && clip.transition && clip.transition.duration < length
         ? clip.transition
         : undefined,
-    keys: clip.keys.length
-      ? [
-          boundary(from, 0),
-          ...clip.keys
-            .filter((key) => key.at > from && key.at < from + length)
-            .map((key) => ({ ...key, at: key.at - from })),
-          boundary(from + length, length),
-        ]
-      : [],
+    keys,
     fadeIn: Math.min(length, Math.max(0, clip.fadeIn - from)),
     fadeOut: Math.min(
       length,

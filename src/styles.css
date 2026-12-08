@@ -3648,3 +3648,16 @@ button.home-create:is(:hover, :focus-visible):not(:disabled) {
   border-top: 1px solid currentColor;
 }
 .tutorial-steps span { flex: 1 1 240px; }
+
+.keyframe-graph svg {
+  display: block;
+  width: 100%;
+  min-height: 140px;
+  border: 1px solid currentColor;
+  border-radius: 6px;
+}
+.keyframe-graph svg text { fill: currentColor; font-size: 10px; }
+.keyframe-graph .graph-axis { stroke: currentColor; opacity: .45; }
+.keyframe-graph .graph-curve { stroke: #83c8f5; stroke-width: 2; fill: none; }
+.keyframe-graph .graph-point { fill: #83c8f5; cursor: pointer; }
+.keyframe-graph .graph-point.selected { fill: white; }

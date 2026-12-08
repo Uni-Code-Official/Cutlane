@@ -1,3 +1,4 @@
+import { backgroundModes } from "./animated-background";
 import { applyQuickMotion, hitDelay, projectHitPoints, quickMotions, type QuickMotion } from "./quick-motion";
 import { refitFormats, refitLayout } from "./layout-refit";
 import { localOnlyEnabled, setLocalOnlyPreference } from "./local-mode";
@@ -65,6 +66,7 @@ import { BatchSilence } from "./batch-silence";
 import { previewPeaks, resumePreviewAudio, roleTools, suggestedAudioRole, type AudioEnvelope, type LoudnessReport } from "./audio-mix";
 import { applyClipPreset, loadClipPresets, storeClipPresets, type ClipPreset, type Macro, type StyleKind } from "./clip-presets";
 import { KeyframeCleanup } from "./keyframe-cleanup";
+import { KeyframeGraph } from "./keyframe-graph";
 import { KeyframeTransfer, TrimControls } from "./trim-controls";
 import { audioAt } from "./timeline-signal";
 import { MediaHoverPreview, AssetOrganizationControls, LibraryControls, ManageBins } from "./library-controls";
@@ -72,7 +74,7 @@ import { addMediaBin, defaultLibraryFilter, libraryMatches, mediaLabels, removeM
 import { addSourceWordTimes, SpeechSearch } from "./speech-search";
 import { SpeechPanel, type SpeechScan } from "./speech-panel";
 import { reorderSpeech, trimSpeech } from "./speech-edit";
-import { advancedTrim, attributeGroups, deleteClips, fourPointEdit, styleSelectedCuts, timelineGaps, transferKeyframes, type BatchCutStyle, chaptersFromMarkers, editMarkedRange, matchCanvas, mediaMetadata, pasteClipAttributes,
+import { advancedTrim, attributeGroups, splitAudioDuration, deleteClips, fourPointEdit, styleSelectedCuts, timelineGaps, transferKeyframes, type BatchCutStyle, chaptersFromMarkers, editMarkedRange, matchCanvas, mediaMetadata, pasteClipAttributes,
   cutTime, dissolveCuts, linkedSelection, setClipLinks, sourcePatchClips, nudgeClips, placeSourceOnTrack, selectedExport, sourceReplace, splitAt, tidyTimeline, type AttributeGroup, type NudgeMode } from "./editor-tools";
 import { captionClips, parseSubtitles, subtitleImportLimit, writeSubtitles, type SubtitleFormat } from "./subtitles";
 import { linkTitleStyle, SharedTextStyles, updateSharedTextStyle, type SharedTextStyle } from "./shared-text-styles";
@@ -266,6 +268,7 @@ type Dialog =
   | "versions"
   | "batch-transitions"
   | "trim-tools"
+  | "keyframe-graph"
   | "keyframe-cleanup"
   | "keyframe-transfer"
   | "beat-markers"
@@ -311,6 +314,7 @@ const dialogNames: Record<Exclude<Dialog, null>, string> = {
   "voice-over": "Record media",
   "trim-tools": "Advanced trim",
   "batch-transitions": "Transitions across selected cuts",
+  "keyframe-graph": "Keyframe graph",
   "keyframe-cleanup": "Smooth and simplify keyframes",
   "keyframe-transfer": "Copy and retime keyframes",
   compound: "Compound clips",
@@ -444,6 +448,7 @@ function Inspector({
   patch,
   time,
   toggleKey,
+  openKeyframeGraph,
   maskTools,
   cutoutTools,
   filterReady,
@@ -463,6 +468,7 @@ function Inspector({
   patch: (delta: Partial<Clip>) => void;
   time: number;
   toggleKey: (channel?: KeyChannel) => void;
+  openKeyframeGraph?: () => void;
   maskTools?: ReactNode;
   cutoutTools?: ReactNode;
   filterReady: (id: string) => boolean;
@@ -877,6 +883,7 @@ function Inspector({
               }}
               change={(motions)=>patch({motions})} />}
             <div className="section-label">Transform keyframes</div>
+            {openKeyframeGraph && <button className="wide" onClick={openKeyframeGraph}>Open keyframe graph</button>}
             <label className="field">
               <span>Interpolation</span>
               <Select
@@ -2551,6 +2558,7 @@ function App() {
         }, undefined, "letterbox widescreen frame");
       }
       action("title-workflows", "Open title and caption tools", () => setDialog("title-workflows"), undefined, "subscribe follow like link bio keywords CSV lower thirds");
+      for (const mode of backgroundModes) action(`background/${mode}`, `Add ${mode.toLowerCase()} background`, () => addAnimatedBackground(mode), undefined, "loop procedural");
       action("blank-title", "Add plain title", () => placeOverlay("text", position.current, { label: "Title", text: "Title" }));
       if (io.desktop && duration) action("draft-export", "Export a quick draft", () => void exportDraft());
       action("subtitle-qa", "Check subtitles", () => setDialog("caption-check"), undefined, "subtitle QA overlap caption missing");
@@ -2573,6 +2581,8 @@ function App() {
         for (const [id, preset] of Object.entries(quickMotions)) action(`quick-motion/${id}`, preset.name,
           () => applyMotion(id as QuickMotion), id === "snap" ? "snapZoom" : undefined, "animation preset motion");
         action("trim-tools", "Advanced trim", () => setDialog("trim-tools"), undefined, "ripple roll slip slide trim");
+        if (clip && !isLocked && !clip.compound && styleKind(clip) && styleKind(clip) !== "effect")
+          action("keyframe-graph", "Open keyframe graph", () => setDialog("keyframe-graph"), undefined, "Bézier animation easing curve transform");
         action("keyframe-transfer", "Copy and retime keyframes", () => setDialog("keyframe-transfer"));
         if (project.clips.some((clip) => selectedIds.has(clip.id) && clip.keys.length))
           action("keyframe-cleanup", "Smooth and simplify keyframes", () => setDialog("keyframe-cleanup"), undefined, "reduce curve jitter");
@@ -2590,6 +2600,8 @@ function App() {
       action("split", "Split selection at playhead", () => split(), "split");
       action("split-all", "Split all unlocked tracks", () => split(true), "splitAll");
       action("quick-dissolve", "Apply default transition at cut", () => quickDissolve(), "quickDissolve");
+      action("j-cut", "Apply J-cut (incoming audio starts early)", () => quickAudioSplit("j"), "jCut");
+      action("l-cut", "Apply L-cut (outgoing audio continues)", () => quickAudioSplit("l"), "lCut");
       if (selectedIds.size > 1) {
         action("dissolve-selected", "Cross dissolve all selected cuts", dissolveSelected);
         action("batch-transitions", "Transitions across selected cuts", () => setDialog("batch-transitions"));
@@ -2844,6 +2856,21 @@ function App() {
     setTime(at);
     setPanel(kind === "text" ? "Video" : "Color");
     return item;
+  }
+
+  function addAnimatedBackground(mode: (typeof backgroundModes)[number]) {
+    const track = { ...createTrack("text"), name: "Animated background" };
+    const start = roundTime(position.current, project.fps);
+    const item: Clip = { ...newClip(track, start), length: 4, text: mode,
+      label: `${mode} background`, textVisual: { animation: { id: "animated-background", parameters: { mode } } } };
+    commit((p) => {
+      const lastVisual = p.tracks.reduce((last, lane, index) => lane.kind === "audio" ? last : index, -1);
+      return { ...p, tracks: [...p.tracks.slice(0, lastVisual + 1), track, ...p.tracks.slice(lastVisual + 1)],
+        clips: [...p.clips, item] };
+    });
+    setClipSelection(item.id);
+    setPanel("Motion");
+    setDialog(null);
   }
 
   function addText(id: string, at = time, target?: Track, before?: string) {
@@ -3515,12 +3542,23 @@ function App() {
     });
   }
 
-  function quickDissolve(cycle = false) {
+  function targetedCut() {
     const pairs = cutPairs(project);
     const byId = new Map(project.clips.map((item) => [item.id, item]));
     const at = position.current;
     const cut = [...pairs].find(([, from]) => Math.abs(endOf(byId.get(from)!) - at) <= 1 / project.fps);
-    const id = transitionSelected ?? (selected && pairs.has(selected) ? selected : cut?.[0]);
+    return (transitionSelected && pairs.has(transitionSelected) ? transitionSelected : null)
+      ?? (selected && pairs.has(selected) ? selected : cut?.[0]);
+  }
+
+  function quickAudioSplit(kind: "j" | "l") {
+    const id = targetedCut();
+    if (!id) { setNotice("Select a cut or move the playhead to it."); return; }
+    applyTransition(id, kind === "j" ? "t004" : "t005");
+  }
+
+  function quickDissolve(cycle = false) {
+    const id = targetedCut();
     if (!id) { setNotice("Select a cut or move the playhead to it."); return; }
     const choices = favoriteTransitionStyles();
     const index = choices.length ? (favoriteCut + Number(cycle)) % choices.length : 0;
@@ -3581,10 +3619,13 @@ function App() {
     const edit = kind === "remove" ? undefined : cutEdit(kind);
     const mediaIn = project.assets.find((asset) => asset.id === incoming.assetId);
     const mediaOut = project.assets.find((asset) => asset.id === outgoing.assetId);
-    const headroom = mediaIn?.audio ? incoming.source / incoming.rate : 0;
-    const tailroom = mediaOut?.audio ? (mediaOut.duration - outgoing.source) / outgoing.rate - outgoing.length : 0;
-    if ((edit === "lead" && headroom <= 0) || (edit === "tail" && tailroom <= 0)
-        || (edit === "bridge" && Math.max(headroom,tailroom) <= 0)) {
+    const headroom = mediaIn?.audio && incoming.volume > 0 ? incoming.source / incoming.rate : 0;
+    const tailroom = mediaOut?.audio && outgoing.volume > 0 ? (mediaOut.duration - outgoing.source) / outgoing.rate - outgoing.length : 0;
+    const splitDuration = edit === "lead" || edit === "tail" || edit === "bridge"
+      ? splitAudioDuration(edit, headroom, tailroom, project.fps, outgoing, incoming,
+        duration ?? (previous?.kind === kind ? previous.duration : undefined) ?? (edit === "bridge" ? .72 : .44))
+      : undefined;
+    if (splitDuration === 0) {
       setNotice("Trim the source footage to leave an audio handle at this cut.");
       return;
     }
@@ -3604,8 +3645,8 @@ function App() {
     }
     const length = kind === "remove"
       ? 0
-      : editorial ? step
-      : clamp(Math.round((duration ?? previous?.duration ?? 0.6) / step) * step, step, max);
+      : splitDuration ?? (editorial ? step
+        : clamp(Math.round((duration ?? previous?.duration ?? 0.6) / step) * step, step, max));
     if (previous?.kind === kind && Math.abs(previous.duration - length) < 0.0001) return;
     const shift = legacy ? endOf(outgoing) - (edit ? 0 : length) - incoming.start : 0;
     const cutAt = endOf(outgoing);
@@ -4372,6 +4413,8 @@ function App() {
         timelineIndex: () => setDialog("timeline-index"),
         matchFrame,
         quickDissolve: () => quickDissolve(),
+        jCut: () => quickAudioSplit("j"),
+        lCut: () => quickAudioSplit("l"),
         cycleTransition: () => quickDissolve(true),
         goToTimecode: () => setDialog("timecode"),
         remove: () => remove(),
@@ -5258,6 +5301,9 @@ function App() {
                   edit={(grades) => patchSelected({ grades })}
                   bypass={bypassGrade}
                   compare={() => setBypassGrade(!bypassGrade)}
+                  toggleFilmEffect={clip?.assetId ? (id) => patchClip(clip.id, {
+                    effects: clip.effects.includes(id) ? clip.effects.filter((effect) => effect !== id) : [...clip.effects, id],
+                  }, false) : undefined}
                 />
               ) : transitionClip?.transition ? (
                 <>
@@ -5281,7 +5327,7 @@ function App() {
                           id === transitionClip.transition?.kind || presets.catalog?.entries.some((entry) =>
                             entry.kind === "transition" && presets.recipe("transition", entry.id)?.operation === id),
                         ).map(([id, label]) => (
-                          <option value={id} key={id}>{label}</option>
+                          <option value={id} key={id}>{id === "t004" ? "J-cut (incoming audio)" : id === "t005" ? "L-cut (outgoing audio)" : label}</option>
                         ))}
                       </Select>
                     </label>
@@ -5298,7 +5344,7 @@ function App() {
                       change={(delta)=>patchClip(transitionClip.id,{transition:{...transitionClip.transition!,...delta}},false)}
                       editClip={(id,delta)=>patchClip(id,delta,false)}
                       track={()=> { void followCutPoint(transitionClip); }} />
-                    {!isEditorialCut(transitionClip.transition.kind) && <label className="field">
+                    {(!isEditorialCut(transitionClip.transition.kind) || ["lead", "tail", "bridge"].includes(cutEdit(transitionClip.transition.kind) ?? "")) && <label className="field">
                       <span>Duration (s)</span>
                       <input
                         type="number"
@@ -5330,9 +5376,11 @@ function App() {
                     </label>}
                     <button className="subtle wide" onClick={() => {
                       const cut = transitionClip.transition!;
-                      const from = transitionClip.start - (cut.centered ? cut.duration / 2 : 0);
+                      const edit = cutEdit(cut.kind);
+                      const from = transitionClip.start - (edit === "lead" || edit === "bridge" ? cut.duration
+                        : edit ? 0 : cut.centered ? cut.duration / 2 : 0);
                       seek(from - 0.25);
-                      transitionPreviewEnd.current = Math.min(duration, from + cut.duration + 0.25);
+                      transitionPreviewEnd.current = Math.min(duration, Math.max(transitionClip.start, from + cut.duration) + 0.25);
                       setPlaying(true);
                     }}>
                       <Play size={15} /> Preview transition
@@ -5356,6 +5404,8 @@ function App() {
                   patch={patchSelected}
                   time={time}
                   toggleKey={toggleKey}
+                  openKeyframeGraph={clip && !isLocked && !clip.compound && styleKind(clip) && styleKind(clip) !== "effect"
+                    ? () => setDialog("keyframe-graph") : undefined}
                   textValue={
                     clip && clip.id === textDraft?.id
                       ? textDraft.value
@@ -5963,6 +6013,9 @@ function App() {
                   commit(() => next);
                   setDialog(null);
                 }} />
+              ) : dialog === "keyframe-graph" && clip && !isLocked ? (
+                <KeyframeGraph key={clip.id} clip={clip} fps={project.fps} playhead={time}
+                  seek={seek} change={(keys) => patchClip(clip.id, { keys }, false)} />
               ) : dialog === "keyframe-cleanup" ? (
                 <KeyframeCleanup clips={project.clips.filter((item) => selectedIds.has(item.id) && item.keys.length &&
                   !project.tracks.find(({ id }) => id === item.trackId)?.locked)} apply={(edits) => {
@@ -6065,6 +6118,8 @@ function App() {
                         setDialog(null);
                       } catch (error) { setNotice(errorMessage(error)); }
                     }}>{palette} keyword colors</button>)}
+                  <h3>Animated backgrounds</h3>
+                  {backgroundModes.map((mode) => <button key={mode} onClick={() => addAnimatedBackground(mode)}>{mode}</button>)}
                   <h3>Timeline generators</h3>
                   {["Counter", "Countdown", "Progress ring"].map((mode) => <button key={mode} onClick={() => {
                     placeOverlay("text", position.current, { label: mode, text: mode, y: 0, length: 5,

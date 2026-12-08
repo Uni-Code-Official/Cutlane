@@ -1,3 +1,4 @@
+import { paintAnimatedBackground } from "./animated-background";
 import { opacityAt, poseAt, type Clip } from "./model";
 import { easeTitle, orderIndex, titleAnimation, typingUnits, type Profile } from "./title-motion";
 import { drawTitleTrace } from "./title-traces";
@@ -125,6 +126,10 @@ export function paintAdvancedTitle(ctx: CanvasContext, clip: Clip, time: number,
   const family = id === 96 ? "'Segoe Script', 'Lucida Handwriting', cursive"
     : titleFont(clip.textVisual?.font);
   const useFont = (fontSize: number) => { ctx.font = `650 ${fontSize}px ${family}`; };
+  if (settings.id === "animated-background") {
+    paintAnimatedBackground(ctx, s("mode"), time, n("period"), accent, opacityAt(clip, time));
+    return;
+  }
   if (settings.id === "timeline-generator") {
     const progress = clamp(time / Math.max(.001, clip.length - .05));
     const mode = s("mode");

@@ -1,10 +1,10 @@
 # Cutlane master blueprint coverage
 
-Scope is the 407 numbered requirements in *Pro Video Editor — Master Feature Blueprint*, reviewed against Cutlane 0.17.0 source and the local checks for this update. Preset catalog entry counts are independent of the blueprint count.
+Scope is the 407 numbered requirements in *Pro Video Editor — Master Feature Blueprint*, reviewed against Cutlane 0.18.0 source and the local checks for this update. Preset catalog entry counts are independent of the blueprint count.
 
 | Implemented | Partial | Open | Unverified | Total |
 | ---: | ---: | ---: | ---: | ---: |
-| 165 | 81 | 161 | 0 | 407 |
+| 170 | 77 | 160 | 0 | 407 |
 
 Implemented rows have a working editor path identified. Partial rows have an editor path with a remaining requirement or a material platform verification gap. Open rows have no matching workflow identified. Unverified rows need a closer review of the source or preset coverage.
 
@@ -112,8 +112,8 @@ Implemented rows have a working editor path identified. Partial rows have an edi
 | F093 | Camera-shake and handheld presets | Implemented | Light, medium and heavy shake hits and handheld motion, with motion blur that follows the movement. |
 | F094 | Hit effects | Implemented | Shake, flash and glitch hit presets snap to nearby markers or detected beats when timeline snapping is enabled. |
 | F095 | Motion-path presets | Implemented | Swoop, orbit, drift and parallax commands apply to visual clips. Automatic Ken Burns uses alternating directions for selected stills. |
-| F096 | Reveal and wipe presets | Partial | Reveal profiles and wipes. Brush and ink coverage needs verification. |
-| F097 | Animated backgrounds | Partial | Procedural effects and backgrounds through the preset catalog. |
+| F096 | Reveal and wipe presets | Implemented | Circle, diagonal, brush and ink transitions render with both shots visible during the reveal. |
+| F097 | Animated backgrounds | Implemented | Insert looping gradients, film grain, bokeh and particle backgrounds with editable loop duration and color. |
 | F098 | Save as preset | Implemented | Capture a clip’s animations, keyframes, look and effect stack in My clip presets. Reattach media maps in the target project. |
 | F099 | Transition packs | Partial | Transition packs and previews. Check live hover behavior across each pack. |
 | F100 | One-key transition | Implemented | T applies the current favorite transition or cross dissolve. Ctrl+T cycles through downloaded favorites. |
@@ -141,7 +141,7 @@ Implemented rows have a working editor path identified. Partial rows have an edi
 | F122 | Template slots | Implemented | Drop footage into a template slot and keep its placement, length, keyframes and surrounding captions. |
 | F123 | Batch variants | Implemented | The CLI batch manifest fills named footage slots and replaces named titles and captions per output using the same saved template. |
 | F124 | Auto-fit text | Open |  |
-| F125 | Safe-zone-aware placement | Open |  |
+| F125 | Safe-zone-aware placement | Implemented | Project templates can place titles and captions inside the same TikTok, Reels or Shorts safe areas shown in the viewer. |
 | F126 | Smart aspect refit | Implemented | Refit the whole project to 16:9, 9:16 or 1:1. Nested titles resize and stay in the new safe area. Cropped template slots can switch to blurred fill. |
 | F127 | One-click voice fix | Implemented | Fix Voice combines spectral denoise, EQ, compression and de-essing with adjustable strength in the Audio inspector. |
 | F128 | Loudness target | Implemented | Choose −14, −16 or −23 LUFS in Export. The native renderer normalizes the selected delivery range. |
@@ -170,7 +170,7 @@ Implemented rows have a working editor path identified. Partial rows have an edi
 | F146 | Ripple, roll, slip and slide | Implemented | Numeric ripple start/end, roll, slip and slide with source-handle and lock validation. |
 | F147 | Dual-viewer trim mode | Open |  |
 | F148 | Multi-point trimming | Implemented | Apply numeric edits to multiple independent trim points, including audio-track cuts. |
-| F149 | J-cuts and L-cuts | Partial | Editorial transitions can lead or trail audio. Single-key independent edit-point trimming remains open. |
+| F149 | J-cuts and L-cuts | Implemented | Configurable J-cut and L-cut shortcuts extend audio before or after a straight picture cut. Duration is editable and limited by available source audio. |
 | F150 | Track targeting and source patching | Implemented | Source viewer targets unlocked picture and audio tracks for insert and overwrite, with original, left or right source audio. |
 | F151 | Four-point edit | Implemented | Source and timeline In/Out points support fit-to-fill and ripple replacement on the target track. |
 | F152 | Match frame and reveal source | Implemented | Match the selected timeline frame in the Source viewer. |
@@ -182,7 +182,7 @@ Implemented rows have a working editor path identified. Partial rows have an edi
 | F158 | Retime curves | Open |  |
 | F159 | Time remap with pitch-preserving audio | Implemented | Native export preserves pitch across constant rates from 0.10× to 10×. Variable retiming is tracked under F158. |
 | F160 | Sync locks and mixed frame rates | Implemented | Per-track sync locks follow ripple edits. Mixed-rate sources conform to the timeline frame rate. |
-| F161 | Keyframe editor with graph view | Partial | Keyframes with timeline indicators. Graph editor remains open. |
+| F161 | Keyframe editor with graph view | Partial | Graph editor shows position, scale, rotation and opacity. Edited Bézier handles are preserved through trims and export. Mask and audio automation remain in their existing editors. |
 | F162 | Easing library and loop modes | Partial | Clip interpolation settings and preset curves. General loop and curve library remain open. |
 | F163 | On-canvas motion paths | Partial | On-canvas positioning and tracked point paths. Dedicated curve handles remain open. |
 | F164 | Anchor and pivot control | Open |  |
@@ -204,7 +204,7 @@ Implemented rows have a working editor path identified. Partial rows have an edi
 | F180 | Shot match | Open |  |
 | F181 | Layered grading | Partial | Clip and compound grades. Whole-timeline grading stack remains open. |
 | F182 | Grade gallery | Open |  |
-| F183 | Film-look tools | Partial | Film grain and film-look effects. A unified film-look grading workflow remains open. |
+| F183 | Film-look tools | Implemented | The Color workspace groups grain, halation, bloom, vignette, gate weave and lens flare as independently toggled effects. |
 | F184 | Compare view | Partial | Grade bypass and version timeline comparison. Dedicated graded frame comparison remains open. |
 | F185 | Shape masks | Implemented | Primitive shapes, custom polygon, feather, inversion and keyframes. |
 | F186 | Mask and point tracking | Partial | Guided point tracking for reframes and transitions. Dedicated planar mask tracking remains open. |

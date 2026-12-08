@@ -1,3 +1,4 @@
+import { socialPlatformNames } from "./safe-zones";
 import { useState } from "react";
 import { parseTimecode, projectPresets } from "./editor-tools";
 import { emptyProject, timecode, type Project } from "./model";
@@ -9,11 +10,12 @@ export function ProjectStart({ dirty, busy, create }: { dirty: boolean; busy: bo
   const [index, setIndex] = useState(0);
   const [fps, setFps] = useState(projectPresets[0].fps);
   const [template, setTemplate] = useState<ProjectTemplate | "">("");
+  const [platform, setPlatform] = useState<keyof typeof socialPlatformNames | "">("");
   const preset = projectPresets[index];
   return <form className="editor-form" onSubmit={(event) => {
     event.preventDefault();
     if (busy) return;
-    if (template) { create(makeProjectTemplate(template, fps, name)); return; }
+    if (template) { create(makeProjectTemplate(template, fps, name, platform || undefined)); return; }
     const project = emptyProject();
     create({ ...project, name: name.trim() || project.name, width: preset.width,
       height: preset.height, fps, matchFirstClip: preset.matchFirstClip });
@@ -31,6 +33,12 @@ export function ProjectStart({ dirty, busy, create }: { dirty: boolean; busy: bo
         {Object.entries(projectTemplates).map(([id, item]) => <option value={id} key={id}>{item.name}</option>)}
       </Select>
     </label>
+    {template && <label className="field"><span>Template placement</span>
+      <Select aria-label="Template placement" value={platform} onChange={(value) => setPlatform(value as typeof platform)}>
+        <option value="">Original canvas</option>
+        {Object.entries(socialPlatformNames).map(([id, name]) => <option value={id} key={id}>{name} safe area</option>)}
+      </Select>
+    </label>}
     {!template && <label className="field"><span>Canvas preset</span>
       <Select aria-label="Canvas preset" value={String(index)} onChange={(value) => {
         const next = +value;
@@ -45,7 +53,7 @@ export function ProjectStart({ dirty, busy, create }: { dirty: boolean; busy: bo
         {[24, 25, 30, 48, 50, 60].map((rate) => <option key={rate} value={rate}>{rate} fps</option>)}
       </Select>
     </label>
-    {template ? <small className="minor-copy">{projectTemplates[template].width} × {projectTemplates[template].height}. Drag footage onto a named slot.</small>
+    {template ? <small className="minor-copy">{platform ? "1080 × 1920" : `${projectTemplates[template].width} × ${projectTemplates[template].height}`}. Drag footage onto a named slot.</small>
       : preset.matchFirstClip ? <small className="minor-copy">The first visual clip sets the canvas dimensions and frame rate when available.</small>
       : <small className="minor-copy">{preset.width} × {preset.height}</small>}
     {dirty && <p className="minor-copy">Your current edit will be kept as a recovery draft.</p>}

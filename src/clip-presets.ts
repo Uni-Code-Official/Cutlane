@@ -46,7 +46,9 @@ const coordinates = (value: unknown, size: number, min: number, max: number) =>
 
 function validKeys(value: unknown, duration: number): boolean {
   return array(value, 10_000, (key) => isRecord(key) && number(key.at, 0, duration + 0.00001) &&
-    keyChannels.every((channel) => optional(key[channel], (input) => number(input, -720, 720))));
+    keyChannels.every((channel) => optional(key[channel], (input) => number(input, -720, 720))) &&
+    optional(key.curves, (curves) => isRecord(curves) && Object.entries(curves).every(([channel, handles]) =>
+      keyChannels.some((name) => name === channel) && coordinates(handles, 2, 0, 1))));
 }
 
 function validMask(value: unknown): boolean {

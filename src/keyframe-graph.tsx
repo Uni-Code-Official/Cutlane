@@ -1,0 +1,133 @@
+import { useState } from "react";
+import { clamp, keyChannels, poseAt, roundTime, type Clip, type Key, type KeyChannel } from "./model";
+import { Select } from "./select";
+import type { CurveHandles } from "./transform-curves";
+
+const channels: Record<KeyChannel, { name: string; min: number; max: number }> = {
+  x: { name: "Position X", min: -150, max: 150 },
+  y: { name: "Position Y", min: -150, max: 150 },
+  scale: { name: "Scale", min: 5, max: 400 },
+  rotation: { name: "Rotation", min: -720, max: 720 },
+  opacity: { name: "Opacity", min: 0, max: 100 },
+};
+
+export function KeyframeGraph({ clip, fps, playhead, seek, change }: {
+  clip: Clip; fps: number; playhead: number; seek: (time: number) => void; change: (keys: Key[]) => void;
+}) {
+  const [channel, setChannel] = useState<KeyChannel>("x");
+  const [requested, setRequested] = useState<number>();
+  const [error, setError] = useState("");
+  const config = channels[channel];
+  const points = clip.keys.filter((key) => typeof key[channel] === "number");
+  const selected = points.find(({ at }) => at === requested) ?? points[0];
+  const index = points.indexOf(selected);
+  const previous = index > 0 ? points[index - 1] : undefined;
+  const values = [clip[channel], ...points.map((point) => point[channel]!)];
+  const low = Math.min(...values), high = Math.max(...values);
+  const padding = Math.max(1, (high - low) * .12);
+  const x = (at: number) => 42 + 342 * at / Math.max(1 / fps, clip.length);
+  const y = (value: number) => 150 - 130 * (value - low + padding) / (high - low + 2 * padding);
+  const times = [...new Set([0, clip.length, ...Array.from({ length: 95 }, (_, i) => clip.length * (i + 1) / 96),
+    ...points.flatMap(({ at }) => [Math.max(0, at - 1e-6), at])])].sort((a, b) => a - b);
+  const line = times.map((at) => `${x(at)},${y(poseAt(clip, at)[channel])}`).join(" ");
+  const handles = selected?.curves?.[channel];
+  const begin = previous?.at ?? 0;
+  const startValue = previous?.[channel] ?? clip[channel];
+  const endValue = selected?.[channel] ?? startValue;
+  const duration = (selected?.at ?? begin) - begin;
+
+  function update(at: number, value: number, original?: number, curve?: CurveHandles) {
+    const keys = clip.keys.map((key): Key => {
+      if (key.at !== original) return key;
+      const curves = { ...key.curves };
+      delete curves[channel];
+      return { ...key, [channel]: undefined, curves: Object.keys(curves).length ? curves : undefined };
+    }).filter((key) => keyChannels.some((name) => typeof key[name] === "number"));
+    const target = keys.find((key) => key.at === at);
+    const updated = { ...target, at, [channel]: clamp(value, config.min, config.max),
+      curves: curve ? { ...target?.curves, [channel]: curve } : target?.curves };
+    change([...keys.filter((key) => key.at !== at), updated].sort((a, b) => a.at - b.at));
+    setRequested(at);
+  }
+
+  function remove() {
+    if (!selected) return;
+    change(clip.keys.flatMap((key) => {
+      if (key.at !== selected.at) return [key];
+      const curves = { ...key.curves };
+      delete curves[channel];
+      const remainder = { ...key, [channel]: undefined, curves: Object.keys(curves).length ? curves : undefined };
+      return keyChannels.some((name) => typeof remainder[name] === "number") ? [remainder] : [];
+    }));
+    setRequested(undefined);
+  }
+
+  return <div className="editor-form keyframe-graph">
+    <label className="field">Parameter
+      <Select aria-label="Graph parameter" value={channel} onChange={(value) => setChannel(value as KeyChannel)}>
+        {keyChannels.map((name) => <option key={name} value={name}>{channels[name].name}</option>)}
+      </Select>
+    </label>
+    <svg viewBox="0 0 400 180" role="img" aria-label={`${config.name} by time`}>
+      <line x1="42" x2="384" y1="150" y2="150" className="graph-axis" />
+      <line x1="42" x2="42" y1="20" y2="150" className="graph-axis" />
+      <text x="36" y="24" textAnchor="end">{Number((high + padding).toFixed(1))}</text>
+      <text x="36" y="150" textAnchor="end">{Number((low - padding).toFixed(1))}</text>
+      <text x="42" y="170">0 s</text>
+      <text x="384" y="170" textAnchor="end">{Number(clip.length.toFixed(2))} s</text>
+      <polyline className="graph-curve" points={line} />
+      {handles && selected && duration > 0 && handles.map((position, handle) => {
+        const t = x(begin + duration * (handle + 1) / 3);
+        const v = y(startValue + (endValue - startValue) * position);
+        return <g key={handle}><line className="graph-axis" x1={x(handle ? selected.at : begin)} x2={t}
+          y1={y(handle ? endValue : startValue)} y2={v} /><rect className="graph-point" x={t - 3} y={v - 3} width="6" height="6" /></g>;
+      })}
+      {points.map((point) => <circle key={point.at} cx={x(point.at)} cy={y(point[channel]!)}
+        className={selected === point ? "graph-point selected" : "graph-point"} r="5"
+        onClick={() => { setRequested(point.at); seek(clip.start + point.at); }} />)}
+    </svg>
+    <button type="button" onClick={() => {
+      const at = clamp(roundTime(playhead - clip.start, fps), 0, clip.length);
+      const key = points.find((point) => point.at === at);
+      if (key) setRequested(at);
+      else update(at, poseAt(clip, at)[channel]);
+    }}>Add parameter key at playhead</button>
+    {selected && <form key={`${channel}:${selected.at}:${endValue}:${handles}`} className="editor-form" onSubmit={(event) => {
+      event.preventDefault();
+      const data = new FormData(event.currentTarget);
+      const at = Number(data.get("at"));
+      const value = Number(data.get("value"));
+      if (!Number.isFinite(at) || !Number.isFinite(value)) return;
+      const curve: CurveHandles | undefined = data.has("curve") ? [
+        clamp(Number(data.get("outgoing")) / 100, 0, 1),
+        clamp(Number(data.get("incoming")) / 100, 0, 1),
+      ] : undefined;
+      if (curve && curve[0] > curve[1]) {
+        setError("The outgoing handle must be at or below the incoming handle.");
+        return;
+      }
+      setError("");
+      update(clamp(roundTime(at, fps), 0, clip.length), value, selected.at, curve);
+    }}>
+      <label className="field">Keyframe
+        <Select aria-label="Graph keyframe" value={String(selected.at)} onChange={(value) => {
+          setRequested(Number(value)); seek(clip.start + Number(value));
+        }}>{points.map(({ at }) => <option key={at} value={String(at)}>{at.toFixed(3)} s</option>)}</Select>
+      </label>
+      <label className="field">Time (seconds)<input name="at" type="number" step="any" min={0} max={clip.length}
+        defaultValue={selected.at} required /></label>
+      <label className="field">Value<input name="value" type="number" step="any" min={config.min} max={config.max}
+        defaultValue={endValue} required /></label>
+      <label className="field-check"><input name="curve" type="checkbox" defaultChecked={!!handles} /> Bézier easing into this key</label>
+      <label className="field">Outgoing handle (%)<input name="outgoing" type="number" min={0} max={100} step="any"
+        defaultValue={100 * (handles?.[0] ?? 0)} required /></label>
+      <label className="field">Incoming handle (%)<input name="incoming" type="number" min={0} max={100} step="any"
+        defaultValue={100 * (handles?.[1] ?? 1)} required /></label>
+      {error && <p role="alert">{error}</p>}
+      <div className="job-actions">
+        <button type="submit" className="primary">Apply keyframe</button>
+        <button type="button" onClick={remove}>Remove parameter key</button>
+      </div>
+    </form>}
+  </div>;
+}
