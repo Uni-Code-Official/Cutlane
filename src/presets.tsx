@@ -1,4 +1,5 @@
-import { Check, CloudOff, Download, LoaderCircle, Plus, RefreshCw } from "lucide-react";
+import { loadPresetTags, presetKey, type PresetReference, type PresetUsage } from "./preset-favorites";
+import { Star, Check, CloudOff, Download, LoaderCircle, Plus, RefreshCw, Tag } from "lucide-react";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type PointerEvent } from "react";
 import type { Preset, PresetKind, PresetLibrary } from "./preset-downloads";
 import presetCuts from "./preset-cuts.json";
@@ -49,7 +50,7 @@ export function PresetPreview({ preview, load }: {
 }
 
 export function Presets({
-  kind, query, library, pointer, choose, selected, targeted, resetFilter, sample,
+  kind, query, library, pointer, choose, selected, targeted, resetFilter, sample, favorites, usage, toggleFavorite,
 }: {
   kind: PresetKind;
   query: string;
@@ -60,23 +61,41 @@ export function Presets({
   targeted: boolean;
   resetFilter: () => void;
   sample: (id?: string) => void;
+  favorites: PresetReference[];
+  usage: PresetUsage;
+  toggleFavorite: (entry: PresetReference) => void;
 }) {
   const [category, setCategory] = useState("");
+  const [sort, setSort] = useState("catalog");
+  const [tags, setTags] = useState(loadPresetTags);
+  const [tagFilter, setTagFilter] = useState("");
+  const [tagEdit, setTagEdit] = useState<{ entry: Preset; input: string }>();
+  const [tagError, setTagError] = useState("");
   const results = useRef<HTMLDivElement>(null);
   const entries = useMemo(() => library.catalog?.entries.filter((entry) => entry.kind === kind && !!entry.package) ?? [],
     [library.catalog, kind]);
   const categories = useMemo(() => [...new Set(entries.map((entry) => entry.category))], [entries]);
+  const tagsByEntry = useMemo(() => new Map(entries.map((entry) => [entry.id,
+    [...(entry.tags ?? []), ...(tags[presetKey(entry)] ?? [])]])), [entries, tags]);
+  const tagOptions = Array.from(new Set([...tagsByEntry.values()].flat())).sort((a, b) => a.localeCompare(b));
   const categoryFilter = categories.includes(category) ? category : "";
   const search = query.trim().toLowerCase();
-  const available = useMemo(() => entries.filter((entry) =>
+  const available = useMemo(() => {
+    const filtered = entries.filter((entry) =>
     (!categoryFilter || entry.category === categoryFilter) &&
-    `${entry.id} ${entry.name} ${entry.category} ${entry.id.startsWith("ta") ? `t${entry.id.slice(2)}` : ""}`.toLowerCase().includes(search),
-  ), [entries, categoryFilter, search]);
-  const showOriginal = kind === "filter" && !search && !categoryFilter;
+    (!tagFilter || tagsByEntry.get(entry.id)?.includes(tagFilter)) &&
+    `${entry.id} ${entry.name} ${entry.category} ${tagsByEntry.get(entry.id)?.join(" ") ?? ""} ${entry.id.startsWith("ta") ? `t${entry.id.slice(2)}` : ""}`.toLowerCase().includes(search),
+    );
+    if (sort === "catalog") return filtered;
+    if (sort === "favorites") return filtered.filter((entry) => favorites.some((item) => presetKey(item) === presetKey(entry)));
+    const weight = (entry: Preset) => usage[presetKey(entry)]?.[sort === "recent" ? "usedAt" : "count"] ?? 0;
+    return filtered.filter((entry) => weight(entry) > 0).sort((a, b) => weight(b) - weight(a));
+  }, [entries, categoryFilter, tagFilter, tagsByEntry, search, sort, favorites, usage]);
+  const showOriginal = kind === "filter" && !search && !categoryFilter && !tagFilter && sort === "catalog";
 
   useLayoutEffect(() => {
     if (results.current) results.current.scrollTop = 0;
-  }, [categoryFilter, search]);
+  }, [categoryFilter, tagFilter, search]);
 
   return (
     <div className="catalog-library">
@@ -87,11 +106,43 @@ export function Presets({
             {categories.map((label) => <option key={label}>{label}</option>)}
           </Select>
         )}
+        <Select aria-label="Preset sort" value={sort} onChange={setSort}>
+          <option value="catalog">Catalog</option>
+          <option value="favorites">Favorites</option>
+          <option value="recent">Recently used</option>
+          <option value="frequent">Most used</option>
+        </Select>
         <button className="catalog-refresh" title="Refresh library" aria-label="Refresh library"
           disabled={library.status === "loading"} onClick={() => void library.refresh()}>
           <RefreshCw size={13} className={library.status === "loading" ? "spin" : ""} />
         </button>
       </div>
+      {!!tagOptions.length && <Select aria-label="Preset tag" value={tagFilter} onChange={setTagFilter}>
+        <option value="">All tags</option>
+        {tagOptions.map((tag) => <option key={tag}>{tag}</option>)}
+      </Select>}
+      {tagEdit && <form className="editor-form catalog-tags" onSubmit={(event) => {
+        event.preventDefault();
+        const values = [...new Set(tagEdit.input.split(",").map((tag) => tag.trim()).filter(Boolean))];
+        if (values.length > 12 || values.some((tag) => tag.length > 30)) {
+          setTagError("Use up to 12 tags, 30 characters each.");
+          return;
+        }
+        const next = { ...tags, [presetKey(tagEdit.entry)]: values };
+        try {
+          localStorage.setItem("cutlane.preset-tags", JSON.stringify(next));
+          if (!values.includes(tagFilter)) setTagFilter("");
+          setTags(next);
+          setTagEdit(undefined);
+        } catch { setTagError("Could not save preset tags."); }
+      }}>
+        <label className="field"><span>Tags for {tagEdit.entry.name}</span>
+          <input autoFocus value={tagEdit.input} maxLength={370} placeholder="Separate tags with commas"
+            onChange={(event) => setTagEdit({ ...tagEdit, input: event.target.value })} />
+        </label>
+        <div className="job-actions"><button type="submit">Save tags</button><button type="button" onClick={() => setTagEdit(undefined)}>Cancel</button></div>
+        {tagError && <p className="error" role="alert">{tagError}</p>}
+      </form>}
       {library.catalog && (
         <p className="catalog-count" role="status">
           {available.length} {available.length === 1 ? "preset" : "presets"}
@@ -100,7 +151,8 @@ export function Presets({
       <div className="catalog-results" ref={results} role="region" aria-label="Preset results">
         {library.status === "offline" && (
           <p className="catalog-message"><CloudOff size={14} />
-            {library.catalog ? "Offline · showing the cached library" : "Could not load the GitHub preset library."}
+            {library.localOnly ? "Local-only mode · downloaded presets only"
+              : library.catalog ? "Offline · showing the cached library" : "Could not load the GitHub preset library."}
           </p>
         )}
         {!library.catalog && library.status === "loading" && <p className="catalog-message">Loading preset library…</p>}
@@ -117,9 +169,11 @@ export function Presets({
               const status = library.state(kind, entry.id);
               const isSelected = selected === entry.id;
               const label = status === "download" ? `Download ${entry.name}` : entry.name;
+              const favorite = favorites.some((item) => presetKey(item) === presetKey(entry));
               return (
+                <div className="preset-tile" key={entry.id}>
                 <button type="button" className={`catalog-card${isSelected ? " selected" : ""}`}
-                  key={entry.id} aria-label={label} aria-pressed={kind === "effect" ? isSelected : undefined}
+                  aria-label={label} aria-pressed={kind === "effect" ? isSelected : undefined}
                   aria-disabled={status === "loading" || status === "unavailable"}
                   title={entry.description ?? label}
                   onPointerDown={(event) => { if (status === "ready") pointer(event, entry); }}
@@ -134,6 +188,12 @@ export function Presets({
                       status === "download" ? <Download size={13} /> : !isSelected && <Plus size={13} />}
                   </span>
                 </button>
+                <button className="preset-pin" type="button" aria-pressed={favorite}
+                  title={favorite ? "Remove from favorites" : "Pin preset"}
+                  aria-label={`Favorite ${entry.name}`} onClick={() => toggleFavorite(entry)}><Star size={12} /></button>
+                <button className="preset-pin preset-tag" aria-label={`Edit tags for ${entry.name}`} title="Edit preset tags"
+                  type="button" onClick={() => { setTagError(""); setTagEdit({ entry, input: (tags[presetKey(entry)] ?? []).join(", ") }); }}><Tag size={12} /></button>
+                </div>
               );
             })}
           </div>

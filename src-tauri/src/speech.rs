@@ -124,6 +124,7 @@ pub fn transcribe(
     input: &Path,
     start: f64,
     seconds: f64,
+    allow_empty: bool,
     stop: &AtomicBool,
     progress: impl Fn(f64, &str),
 ) -> Result<Vec<Caption>, String> {
@@ -184,7 +185,7 @@ pub fn transcribe(
             start, end, text: text.to_owned(), words,
         })
     }).collect();
-    if captions.is_empty() {
+    if captions.is_empty() && !allow_empty {
         return Err("Windows speech recognition found no captions in the selected audio.".into());
     }
     Ok(captions)

@@ -3,27 +3,45 @@ import { endOf, roundTime, sliceClip, transitionAt, uid,
   type CaptionWord, type Clip, type EditRange, type Project } from "./model";
 import type { Caption } from "./plugin-schema";
 
-export type SpeechToken = CaptionWord & { id: string; suggestion?: "Filler" | "Repeat" };
+export type SpeechToken = CaptionWord & { id: string; suggestion?: "Filler" | "Repeat" | "False start" };
 export type SpeechSentence = EditRange & { id: string; text: string; words: SpeechToken[] };
 
 const fillers = new Set(["um", "umm", "uh", "uhh", "erm", "er", "hmm", "hm"]);
 const cleanWord = (value: string) => value.toLocaleLowerCase().normalize("NFKC").replace(/[^\p{L}\p{N}]/gu, "");
 
 export function speechSentences(captions: Caption[], rate: number): SpeechSentence[] {
-  let previous: { word: string; end: number } | undefined;
-  return [...captions].sort((a, b) => a.start - b.start).map((caption, index) => {
+  const sentences = [...captions].sort((a, b) => a.start - b.start).map((caption, index) => {
     const id = String(index);
-    const words = (caption.words ?? []).map((word, wordIndex): SpeechToken => {
-      const token = cleanWord(word.text);
-      const start = word.start / rate, end = word.end / rate;
-      const suggestion = fillers.has(token) ? "Filler" :
-        (token && previous?.word === token && start >= previous.end - 0.03 && start - previous.end <= 0.42
-          ? "Repeat" : undefined);
-      previous = token ? { word: token, end } : undefined;
-      return { ...word, id: `${id}:${wordIndex}`, start, end, suggestion };
-    });
+    const words = (caption.words ?? []).map((word, wordIndex): SpeechToken => ({
+      ...word, id: `${id}:${wordIndex}`, start: word.start / rate, end: word.end / rate,
+    }));
     return { id, start: caption.start / rate, end: caption.end / rate, text: caption.text, words };
   });
+  const words = sentences.flatMap(({ words }) => words);
+  const tokens = words.map(({ text }) => cleanWord(text));
+  const close = (a: SpeechToken, b: SpeechToken, max: number) => b.start >= a.end - .03 && b.start - a.end <= max;
+  for (let i = 0; i < words.length; i++) {
+    const word = words[i], token = tokens[i];
+    if (!token) continue;
+    if (fillers.has(token)) { word.suggestion = "Filler"; continue; }
+    const next = words[i + 1];
+    if (next && close(word, next, .5) && (/[-–—]$/u.test(word.text.trim()) ||
+        (token.length <= 3 && word.end - word.start < .23 && tokens[i + 1].length >= token.length + 2 &&
+         tokens[i + 1].startsWith(token) && token !== "a" && token !== "i"))) {
+      word.suggestion = "False start";
+      continue;
+    }
+    if (i > 0 && token === tokens[i - 1] && close(words[i - 1], word, .42)) word.suggestion = "Repeat";
+  }
+  for (let i = 0; i + 3 < words.length; i++) {
+    if (tokens[i] && tokens[i + 1] && tokens[i] === tokens[i + 2] && tokens[i + 1] === tokens[i + 3] &&
+        close(words[i], words[i + 1], .4) && close(words[i + 1], words[i + 2], .6) && close(words[i + 2], words[i + 3], .4)) {
+      words[i].suggestion ??= "False start";
+      words[i + 1].suggestion ??= "False start";
+      i += 3;
+    }
+  }
+  return sentences;
 }
 
 export function pauseCuts(pauses: EditRange[], rate: number, room: number): EditRange[] {

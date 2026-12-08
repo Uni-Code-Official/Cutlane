@@ -230,6 +230,7 @@ export function insertClips(
 ) {
   const begin = Math.min(...bundle.clips.map((clip) => clip.start));
   const ids = new Map(bundle.clips.map((clip) => [clip.id, makeId()]));
+  const links = new Map<string, string>();
   const tracks = [...project.tracks];
   const added: Clip[] = [];
   for (const source of bundle.tracks) {
@@ -237,9 +238,11 @@ export function insertClips(
       .filter((clip) => clip.trackId === source.id)
       .map((clip) => {
         const from = clip.transition && ids.get(clip.transition.from);
+        if (clip.linkId && !links.has(clip.linkId)) links.set(clip.linkId, makeId());
         return {
           ...clip,
           id: ids.get(clip.id)!,
+          linkId: clip.linkId && links.get(clip.linkId),
           start: at + (clip.start - begin),
           transition: from ? { ...clip.transition!, from } : undefined,
         };

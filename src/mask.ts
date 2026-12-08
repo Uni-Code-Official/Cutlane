@@ -66,6 +66,24 @@ export function createMask(shape: Shape): Mask {
   };
 }
 
+export const maskPresets = ["Spotlight", "Vignette", "Rounded rectangle", "Letterbox", "Reveal bar"] as const;
+export type MaskPreset = (typeof maskPresets)[number];
+
+export function createMaskPreset(preset: MaskPreset, ratio: number, length: number): Mask {
+  switch (preset) {
+    case "Spotlight": return { ...createMask("circle"), width: 32, height: 32, feather: 30 };
+    case "Vignette": return { ...createMask("ellipse"), width: 96, height: 88, feather: 58, inverted: true };
+    case "Rounded rectangle": return { ...createMask("rectangle"), width: 82, height: 78, rounding: 22 };
+    case "Letterbox": return { ...createMask("rectangle"), width: 100, height: Math.min(100, 100 * ratio / 2.39) };
+    case "Reveal bar": {
+      const mask = { ...createMask("rectangle"), height: 21, width: 1, x: 0.5, interpolation: "smooth" as const };
+      const opening = Math.min(0.45, length * 0.35);
+      return { ...mask, keys: [{ ...defaults, x: 0.5, width: 1, height: mask.height, at: 0 },
+        { ...defaults, width: 100, height: mask.height, at: opening }] };
+    }
+  }
+}
+
 export function maskAt(mask: Mask, at: number): Geometry {
   let before: MaskKey = { ...mask, at: 0 };
   let amount = 0;

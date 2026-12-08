@@ -1,6 +1,7 @@
 import { useId, useLayoutEffect, useRef, useState } from "react";
 import type { Clip } from "./model";
 import { paintAdvancedTitle, type TitleTiming } from "./title-canvas";
+import { previewRatio, scaledPreview } from "./preview-quality";
 import { titleAnimation } from "./title-motion";
 
 export function TitlePreview({ clip, time, width, height, timing, quality }: {
@@ -10,7 +11,7 @@ export function TitlePreview({ clip, time, width, height, timing, quality }: {
   const effectId = useId();
   const [mask,setMask] = useState<string>();
   const backdrop = titleAnimation(clip.textVisual?.animation?.id)?.backdrop;
-  const scale = Math.min(1, (quality === "Full" ? 1640 : 960) / Math.max(width,height));
+  const scale = scaledPreview(quality) ? previewRatio(quality) : quality === "Full" ? 1 : Math.min(1, 960 / Math.max(width,height));
   const w = Math.max(2, Math.round(width * scale));
   const h = Math.max(2, Math.round(height * scale));
   useLayoutEffect(() => {

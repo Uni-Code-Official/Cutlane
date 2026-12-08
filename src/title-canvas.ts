@@ -1,6 +1,7 @@
 import { opacityAt, poseAt, type Clip } from "./model";
 import { easeTitle, orderIndex, titleAnimation, typingUnits, type Profile } from "./title-motion";
 import { drawTitleTrace } from "./title-traces";
+import { titleFont } from "./preset-text";
 import { paintOriginalTitle } from "./original-title";
 
 export type CanvasContext = CanvasRenderingContext2D | OffscreenCanvasRenderingContext2D;
@@ -122,8 +123,42 @@ export function paintAdvancedTitle(ctx: CanvasContext, clip: Clip, time: number,
   const accent = typeof opts.accent === "string" ? opts.accent : "#f2d296";
   let size = Math.max(1, height * clip.fontSize / 100 * pose.scale / 100);
   const family = id === 96 ? "'Segoe Script', 'Lucida Handwriting', cursive"
-    : clip.textVisual?.font === "mono" ? "'Cascadia Mono', Consolas, monospace" : "'Segoe UI', Arial, sans-serif";
+    : titleFont(clip.textVisual?.font);
   const useFont = (fontSize: number) => { ctx.font = `650 ${fontSize}px ${family}`; };
+  if (settings.id === "timeline-generator") {
+    const progress = clamp(time / Math.max(.001, clip.length - .05));
+    const mode = s("mode");
+    const value = mode === "Countdown" ? progress === 1 ? 0 : Math.max(0, Math.ceil(clip.length - time))
+      : mode === "Progress ring" ? Math.round(progress * 100)
+      : Math.round(mix(n("from"), n("to"), progress));
+    ctx.save();
+    ctx.translate(width * (.5 + pose.x / 100), height * (.5 + pose.y / 100));
+    ctx.rotate(pose.rotation * PI / 180);
+    ctx.globalAlpha = opacityAt(clip, time);
+    if (mode === "Progress ring") {
+      const radius = Math.min(width, height) * .14 * pose.scale / 100;
+      ctx.lineWidth = Math.max(1, radius * .085);
+      ctx.lineCap = "round";
+      ctx.beginPath();
+      ctx.arc(0, 0, radius, 0, tau);
+      ctx.strokeStyle = "#ffffff55";
+      ctx.stroke();
+      if (progress > 0) {
+        ctx.beginPath();
+        ctx.arc(0, 0, radius, -PI/2, -PI/2 + tau * progress);
+        ctx.strokeStyle = accent;
+        ctx.stroke();
+      }
+      size = Math.min(size, radius * .65);
+    }
+    useFont(size);
+    ctx.textAlign = "center";
+    ctx.textBaseline = "middle";
+    ctx.fillStyle = ink;
+    ctx.fillText(mode === "Progress ring" ? `${value}%` : String(value), 0, 0, width * .86);
+    ctx.restore();
+    return;
+  }
   const bounds = width * .86;
   ctx.save();
   if (clip.textVisual?.plate) {
@@ -141,6 +176,22 @@ export function paintAdvancedTitle(ctx: CanvasContext, clip: Clip, time: number,
     useFont(size);
   }
   const units = layout(ctx,text,profile.unit,size,bounds);
+  const align = clip.textVisual?.align;
+  if (align && align !== "center") {
+    const rows = new Map<number, { left: number; right: number }>();
+    for (const glyph of units) {
+      const left = glyph.x - glyph.width / 2;
+      const right = glyph.x + glyph.width / 2;
+      const row = rows.get(glyph.row);
+      rows.set(glyph.row, row ? { left: Math.min(row.left, left), right: Math.max(row.right, right) } : { left, right });
+    }
+    const left = Math.min(...[...rows.values()].map((row) => row.left));
+    const right = Math.max(...[...rows.values()].map((row) => row.right));
+    for (const glyph of units) {
+      const row = rows.get(glyph.row)!;
+      glyph.x += align === "left" ? left - row.left : right - row.right;
+    }
+  }
   const count = units.length;
   if (!count) { ctx.restore(); return; }
   const left = Math.min(...units.map((g) => g.x - g.width / 2));

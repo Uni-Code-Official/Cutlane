@@ -28,7 +28,11 @@ type Field = {
 };
 type Cut = Mask | Slide | Dip | Blend | LumaCut | Edit | Mix | Transform | Grade | Field;
 
-const cuts: Record<string, Cut> = records as Record<string, Cut>;
+const cuts = records as Record<string, Cut & { name: string }>;
+export function hasWhoosh(kind: string) {
+  const profile = cuts[kind];
+  return profile?.mode === "slide" || !!profile?.name.startsWith("Whip");
+}
 export const cutVisual = (id?: string) => id ? cuts[id] : undefined;
 export function cutScene(id?: string) {
   const cut = cutVisual(id);

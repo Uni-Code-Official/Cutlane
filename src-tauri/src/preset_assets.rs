@@ -1,6 +1,7 @@
 use crate::media::{quiet_cmd, str_error};
 use std::{env, fs, path::PathBuf};
-use tauri::ipc::Response;
+use tauri::{ipc::Response, AppHandle};
+use std::process::Stdio;
 
 const RELEASES: &str = "https://github.com/motionedits246-max/Cutlane/releases/download/";
 const MAX_RECIPE: u64 = 8192;
@@ -25,7 +26,9 @@ fn hashed_name(file: &str, prefix: &str, suffix: &str) -> bool {
 }
 
 #[tauri::command]
-pub async fn preset_asset(shard: String, file: String, offset: Option<u64>, length: Option<u64>) -> Result<Response, String> {
+pub async fn preset_asset(app: AppHandle, shard: String, file: String, offset: Option<u64>, length: Option<u64>) -> Result<Response, String> {
+    let offline = crate::editor::offline_flag(&app)?;
+    if offline.is_file() { return Err("Preset downloads are disabled in Local-only mode.".into()); }
     let tag = release_tag(&shard, &file).ok_or("Invalid preset release.")?;
     let (limit, range) = match (offset, length) {
         (None, None) if file == "catalog.json" => (1_500_000, None),
@@ -52,8 +55,19 @@ pub async fn preset_asset(shard: String, file: String, offset: Option<u64>, leng
         if let Some((start, end)) = range {
             command.arg("--range").arg(format!("{start}-{}", end - 1));
         }
-        let result = command.arg(format!("{RELEASES}{tag}/{file}")).output()
+        if offline.is_file() { return Err("Preset downloads are disabled in Local-only mode.".into()); }
+        let mut child = command.arg(format!("{RELEASES}{tag}/{file}"))
+            .stdout(Stdio::piped()).stderr(Stdio::piped()).spawn()
             .map_err(|error| format!("Could not start the Windows downloader. {error}"))?;
+        while child.try_wait().map_err(str_error)?.is_none() {
+            if offline.is_file() {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err("Local-only mode stopped the preset download.".into());
+            }
+            std::thread::sleep(std::time::Duration::from_millis(100));
+        }
+        let result = child.wait_with_output().map_err(str_error)?;
         if !result.status.success() {
             return Err(format!("GitHub download failed. {}", String::from_utf8_lossy(&result.stderr).trim()));
         }

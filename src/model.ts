@@ -1,4 +1,7 @@
+import type { Letterbox } from "./letterbox";
+import type { SharedTextStyle } from "./shared-text-styles";
 import type { TextVisual } from "./preset-text";
+import { sliceAudioAutomation, type AudioAutomation, type AudioMix, type AudioStrip } from "./audio-mix";
 import type { CutKind } from "./preset-downloads";
 import type { ClipMotion } from "./clip-motion";
 import type { FrameInput } from "./frame-effects";
@@ -23,6 +26,7 @@ export type Tab =
   | "Effects"
   | "Filters";
 
+export type SourceSubclip = { id: string; name: string; start: number; end: number };
 export type MediaBin = { id: string; name: string; parentId?: string };
 export type AssetOrganization = { binId?: string; favorite?: boolean; rating?: number; label?: string; addedAt?: number };
 
@@ -42,13 +46,31 @@ export type Asset = {
   bytes?: number;
   poster?: string;
   proxy?: string;
+  optimized?: string;
   peaks?: number[];
+  transcript?: CaptionWord[];
+  transcriptWords?: CaptionWord[];
+  speechIndexed?: boolean;
+  recordingKind?: "microphone" | "webcam" | "screen";
+  stockSound?: string;
   beats?: number[];
   signal?: { step: number; data: string };
   alphaVideo?: boolean;
   originalAssetId?: string;
   organization?: AssetOrganization;
+  sourceRanges?: SourceSubclip[];
+  initialRange?: EditRange;
 };
+
+export const audioRoles = {
+  dialogue: "Dialogue",
+  music: "Music",
+  effects: "Sound effects",
+  ambience: "Ambience",
+  description: "Audio description",
+} as const;
+
+export type AudioRole = keyof typeof audioRoles;
 
 export type Track = {
   id: string;
@@ -58,7 +80,11 @@ export type Track = {
   muted: boolean;
   hidden: boolean;
   solo?: boolean;
+  ripple?: boolean;
+  syncLock?: boolean;
   height?: number;
+  audioRole?: AudioRole;
+  audioStrip?: AudioStrip;
 };
 export type KeyChannel = "x" | "y" | "scale" | "rotation" | "opacity";
 export type Key = {
@@ -74,6 +100,7 @@ export type CutTransition = {
   kind: CutKind;
   duration: number;
   centered?: boolean;
+  whoosh?: boolean;
   matteAsset?: string;
   matteText?: string;
   matteShape?: Mask;
@@ -88,10 +115,13 @@ export const keyChannels: KeyChannel[] = [
 ];
 export type Pose = { at: number } & Record<KeyChannel, number>;
 export type CaptionWord = { start: number; end: number; text: string };
+export type SourceCrop = { horizontal: number; vertical: number };
 export type Clip = {
   id: string;
+  linkId?: string;
   trackId: string;
   assetId?: string;
+  templateSlot?: { name: string };
   compound?: Compound;
   grades?: Grade[];
   label: string;
@@ -106,8 +136,12 @@ export type Clip = {
   opacity: number;
   chromaKey?: ChromaKey;
   volume: number;
-  fit: "contain" | "cover" | "stretch";
+  audioStrip?: AudioStrip;
+  audioAutomation?: AudioAutomation;
+  audioRole?: AudioRole;
+  fit: "contain" | "cover" | "stretch" | "blur";
   look: string;
+  letterbox?: Letterbox;
   effects: string[];
   frameInputs?: Record<string, FrameInput>;
   motions?: ClipMotion[];
@@ -125,15 +159,18 @@ export type Clip = {
   contrast?: number;
   saturation?: number;
   temperature?: number;
+  tint?: number;
   flipX?: boolean;
   flipY?: boolean;
   crop?: number;
+  sourceCrop?: SourceCrop;
   text?: string;
   caption?: boolean;
   wordTiming?: CaptionWord[];
   textBox?: boolean;
   textOutline?: boolean;
   textVisual?: TextVisual;
+  textStyleId?: string;
   color: string;
   fontSize: number;
 };
@@ -173,6 +210,8 @@ export type RenderClip = {
   audioWindow?: { from: number; to: number };
   outgoingCut?: CutTransition;
   groups: Clip[];
+  audioOwner?: Track;
+  inheritedAudioRole?: AudioRole;
 };
 
 export function renderClips(project: Project): RenderClip[] {
@@ -187,6 +226,8 @@ export function renderClips(project: Project): RenderClip[] {
     hidden: boolean,
     muted: boolean,
     groups: Clip[] = [],
+    audioOwner?: Track,
+    inheritedAudioRole?: AudioRole,
   ) {
     const byId = new Map(clips.map((clip) => [clip.id, clip]));
     const byTrack = new Map<string, Clip[]>();
@@ -238,6 +279,8 @@ export function renderClips(project: Project): RenderClip[] {
             track.hidden,
             track.muted,
             [...groups, original],
+            audioOwner ?? track,
+            original.audioRole ?? track.audioRole ?? inheritedAudioRole,
           );
         } else {
           const outgoing = outgoingCuts.get(original.id);
@@ -257,6 +300,8 @@ export function renderClips(project: Project): RenderClip[] {
             owner: groups[0]?.id ?? original.id,
             key: [...groups.map((item) => item.id), original.id].join("/"),
             groups,
+            audioOwner,
+            inheritedAudioRole,
             cut,
             audioTail: tails.get(original.id),
             audioWindow: (lead || follow || freeze) && asset?.audio ? {
@@ -272,12 +317,14 @@ export function renderClips(project: Project): RenderClip[] {
   return layers;
 }
 
-export type Marker = { id: string; at: number; name: string; color: string };
+export type Marker = { id: string; at: number; name: string; color: string; comment?: string; resolved?: boolean; kind?: "beat" | "bar" };
 export type EditRange = { start: number; end: number };
 export type AutomationEdit = { id: string; action: string; clip: string };
+export type ReviewStatus = "draft" | "inReview" | "approved";
 export type Project = {
   version: 1;
   name: string;
+  reviewStatus?: ReviewStatus;
   width: number;
   height: number;
   fps: number;
@@ -285,8 +332,10 @@ export type Project = {
   reduceTextMotion?: boolean;
   reduceClipMotion?: boolean;
   automationEdits?: AutomationEdit[];
+  textStyles?: SharedTextStyle[];
   bins?: MediaBin[];
   assets: Asset[];
+  audioMix?: AudioMix;
   sequences?: Sequence[];
   tracks: Track[];
   clips: Clip[];
@@ -356,8 +405,8 @@ export function newClip(track: Track, start: number, asset?: Asset): Clip {
     assetId: asset?.id,
     label: asset?.name ?? (track.kind === "text" ? "Title" : "Soft glow"),
     start,
-    source: 0,
-    length: asset?.duration || 4,
+    source: asset?.initialRange?.start ?? 0,
+    length: asset?.initialRange ? asset.initialRange.end - asset.initialRange.start : asset?.duration || 4,
     rate: 1,
     x: 0,
     y: 0,
@@ -570,6 +619,7 @@ export function sliceClip(clip: Clip, from: number, length: number): Clip {
     rotation: pose.rotation,
     opacity: pose.opacity,
     masks: clip.masks?.map((mask) => sliceMask(mask, from, length)),
+    audioAutomation: sliceAudioAutomation(clip.audioAutomation, from, length),
     transition:
       from === 0 && clip.transition && clip.transition.duration < length
         ? clip.transition

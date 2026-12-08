@@ -1,4 +1,5 @@
 import type { Asset, Project, RenderClip } from "./model";
+import { previewStrip, roleOf } from "./audio-mix";
 
 const frameBytes = 37;
 const cache = new WeakMap<Asset, Uint8Array>();
@@ -21,6 +22,35 @@ function unpack(asset: Asset) {
   return decoded;
 }
 
+export function previewDucking(project: Project, layers: RenderClip[], time: number): number {
+  const depth = Math.min(30, Math.max(0, project.audioMix?.duckDepthDb ?? 0));
+  if (!depth) return 1;
+  const release = Math.min(2.5, Math.max(.05, (project.audioMix?.duckReleaseMs ?? 350) / 1000));
+  let level = 0;
+  for (const layer of layers) {
+    const { clip, track, inheritedAudioRole, audioOwner } = layer;
+    const { from, to } = layer.audioWindow ?? { from: Math.max(layer.from, clip.start), to: Math.min(layer.to, clip.start + clip.length) };
+    if (track.muted || roleOf(clip, track, inheritedAudioRole) !== "dialogue" || time < from || time > to + release || clip.volume <= 0) continue;
+    const asset = project.assets.find(({ id }) => id === clip.assetId);
+    if (!asset?.audio) continue;
+    const bytes = unpack(asset);
+    const step = asset.signal?.step || .064;
+    const strip = previewStrip(project, clip, track, audioOwner, inheritedAudioRole, time - clip.start);
+    const gain = Math.max(strip.left, strip.right) * clip.volume / 100;
+    for (let sample = 0; sample <= 8; sample++) {
+      const lag = release * sample / 8;
+      const at = time - lag;
+      if (at < from || at >= to) continue;
+      const source = clip.source + (at - clip.start) * clip.rate;
+      const encoded = bytes?.[Math.floor(source / step) * frameBytes + 36];
+      const peak = encoded === undefined ? (asset.peaks?.[Math.floor(source / asset.duration * 256)] ?? 0) * .67
+        : (18 ** (encoded / 255) - 1) / 17;
+      level = Math.max(level, Math.min(1, peak * gain / .045) * (1 - lag / release));
+    }
+  }
+  return 10 ** (-depth * level / 20);
+}
+
 export function audioAt(timeline: Project, layers: RenderClip[], time: number): ProgramAudio {
   const signal: ProgramAudio = {
     bands: Array(12).fill(0), waveform: zeroWave.slice(), energy:0,
@@ -41,7 +71,8 @@ export function audioAt(timeline: Project, layers: RenderClip[], time: number): 
     const frame = Math.floor(source / grid.step);
     const fade = Math.max(0,Math.min(1, clip.fadeIn > 0 ? elapsed / clip.fadeIn : 1,
       clip.fadeOut > 0 ? (clip.length - elapsed) / clip.fadeOut : 1));
-    const gain = (time < clip.start || time >= clip.start+clip.length ? 1 : fade) * Math.min(2, clip.volume / 100);
+    const strip = previewStrip(timeline, clip, track, layer.audioOwner, layer.inheritedAudioRole, elapsed);
+    const gain = (time < clip.start || time >= clip.start+clip.length ? 1 : fade) * Math.min(2, clip.volume / 100) * Math.max(strip.left, strip.right);
     const offset = frameBytes * frame;
     if (offset < 0 || offset + frameBytes > bytes.length) continue;
     signal.available = true;

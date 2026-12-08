@@ -3,11 +3,36 @@ import { createServer } from "vite";
 
 const vite = await createServer({ configFile: false, server: { middlewareMode: true }, appType: "custom" });
 try {
-  const { emptyProject, newClip, endOf } = await vite.ssrLoadModule("/src/model.ts");
-  const { chaptersFromMarkers, cutTime, dissolveCuts, editMarkedRange, matchCanvas, nudgeClips, parseTimecode,
-    pasteClipAttributes, placeSourceOnTrack, selectedExport, sourceReplace, splitAt, tidyTimeline } =
+  const { emptyProject, newClip, endOf, sliceClip } = await vite.ssrLoadModule("/src/model.ts");
+  const { advancedTrim, deleteClips, fourPointEdit, styleSelectedCuts, transferKeyframes, chaptersFromMarkers, cutTime, dissolveCuts, editMarkedRange, matchCanvas, nudgeClips, parseTimecode,
+    pasteClipAttributes, placeSourceOnTrack, setClipLinks, sourcePatchClips, selectedExport, sourceReplace, splitAt, tidyTimeline, timelineGaps } =
     await vite.ssrLoadModule("/src/editor-tools.ts");
-  const { parseSubtitles, writeSubtitles, captionClips } = await vite.ssrLoadModule("/src/subtitles.ts");
+  const { parseSubtitles, writeSubtitles, captionClips, checkCaptions, formatCaptions } = await vite.ssrLoadModule("/src/subtitles.ts");
+
+  const { callToAction, emphasizeCaptions, readTitleCsv, tutorialProject } = await vite.ssrLoadModule("/src/title-workflows.ts");
+  const { validTitleAnimation } = await vite.ssrLoadModule("/src/title-motion.ts");
+  assert.deepEqual(readTitleCsv('\uFEFFtext,end,start\r\n"Name, ""Role""\r\nSecond line",4,2'),
+    [{ start: 2, end: 4, text: 'Name, "Role"\nSecond line' }]);
+  assert.throws(() => readTitleCsv('start,end,text\n,2,title'), /valid start/);
+  assert.throws(() => readTitleCsv('start,end,text\n0,2,"unterminated'), /quoting/);
+  for (const name of ["subscribe", "follow", "like", "bio"]) {
+    const title = callToAction(name);
+    assert.equal(title.opacity, 0);
+    assert.equal(title.keys[0].opacity, 100);
+    assert.equal(title.keys.at(-1).opacity, 0);
+  }
+  for (const mode of ["Counter", "Countdown", "Progress ring"]) {
+    assert.ok(validTitleAnimation({ id: "timeline-generator", parameters: { mode } }));
+  }
+  const practice = tutorialProject();
+  assert.equal(practice.clips.length, 2);
+  const captain = { ...practice.clips[0], caption: true, wordTiming: [{ start: 0, end: .5, text: "Your" }] };
+  const captionProject = { ...practice, clips: [captain, practice.clips[1]] };
+  const emphasized = emphasizeCaptions(captionProject, new Set(), "Contrast");
+  assert.ok(validTitleAnimation(emphasized.clips[0].textVisual.animation));
+  assert.equal(emphasized.clips[0].wordTiming, captain.wordTiming);
+  assert.equal(emphasized.clips[1], practice.clips[1]);
+  assert.throws(() => emphasizeCaptions(captionProject, new Set([practice.clips[1].id]), "Classic"), /unlocked caption/);
 
   const project = emptyProject();
   const [titles, , video, audio] = project.tracks;
@@ -18,8 +43,112 @@ try {
   const second = { ...newClip(video, 4, asset), length: 4,
     transition: { from: first.id, kind: "dissolve", duration: 0.5, centered: true } };
   const bed = { ...newClip(audio, 0, asset), length: 8 };
+  const { mergeTranscript, transcriptEntries } = await vite.ssrLoadModule("/src/timeline-index.ts");
+  const transcript = mergeTranscript([{ start: 0, end: 1, text: "Before" }], [
+    { start: 1.5, end: 2.5, text: "Interview answer" }, { start: 3, end: 4, text: "Last" },
+  ], 2, 4);
+  assert.deepEqual(transcriptEntries({ ...first, rate: 2, length: 1.75 }, { ...asset, transcript }, 30), [
+    { at: 0.7666666666666667, text: "Interview answer" }, { at: 1.5, text: "Last" },
+  ]);
+
+  const { cleanKeyframes } = await vite.ssrLoadModule("/src/keyframe-cleanup.tsx");
+  const curve = { ...first, keys: [{ at: 0, x: 0 }, { at: 1, x: 10, opacity: 75 }, { at: 2, x: 20 },
+    { at: 3, x: 30, opacity: 100 }] };
+  const simplified = cleanKeyframes(curve, 0, 0.1);
+  assert.deepEqual(simplified, [{ at: 0, x: 0 }, { at: 1, opacity: 75 }, { at: 3, x: 30, opacity: 100 }]);
+  assert.equal(cleanKeyframes({ ...curve, keys: [{ at: 0, x: 0 }, { at: 1, x: 15 }, { at: 2, x: 20 }] }, 1, 0)[1].x, 10);
+
+  const { estimateTempo, buildBeatMarkers } = await vite.ssrLoadModule("/src/beat-markers.tsx");
+  const onsets = Array.from({ length: 20 }, (_, n) => 2.15 + n / 2);
+  assert.equal(estimateTempo(onsets), 120);
+  const grid = buildBeatMarkers(first, { ...asset, beats: onsets }, 30, 120, 3, -0.15);
+  assert.equal(grid[0].at, 0);
+  assert.equal(grid[0].kind, "bar");
+  assert.equal(grid[3].at, 1.5);
+  assert.equal(grid[3].name, "Bar 2");
+
   project.assets = [asset];
   project.clips = [first, second, bed];
+  const { audioEdgeTargets, trimQuietEdges } = await vite.ssrLoadModule("/src/batch-silence.tsx");
+  assert.deepEqual(audioEdgeTargets(project, new Set(), new Set()).map(({ clipId }) => clipId), [bed.id]);
+  const music = { ...bed, audioAutomation: { gain: [{ at: 0, value: 0 }, { at: 8, value: 100 }] } };
+  const trimmed = trimQuietEdges({ ...project, clips: [first, second, music] }, [{ clipId: bed.id, head: 2, tail: 1 }], 0);
+  assert.equal(trimmed.changed, 1);
+  assert.equal(trimmed.project.clips[2].length, 5);
+  assert.equal(trimmed.project.clips[2].source, 2);
+  assert.deepEqual(sliceClip(music, 2, 4).audioAutomation.gain, [{ at: 0, value: 25 }, { at: 4, value: 75 }]);
+  const { stockSounds, stockWav, stockRate } = await vite.ssrLoadModule("/src/stock-sounds.ts");
+  const bedSound = stockSounds.find(({ kind }) => kind === "music");
+  const audioBytes = stockWav(bedSound, 3.5);
+  const header = new DataView(audioBytes);
+  assert.equal(header.getUint32(24, true), stockRate);
+  assert.equal(header.getUint32(40, true), Math.ceil(stockRate * 3.5) * 2);
+  assert.equal(header.getInt16(audioBytes.byteLength - 2, true), 0);
+  assert.ok(new Int16Array(audioBytes, 44).some((value) => Math.abs(value) > 1000));
+
+  const audioGaps = { ...project, clips: [{ ...first, start: 2 }, { ...second, start: 7 }] };
+  assert.deepEqual(timelineGaps(audioGaps), [{ start: 0, end: 2 }, { start: 6, end: 7 }]);
+  const closedGaps = tidyTimeline(audioGaps, false);
+  assert.equal(closedGaps.tracks, audioGaps.tracks);
+  assert.deepEqual(closedGaps.clips.map(({ start }) => start), [0, 4]);
+  const whooshCut = styleSelectedCuts(project, new Set([first.id, second.id]), [{ kind:"t041", duration:.4 }]);
+  assert.equal(whooshCut.project.clips[1].transition.whoosh, true);
+
+  {
+    const { searchSpeech } = await vite.ssrLoadModule("/src/speech-search.tsx");
+    const recognized = { ...asset, transcript: [{ start: 4, end: 6, text: "Interview about Jaipur" }],
+      transcriptWords: [{ start: 5.1, end: 5.6, text: "Jaipur" }] };
+    assert.equal(searchSpeech([recognized], "JAIPUR")[0].at, 5.1);
+
+    const { draftChapters, insertChapters } = await vite.ssrLoadModule("/src/chapter-draft.tsx");
+    const sections = draftChapters([
+      { start: 0, end: 4, text: "So, the opening shot tells the story." },
+      { start: 23, end: 27, text: "Lighting and color correction." },
+    ], 20, 30);
+    assert.deepEqual(sections, [{ at: 0, name: "The opening shot tells the story" }, { at: 23, name: "Lighting and color correction" }]);
+    assert.equal(insertChapters(project, sections.slice(0, 1), true).clips.filter((clip) => clip.text).length, 1);
+
+    const { updateSharedTextStyle, linkTitleStyle } = await vite.ssrLoadModule("/src/shared-text-styles.tsx");
+    const style = { id: "id", name: "Captions", color: "#ffffff", fontSize: 7 };
+    const title = linkTitleStyle({ ...newClip(titles, 0), text: "caption word", caption: true, length: 1 }, style);
+    const styledProject = updateSharedTextStyle({
+      ...project, clips: [title], sequences: [{ id: "seq", name: "Alt", tracks: [titles], clips: [{ ...title, id: "alt" }] }],
+    }, { ...style, color: "#68ffaa", visual: { align: "right" } });
+    assert.equal(styledProject.clips[0].color, "#68ffaa");
+    assert.equal(styledProject.sequences[0].clips[0].textVisual.align, "right");
+    const { nudgeCaptions, editCaptionText } = await vite.ssrLoadModule("/src/subtitles.ts");
+    assert.equal(nudgeCaptions(styledProject, new Set([title.id]), 5).clips[0].start, 5 / project.fps);
+    assert.equal(editCaptionText({ ...title, wordTiming: [{ start: 0, end: .4, text: "caption" }] }, "changed").wordTiming, undefined);
+
+    const { speechSentences } = await vite.ssrLoadModule("/src/speech-edit.ts");
+    const cues = speechSentences([{ start: 0, end: 1, text: "th— the idea", words: [
+      { start: 0, end: .12, text: "th—" }, { start: .22, end: .42, text: "the" }, { start: .5, end: .9, text: "idea" },
+    ] }], 1);
+    assert.equal(cues[0].words[0].suggestion, "False start");
+  }
+  {
+    const { refitLayout } = await vite.ssrLoadModule("/src/layout-refit.ts");
+    const title = { ...newClip(titles, 0), y: 42, x: 35, fontSize: 12, text: "This long line must fit the portrait preview" };
+    const slot = { ...first, templateSlot: { name: "Camera" }, fit: "cover" };
+    const portrait = refitLayout({ ...project, width: 1920, height: 1080, clips: [title, slot] }, 1080, 1920);
+    assert.equal(portrait.width, 1080);
+    assert.equal(portrait.clips[1].fit, "blur");
+    assert.ok(portrait.clips[0].fontSize < 12 && portrait.clips[0].y < 31);
+  }
+  {
+    const { applyQuickMotion, hitDelay } = await vite.ssrLoadModule("/src/quick-motion.ts");
+    const visual = new Set([first.id]);
+    const snapZoom = applyQuickMotion(project, visual, "snap", 0).clips[0].motions[0];
+    assert.deepEqual(snapZoom.options, { size: 130 });
+    assert.equal(snapZoom.ease, "Out");
+    const shake = applyQuickMotion({ ...project, markers: [{ id: "hit", at: 1.5, name: "Hit", color: "#FFFFFF" }] },
+      visual, "shakeHeavy", 1.43).clips[0].motions[0];
+    assert.equal(shake.delay, 1.5);
+    assert.equal(shake.options.blur, 12);
+    assert.equal(hitDelay({ ...first, start: 2 }, .5, 2.35, 30, [2.4]), .4);
+    const stills = { ...project, assets: [{ ...asset, kind: "image", audio: false }] };
+    assert.equal(applyQuickMotion(stills, visual, "kenBurns", 0).clips[0].motions[0].options.dir, "Right");
+  }
   project.markers = [{ id: "one", at: 0, name: "Intro", color: "#FFFFFF" },
     { id: "two", at: 65.4, name: "Part\nTwo", color: "#FFFFFF" }];
 
@@ -40,6 +169,115 @@ try {
   assert.equal(nudgeClips(project, new Set([bed.id]), "move", 1).clips[2].start, 1 / project.fps);
   const locked = { ...project, tracks: [titles, { ...video, locked: true }, audio] };
   assert.equal(nudgeClips(locked, new Set([first.id]), "head", 1), locked);
+  const byId = (timeline, id) => timeline.clips.find((clip) => clip.id === id);
+  assert.equal(byId(deleteClips(project, new Set([first.id]), true), second.id).start, 0);
+  const independent = { ...project, tracks: [{ ...video, ripple: false }, audio] };
+  assert.equal(byId(deleteClips(independent, new Set([first.id]), true), second.id).start, 4);
+  assert.equal(byId(deleteClips(project, new Set([first.id]), true), bed.id), bed);
+  const pair = sourcePatchClips({ ...first, id: "patch", start: 4 }, asset, audio, "right");
+  assert.equal(pair[0].volume, 0);
+  assert.equal(pair[1].audioStrip.channel, "right");
+  assert.equal(pair[0].linkId, pair[1].linkId);
+  assert.equal(pair[1].trackId, audio.id);
+  const patched = placeSourceOnTrack(project, pair, false);
+  assert.equal(byId(patched, second.id).start, 8);
+  assert.equal(byId(patched, pair[1].id).source, first.source);
+  const linkSelection = new Set([pair[0].id]);
+  const splitPair = splitAt(patched, 6, linkSelection);
+  assert.equal(splitPair.right.length, 2);
+  const [pictureTail, audioTail] = splitPair.right.map((id) => byId(splitPair.project, id));
+  assert.equal(pictureTail.linkId, audioTail.linkId);
+  assert.notEqual(pictureTail.linkId, pair[0].linkId);
+  const lockedPatch = { ...patched, tracks: patched.tracks.map((track) => track.id === audio.id ? { ...track, locked: true } : track) };
+  assert.equal(splitAt(lockedPatch, 6, linkSelection).project, lockedPatch);
+  assert.equal(deleteClips(lockedPatch, linkSelection, false), lockedPatch);
+  assert.ok(pair.every(({ id }) => !byId(deleteClips(patched, linkSelection, false), id)));
+  assert.ok(pair.every(({ id }) => !byId(setClipLinks(patched, linkSelection, false), id).linkId));
+  const syncProject = { ...project, tracks: project.tracks.map((track) => track.id === audio.id ? { ...track, syncLock: true } : track) };
+  const syncInserted = placeSourceOnTrack(syncProject, { ...first, id: "insert", start: 4 }, false);
+  assert.ok(syncInserted.clips.some((clip) => clip.trackId === audio.id && clip.start === 8 && clip.source === 4));
+  const rippleSync = deleteClips(syncProject, new Set([first.id]), true);
+  assert.equal(byId(rippleSync, bed.id).start, 0);
+  assert.equal(byId(rippleSync, bed.id).source, 4);
+  assert.equal(byId(rippleSync, bed.id).length, 4);
+  const rolled = advancedTrim(project, new Set([second.id]), "roll", 15);
+  assert.equal(endOf(byId(rolled, first.id)), 4.5);
+  assert.equal(byId(rolled, second.id).start, 4.5);
+  assert.equal(byId(rolled, second.id).source, 0.5);
+  assert.equal(endOf(byId(rolled, second.id)), 8);
+  assert.ok(byId(rolled, second.id).transition);
+  const third = { ...newClip(video, 8, asset), length: 3 };
+  const slide = advancedTrim({ ...project, clips: [...project.clips, third] }, new Set([second.id]), "slide", 15);
+  assert.equal(byId(slide, second.id).start, 4.5);
+  assert.equal(byId(slide, second.id).source, 0);
+  assert.equal(byId(slide, third.id).start, 8.5);
+  const slipped = advancedTrim(project, new Set([first.id]), "slip", -30);
+  assert.equal(byId(slipped, first.id).source, 1);
+  assert.equal(byId(slipped, first.id).start, first.start);
+  assert.throws(() => advancedTrim(project, new Set([second.id]), "roll", -15), /source handles/);
+  const rippled = advancedTrim(project, new Set([first.id]), "ripple-tail", -30);
+  assert.equal(byId(rippled, second.id).start, 3);
+  assert.equal(byId(rippled, bed.id).start, 0);
+  const joined = styleSelectedCuts(project, new Set([first.id, second.id]),
+    [{ kind: "dissolve", duration: 0.6 }, { kind: "wipe", duration: 1 }], () => 0.9);
+  assert.equal(byId(joined.project, second.id).transition.kind, "wipe");
+  const copied = transferKeyframes(second, first.keys, 0.5, 0.5, project.fps);
+  assert.deepEqual(copied.keys.map(({ at }) => at), [0.5, 2.5]);
+  const ranges = { start: 1, end: 3 };
+  const fitted = fourPointEdit(project, { ...newClip(video, 0, asset), id: "fit", length: 6, source: 2 }, ranges, "fit");
+  assert.equal(byId(fitted, "fit").rate, 3);
+  assert.equal(byId(fitted, "fit").length, 2);
+  const replaced = fourPointEdit(project, { ...newClip(video, 0, asset), id: "cut", length: 1 }, ranges, "ripple");
+  assert.equal(byId(replaced, second.id).start, 3);
+
+  const { parseExportProfile } = await vite.ssrLoadModule("/src/export-variants.ts");
+  const profile = { id: "preset", name: "Review", format: "prores", size: "custom", fps: "24",
+    quality: "high", width: "1920", height: "1080", bitrate: "" };
+  assert.equal(parseExportProfile(profile).format, "prores");
+  assert.throws(() => parseExportProfile({ ...profile, width: "1919" }), /unsupported/);
+  const { captureClipPreset, applyClipPreset, parseClipPreset } = await vite.ssrLoadModule("/src/clip-presets.ts");
+  const style = captureClipPreset({ ...first, look: "blue", effects: ["glow"],
+    motions: [{ id: "a001", asset: "external", speed: 2 }] }, "video", "Night", "Grade", ["cool"], ["contrast", "strength"]);
+  assert.equal(style.style.motions[0].asset, undefined);
+  const loaded = parseClipPreset(JSON.parse(JSON.stringify(style)));
+  const styled = applyClipPreset({ ...second, length: 2 }, loaded, { contrast: 32, strength: 48 });
+  assert.equal(styled.assetId, second.assetId);
+  assert.equal(styled.source, second.source);
+  assert.equal(styled.keys[1].at, 2);
+  assert.equal(styled.contrast, 32);
+  assert.equal(styled.motions[0].strength, 48);
+  assert.throws(() => parseClipPreset({ ...loaded, style: { ...loaded.style, effects: ["url(file://a)"] } }), /unsupported/);
+  const { splitDetectedShots } = await vite.ssrLoadModule("/src/visual-analysis.tsx");
+  const cutProject = { ...project, clips: [{ ...first, rate: 2 }] };
+  const shots = splitDetectedShots(cutProject, cutProject.clips[0], asset, [2, 4], true);
+  assert.equal(shots.count, 2);
+  assert.deepEqual(shots.project.assets.filter((item) => item.initialRange).map((item) => item.initialRange),
+    [{ start: 2, end: 4 }, { start: 4, end: 6 }, { start: 6, end: 10 }]);
+  assert.equal(newClip(video, 0, shots.project.assets.at(-1)).length, 4);
+  const { fillTemplateSlot, makeProjectTemplate } = await vite.ssrLoadModule("/src/project-templates.ts");
+  const ad = makeProjectTemplate("ad", 30, "Launch video");
+  const slots = ad.clips.filter((item) => item.templateSlot);
+  assert.equal(slots.length, 4);
+  assert.equal(endOf(slots.at(-1)), 15);
+  const animation = [{ at: 0, x: 8 }];
+  const filled = fillTemplateSlot({ ...slots[1], keys: animation }, asset, { start: 2, end: 5 });
+  assert.equal(filled.length, 6);
+  assert.equal(filled.source, 2);
+  assert.equal(filled.rate, 0.5);
+  assert.deepEqual(filled.keys, animation);
+  const qa = checkCaptions({ ...project, clips: [
+    { ...newClip(titles, 0), caption: true, text: "A long line that is difficult to read in one second", length: 1 },
+    { ...newClip(titles, 0.5), caption: true, text: "Overlap", length: 1 },
+    { ...newClip(titles, 2), caption: true, text: "", length: 1 },
+  ] }, [{ text: "Missing dialogue", start: 3, end: 4 }]);
+  assert.deepEqual(qa.map((issue) => issue.kind), ["Fast reading", "Long line", "Overlap", "Missing caption", "Missing caption"]);
+  const cue = { ...newClip(titles, 0), caption: true, text: "Four short words here", length: 0.5 };
+  const captionFormat = formatCaptions({ ...project, clips: [first, cue, { ...newClip(titles, 1.5), caption: true, text: "Next cue", length: 1 }] }, 12, 10, new Set([cue.id]));
+  assert.equal(captionFormat.count, 1);
+  assert.equal(captionFormat.tooFast, 1);
+  assert.equal(captionFormat.project.clips[1].text, "Four short\nwords here");
+  assert.equal(captionFormat.project.clips[1].length, 1.5);
+
   const paired = dissolveCuts(project, new Set([first.id, second.id]));
   assert.equal(paired.count, 1);
   assert.equal(paired.project.clips[1].transition.duration, 0.6);

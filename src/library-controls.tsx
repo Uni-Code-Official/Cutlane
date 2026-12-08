@@ -10,18 +10,19 @@ export function LibraryControls({ filters, setFilters, bins, list, setList, mana
   bins: MediaBin[];
   list: boolean;
   setList: (list: boolean) => void;
-  manage: () => void;
+  manage: (id?: string) => void;
 }) {
   const [more, setMore] = useState(false);
   const update = (delta: Partial<LibraryFilter>) => setFilters({ ...filters, ...delta });
   return <div className="library-controls">
     <div className="library-bar">
-      <Select aria-label="Media bin" value={filters.bin} onChange={(bin) => update({ bin })}>
+      <Select aria-label="Media bin" value={filters.bin} onChange={(bin) => update({ bin })}
+        onOptionContext={(id) => manage(bins.some((bin) => bin.id === id) ? id : undefined)}>
         <option value="">All bins</option>
         <option value="unfiled">Unfiled</option>
         {binOptions(bins).map((bin) => <option key={bin.id} value={bin.id}>{bin.label}</option>)}
       </Select>
-      <button title="Manage media bins" aria-label="Manage media bins" onClick={manage}><FolderPlus size={14} /></button>
+      <button title="Manage media bins" aria-label="Manage media bins" onClick={() => manage()}><FolderPlus size={14} /></button>
       <button title="Favorites only" aria-label="Favorites only" aria-pressed={filters.favorites}
         onClick={() => update({ favorites: !filters.favorites })}><Star size={14} /></button>
       <button title={list ? "Show thumbnails" : "Show list"} aria-label={list ? "Show thumbnails" : "Show list"}
@@ -77,15 +78,17 @@ export function AssetOrganizationControls({ asset, bins, update }: {
   </div>;
 }
 
-export function ManageBins({ bins, create, rename, remove }: {
+export function ManageBins({ bins, initial, create, rename, remove }: {
   bins: MediaBin[];
+  initial?: string;
   create: (name: string, parent?: string) => boolean;
   rename: (id: string, name: string) => boolean;
   remove: (id: string) => void;
 }) {
-  const [selected, setSelected] = useState("");
+  const chosen = bins.find(({ id }) => id === initial);
+  const [selected, setSelected] = useState(chosen?.id ?? "");
   const [parent, setParent] = useState("");
-  const [name, setName] = useState("");
+  const [name, setName] = useState(chosen?.name ?? "");
   const [error, setError] = useState("");
   const options = binOptions(bins);
   return <form className="editor-form" onSubmit={(event) => {

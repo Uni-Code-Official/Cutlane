@@ -1,5 +1,31 @@
+import { hasWhoosh } from "./preset-cut-preview";
 import { clamp, createTrack, cutPairs, endOf, roundTime, sliceClip, timecode, transitionAt, uid,
-  type Asset, type Clip, type EditRange, type Marker, type Project } from "./model";
+  type Asset, type Clip, type CutTransition, type EditRange, type Marker, type Project, type Track } from "./model";
+
+export function linkedSelection(project: Project, ids: ReadonlySet<string>) {
+  const links = new Set(project.clips.filter((clip) => ids.has(clip.id)).flatMap((clip) => clip.linkId ? [clip.linkId] : []));
+  return new Set(project.clips.filter((clip) => ids.has(clip.id) || clip.linkId && links.has(clip.linkId)).map(({ id }) => id));
+}
+
+export function setClipLinks(project: Project, ids: ReadonlySet<string>, link: boolean) {
+  const expanded = linkedSelection(project, ids);
+  const items = project.clips.filter((clip) => expanded.has(clip.id));
+  if (link && items.length < 2) throw new Error("Select at least two clips to link.");
+  const locked = new Set(project.tracks.filter(({ locked }) => locked).map(({ id }) => id));
+  if (items.some(({ trackId }) => locked.has(trackId))) throw new Error("Unlock the tracks in the link first.");
+  const linkId = link ? uid() : undefined;
+  return { ...project, clips: project.clips.map((clip) => expanded.has(clip.id) ? { ...clip, linkId } : clip) };
+}
+
+export function sourcePatchClips(picture: Clip, source: Asset, audio: Track | undefined, channel: "stereo" | "left" | "right") {
+  if (!audio) return [picture];
+  if (audio.locked || audio.kind !== "audio" || !source.audio) throw new Error("Choose an unlocked audio track for the source patch.");
+  const linkId = uid();
+  return [{ ...picture, linkId, volume: 0 }, {
+    ...picture, id: uid(), linkId, trackId: audio.id, label: `${picture.label} · Audio`,
+    audioStrip: channel === "stereo" ? undefined : { channel },
+  }];
+}
 
 export const projectPresets = [
   { name: "YouTube · 1080p", width: 1920, height: 1080, fps: 30 },
@@ -71,6 +97,112 @@ export function trimClipEdge(clip: Clip, edge: "head" | "tail", delta: number, f
   return Math.abs(length - clip.length) < 0.00001 ? clip : sliceClip(clip, 0, length);
 }
 
+export const trimModes = {
+  "ripple-head": "Ripple trim start",
+  "ripple-tail": "Ripple trim end",
+  roll: "Roll previous cut",
+  slip: "Slip source",
+  slide: "Slide clip",
+};
+
+export type TrimMode = keyof typeof trimModes;
+
+export function advancedTrim(project: Project, selected: ReadonlySet<string>, mode: TrimMode, frames: number) {
+  if (!Number.isSafeInteger(frames) || frames === 0) throw new Error("Enter a positive or negative number of frames.");
+  const delta = frames / project.fps;
+  const tracks = new Map(project.tracks.map((track) => [track.id, track]));
+  const assets = new Map(project.assets.map((asset) => [asset.id, asset]));
+  const chosen = project.clips.filter((clip) => selected.has(clip.id));
+  if (!chosen.length) throw new Error("Select one or more timeline clips.");
+  if (chosen.some((clip) => tracks.get(clip.trackId)?.locked)) throw new Error("Unlock the selected tracks before trimming.");
+  const lanes = new Map<string, Clip[]>();
+  for (const clip of [...project.clips].sort((a, b) => a.start - b.start)) {
+    const lane = lanes.get(clip.trackId) ?? [];
+    if (!lanes.has(clip.trackId)) lanes.set(clip.trackId, lane);
+    lane.push(clip);
+  }
+  const changed = new Map<string, Clip>();
+  const epsilon = 0.0001;
+  const adjacent = (left?: Clip, right?: Clip) => !!left && !!right && Math.abs(endOf(left) - right.start) < epsilon;
+  function replace(clip: Clip) {
+    if (changed.has(clip.id)) throw new Error("Select trim points that do not share a clip.");
+    changed.set(clip.id, clip);
+  }
+  function edge(clip: Clip, side: "head" | "tail", amount: number) {
+    const next = trimClipEdge(clip, side, amount, project.fps, assets.get(clip.assetId ?? ""));
+    const moved = side === "head" ? next.start - clip.start : endOf(next) - endOf(clip);
+    if (Math.abs(moved - amount) > epsilon) throw new Error(`${clip.label} needs more source handles for this trim.`);
+    return { ...next, transition: clip.transition };
+  }
+  const ripple = mode === "ripple-head" || mode === "ripple-tail";
+  for (const clip of chosen) {
+    const lane = lanes.get(clip.trackId)!;
+    const index = lane.indexOf(clip);
+    const previous = lane[index - 1];
+    const following = lane[index + 1];
+    if (mode === "slip") {
+      const asset = assets.get(clip.assetId ?? "");
+      const available = clip.compound?.duration ?? (asset?.kind === "image" ? undefined : asset?.duration);
+      const source = clip.source + delta * clip.rate;
+      if (available === undefined || source < -epsilon || source + clip.length * clip.rate > available + epsilon)
+        throw new Error(`${clip.label} needs more source material to slip by ${frames} frames.`);
+      replace({ ...clip, source: Math.max(0, source) });
+    } else if (mode === "roll") {
+      if (!adjacent(previous, clip)) throw new Error("For a roll trim, select the clip immediately after a cut.");
+      replace(edge(previous, "tail", delta));
+      replace(edge(clip, "head", delta));
+    } else if (mode === "slide") {
+      if (!adjacent(previous, clip) || !adjacent(clip, following))
+        throw new Error("For a slide trim, the selected clip must touch clips on both sides.");
+      replace(edge(previous, "tail", delta));
+      replace({ ...clip, start: clip.start + delta });
+      replace(edge(following, "head", delta));
+    } else {
+      const head = mode === "ripple-head";
+      const next = edge(head && delta < 0 && clip.start < -delta ? { ...clip, start: -delta } : clip,
+        head ? "head" : "tail", delta);
+      replace(head ? { ...next, start: clip.start } : next);
+    }
+  }
+  const shifts = new Map<string, { end: number; delta: number }[]>();
+  if (ripple) {
+    for (const clip of chosen) {
+      const lane = lanes.get(clip.trackId)!;
+      const next = lane[lane.indexOf(clip) + 1];
+      if (next && next.start < endOf(clip) - epsilon)
+        throw new Error("Remove overlapping clips on the ripple track before trimming.");
+      const points = shifts.get(clip.trackId) ?? [];
+      if (!shifts.has(clip.trackId)) shifts.set(clip.trackId, points);
+      points.push({ end: endOf(clip), delta: changed.get(clip.id)!.length - clip.length });
+    }
+  }
+  const clips = project.clips.map((clip) => {
+    const track = tracks.get(clip.trackId);
+    const next = changed.get(clip.id) ?? clip;
+    const points = shifts.get(clip.trackId) ?? (track?.syncLock && !track.locked && track.ripple !== false
+      ? [...new Map([...shifts.values()].flat().map((point) => [point.end, point])).values()] : []);
+    const shift = points.reduce((sum, point) =>
+      point.end <= clip.start + epsilon ? sum + point.delta : sum, 0);
+    return shift ? { ...next, start: Math.max(0, next.start + shift) } : next;
+  });
+  return { ...project, clips: fixTransitions(clips, new Map(), (clip) => !tracks.get(clip.trackId)?.locked) };
+}
+
+export function transferKeyframes(clip: Clip, source: Clip["keys"], offset: number, speed: number, fps: number) {
+  if (!Number.isFinite(offset) || !Number.isFinite(speed) || speed <= 0) throw new Error("Enter a valid frame offset and time scale.");
+  const keys = new Map(clip.keys.map((key) => [Math.round(key.at * fps), key]));
+  let inserted = 0;
+  for (const key of source) {
+    const frame = Math.round((key.at * speed + offset) * fps);
+    const at = frame / fps;
+    if (at < 0 || at > clip.length + 0.00001) continue;
+    keys.set(frame, { ...keys.get(frame), ...key, at });
+    inserted++;
+  }
+  if (!inserted) return clip;
+  return { ...clip, keys: [...keys.values()].sort((a, b) => a.at - b.at) };
+}
+
 export function cutTime(project: Project, time: number, direction: -1 | 1) {
   let next = direction < 0 ? 0 : Infinity;
   for (const clip of project.clips) {
@@ -83,8 +215,11 @@ export function cutTime(project: Project, time: number, direction: -1 | 1) {
 }
 
 export function nudgeClips(project: Project, ids: ReadonlySet<string>, mode: NudgeMode, frames: number) {
+  if (mode === "move") ids = linkedSelection(project, ids);
   const locked = new Set(project.tracks.filter(({ locked }) => locked).map(({ id }) => id));
-  const selected = project.clips.filter((clip) => ids.has(clip.id) && !locked.has(clip.trackId));
+  const lockedLinks = new Set(project.clips.filter((clip) => locked.has(clip.trackId)).map((clip) => clip.linkId));
+  const selected = project.clips.filter((clip) => ids.has(clip.id) && !locked.has(clip.trackId)
+    && !(mode === "move" && clip.linkId && lockedLinks.has(clip.linkId)));
   if (!selected.length) return project;
   const delta = frames / project.fps;
   const active = new Set(selected.map(({ id }) => id));
@@ -116,7 +251,10 @@ export function nudgeClips(project: Project, ids: ReadonlySet<string>, mode: Nud
   return { ...project, clips: fixTransitions(clips, new Map(), (clip) => affected.has(clip.trackId)) };
 }
 
-export function dissolveCuts(project: Project, selected: ReadonlySet<string>) {
+export type BatchCutStyle = Pick<CutTransition, "kind" | "duration">;
+
+export function styleSelectedCuts(project: Project, selected: ReadonlySet<string>, styles: BatchCutStyle[], random = Math.random) {
+  if (!styles.length) return { project, count: 0 };
   const cuts = cutPairs(project);
   const byId = new Map(project.clips.map((clip) => [clip.id, clip]));
   const step = 2 / project.fps;
@@ -129,12 +267,19 @@ export function dissolveCuts(project: Project, selected: ReadonlySet<string>) {
     if (existing && !existing.centered) return clip;
     const max = Math.floor(Math.min(clip.length / 2, previous.length / 2, 5) / step) * step;
     if (max < step) return clip;
-    const duration = clamp(Math.round(0.6 / step) * step, step, max);
-    if (existing?.kind === "dissolve" && Math.abs(existing.duration - duration) < 0.00001) return clip;
+    const style = styles[Math.min(styles.length - 1, Math.floor(random() * styles.length))];
+    const duration = clamp(Math.round(style.duration / step) * step, step, max);
+    if (existing?.kind === style.kind && Math.abs(existing.duration - duration) < 0.00001) return clip;
     count++;
-    return { ...clip, transition: { from, duration, kind: "dissolve", centered: true } };
+    return { ...clip, transition: { ...style, from, duration, centered: true,
+      whoosh: existing?.kind === style.kind ? existing.whoosh : hasWhoosh(style.kind) || undefined } };
   });
   return { project: count ? { ...project, clips } : project, count };
+}
+
+
+export function dissolveCuts(project: Project, selected: ReadonlySet<string>) {
+  return styleSelectedCuts(project, selected, [{ kind: "dissolve", duration: 0.6 }]);
 }
 
 export function splitAt(project: Project, at: number, ids?: ReadonlySet<string>) {
@@ -144,18 +289,28 @@ export function splitAt(project: Project, at: number, ids?: ReadonlySet<string>)
     const cut = transitionAt(clip, byId.get(clip.transition?.from ?? ""));
     return cut ? [[cut.from, clip] as const] : [];
   }));
+  if (ids) ids = linkedSelection(project, ids);
   const tails = new Map<string, string>();
+  const links = new Map<string, string>();
   const minimum = 1 / project.fps - 0.00001;
-  const clips = project.clips.flatMap((clip) => {
+  const eligible = (clip: Clip) => {
     const offset = at - clip.start;
     if ((ids && !ids.has(clip.id)) || locked.has(clip.trackId)
-        || offset < minimum || clip.length - offset < minimum) return [clip];
+        || offset < minimum || clip.length - offset < minimum) return false;
     const next = outgoing.get(clip.id);
     const cut = transitionAt(clip, byId.get(clip.transition?.from ?? ""));
-    if ((cut && offset <= cut.duration + minimum)
-      || (next?.transition && at >= (next.transition.centered
-        ? endOf(clip) - next.transition.duration / 2 : next.start) - minimum)) return [clip];
-    const tail = { ...sliceClip(clip, offset, clip.length - offset), id: uid(), transition: undefined };
+    return !(cut && offset <= cut.duration + minimum)
+      && !(next?.transition && at >= (next.transition.centered
+        ? endOf(clip) - next.transition.duration / 2 : next.start) - minimum);
+  };
+  const blockedLinks = new Set(project.clips.filter((clip) => clip.linkId && at > clip.start && at < endOf(clip)
+    && !eligible(clip)).map((clip) => clip.linkId));
+  const clips = project.clips.flatMap((clip) => {
+    if (!eligible(clip) || blockedLinks.has(clip.linkId)) return [clip];
+    const offset = at - clip.start;
+    if (clip.linkId && !links.has(clip.linkId)) links.set(clip.linkId, uid());
+    const tail = { ...sliceClip(clip, offset, clip.length - offset), id: uid(),
+      linkId: clip.linkId && links.get(clip.linkId), transition: undefined };
     tails.set(clip.id, tail.id);
     return [sliceClip(clip, 0, offset), tail];
   });
@@ -169,6 +324,7 @@ function editSpan(project: Project, range: EditRange, shift: number, editable: (
   const { start, end } = range;
   const minimum = 1 / project.fps - 0.00001;
   const tails = new Map<string, string>();
+  const links = new Map<string, string>();
   const clips = project.clips.flatMap((clip): Clip[] => {
     if (!editable(clip) || endOf(clip) <= start + 0.00001) return [clip];
     if (clip.start >= end - 0.00001)
@@ -181,6 +337,8 @@ function editSpan(project: Project, range: EditRange, shift: number, editable: (
       right.start = end + shift;
       if (left) {
         right.id = uid();
+        if (clip.linkId && !links.has(clip.linkId)) links.set(clip.linkId, uid());
+        right.linkId = clip.linkId && links.get(clip.linkId);
         tails.set(clip.id, right.id);
       }
     }
@@ -189,19 +347,97 @@ function editSpan(project: Project, range: EditRange, shift: number, editable: (
   return fixTransitions(clips, tails, editable);
 }
 
-export function tidyTimeline(project: Project) {
+export function deleteClips(project: Project, selected: ReadonlySet<string>, ripple: boolean) {
+  const tracks = new Map(project.tracks.map((track) => [track.id, track]));
+  selected = linkedSelection(project, selected);
+  const blockedLinks = new Set(project.clips.filter((clip) => clip.linkId && tracks.get(clip.trackId)?.locked)
+    .map((clip) => clip.linkId));
+  const removed = new Map<string, Clip[]>();
+  const kept = project.clips.filter((clip) => {
+    if (!selected.has(clip.id) || tracks.get(clip.trackId)?.locked || blockedLinks.has(clip.linkId)) return true;
+    const group = removed.get(clip.trackId) ?? [];
+    if (!removed.has(clip.trackId)) removed.set(clip.trackId, group);
+    group.push(clip);
+    return false;
+  });
+  if (!removed.size) return project;
+  const gaps = new Map<string, { end: number; shift: number }[]>();
+  const syncWindows: EditRange[] = [];
+  if (ripple) {
+    const byTrack = new Map<string, Clip[]>();
+    for (const clip of kept) {
+      if (!removed.has(clip.trackId)) continue;
+      const group = byTrack.get(clip.trackId) ?? [];
+      if (!byTrack.has(clip.trackId)) byTrack.set(clip.trackId, group);
+      group.push(clip);
+    }
+    for (const [id, group] of removed) {
+      if (tracks.get(id)?.ripple === false) continue;
+      const occupied = (byTrack.get(id) ?? []).sort((a, b) => a.start - b.start);
+      const windows: EditRange[] = [];
+      for (const clip of group.sort((a, b) => a.start - b.start)) {
+        const last = windows.at(-1);
+        if (last && clip.start <= last.end) last.end = Math.max(last.end, endOf(clip));
+        else windows.push({ start: clip.start, end: endOf(clip) });
+      }
+      let index = 0, shift = 0;
+      const updates: { end: number; shift: number }[] = [];
+      for (const gap of windows) {
+        while (index < occupied.length && endOf(occupied[index]) <= gap.start + 0.0001) index++;
+        if (occupied[index]?.start < gap.end - 0.0001) continue;
+        syncWindows.push(gap);
+        shift += gap.end - gap.start;
+        updates.push({ end: gap.end, shift });
+      }
+      gaps.set(id, updates);
+    }
+  }
+  let clips = kept.map((clip) => {
+    const points = gaps.get(clip.trackId);
+    if (!points?.length) return clip;
+    let start = 0, end = points.length;
+    while (start < end) {
+      const middle = (start + end) >> 1;
+      if (points[middle].end <= clip.start + 0.0001) start = middle + 1;
+      else end = middle;
+    }
+    return start > 0 ? { ...clip, start: Math.max(0, clip.start - points[start - 1].shift) } : clip;
+  });
+  const sync = new Set(project.tracks.filter((track) => track.syncLock && !track.locked && track.ripple !== false
+    && !removed.has(track.id)).map(({ id }) => id));
+  if (sync.size) {
+    const windows: EditRange[] = [];
+    for (const gap of syncWindows.sort((a, b) => a.start - b.start)) {
+      const previous = windows.at(-1);
+      if (previous && gap.start <= previous.end) previous.end = Math.max(previous.end, gap.end);
+      else windows.push({ ...gap });
+    }
+    for (const gap of windows.reverse()) {
+      clips = editSpan({ ...project, clips }, gap, gap.start - gap.end, (clip) => sync.has(clip.trackId));
+    }
+  }
+  return { ...project, clips: fixTransitions(clips, new Map(), (clip) => removed.has(clip.trackId)) };
+}
+
+export function timelineGaps(project: Project): EditRange[] {
   const ordered = [...project.clips].sort((a, b) => a.start - b.start);
-  const locked = new Set(project.tracks.filter((track) => track.locked).map(({ id }) => id));
-  const earliest = ordered.reduce((last, clip) => locked.has(clip.trackId) ? Math.max(last, endOf(clip)) : last, 0);
   const gaps: EditRange[] = [];
-  let edge = earliest;
+  let edge = 0;
   for (const clip of ordered) {
     if (clip.start > edge + 0.00001) gaps.push({ start: edge, end: clip.start });
     edge = Math.max(edge, endOf(clip));
   }
-  const ids = new Set(ordered.map(({ trackId }) => trackId));
+  return gaps;
+}
+
+export function tidyTimeline(project: Project, removeEmptyTracks = true) {
+  const locked = new Set(project.tracks.filter((track) => track.locked).map(({ id }) => id));
+  const earliest = project.clips.reduce((last, clip) => locked.has(clip.trackId) ? Math.max(last, endOf(clip)) : last, 0);
+  const gaps = timelineGaps(project).filter(({ start }) => start >= earliest - 0.00001);
+  const ids = new Set(project.clips.map(({ trackId }) => trackId));
   const usedTracks = project.tracks.filter(({ id }) => ids.has(id) || locked.has(id));
-  const tracks = usedTracks.length > 0 ? usedTracks : [project.tracks.find(({ kind }) => kind === "video") ?? createTrack("video", 1)];
+  const tracks = !removeEmptyTracks ? project.tracks
+    : usedTracks.length ? usedTracks : [project.tracks.find(({ kind }) => kind === "video") ?? createTrack("video", 1)];
   if (!gaps.length && tracks.length === project.tracks.length) return project;
   let removed = 0;
   const cumulative = gaps.map((gap) => {
@@ -242,14 +478,38 @@ export function editMarkedRange(project: Project, range: EditRange, extract: boo
   return { ...project, clips, markers, rangeIn: undefined, rangeOut: undefined };
 }
 
-export function placeSourceOnTrack(project: Project, incoming: Clip, overwrite: boolean): Project {
-  const range = { start: incoming.start, end: incoming.start + (overwrite ? incoming.length : 0) };
+export function placeSourceOnTrack(project: Project, item: Clip | Clip[], overwrite: boolean): Project {
+  const incoming = Array.isArray(item) ? item : [item];
+  if (!incoming.length) return project;
+  const lanes = new Set(incoming.map(({ trackId }) => trackId));
+  const sync = new Set(project.tracks.filter((track) => track.syncLock && !track.locked && track.ripple !== false).map(({ id }) => id));
+  const { start, length } = incoming[0];
+  const range = { start, end: start + (overwrite ? length : 0) };
   return {
     ...project, clips: [
-      ...editSpan(project, range, overwrite ? 0 : incoming.length, (clip) => clip.trackId === incoming.trackId),
-      incoming,
+      ...editSpan(project, range, overwrite ? 0 : length, (clip) => lanes.has(clip.trackId) || !overwrite && sync.has(clip.trackId)),
+      ...incoming,
     ],
   };
+}
+
+export function fourPointEdit(project: Project, item: Clip, target: EditRange, mode: "fit" | "ripple") {
+  const targetLength = target.end - target.start;
+  const frame = 1 / project.fps;
+  if (!Number.isFinite(targetLength) || targetLength < frame - 0.00001 || target.start < 0)
+    throw new Error("Set valid timeline In and Out points.");
+  const track = project.tracks.find(({ id }) => id === item.trackId);
+  if (!track || track.locked) throw new Error("Choose an unlocked target track.");
+  const asset = project.assets.find(({ id }) => id === item.assetId);
+  const rate = mode === "fit" && asset?.kind !== "image" ? item.length * item.rate / targetLength : item.rate;
+  if (rate < 0.1 || rate > 10) throw new Error("The fit needs a speed outside 0.10×–10×.");
+  const length = mode === "fit" ? targetLength : item.length;
+  const sync = new Set(project.tracks.filter((lane) => lane.syncLock && !lane.locked && lane.ripple !== false)
+    .map(({ id }) => id));
+  return { ...project, rangeIn: target.start, rangeOut: target.start + length,
+    clips: [...editSpan(project, target, mode === "ripple" ? length - targetLength : 0,
+      (clip) => clip.trackId === item.trackId || mode === "ripple" && length !== targetLength && sync.has(clip.trackId)),
+      { ...item, start: target.start, length, rate }] };
 }
 
 export function selectedExport(project: Project, ids: ReadonlySet<string>): Project | undefined {
@@ -275,6 +535,7 @@ export function mediaMetadata(asset: Asset, fps: number) {
 }
 
 export function sourceReplace(clip: Clip, asset: Asset, range?: EditRange) {
+  range ??= asset.initialRange;
   const source = range?.start ?? clip.source;
   if (asset.kind !== "image" && source + clip.length * clip.rate > (range?.end ?? asset.duration) + 0.00001)
     throw new Error("The replacement source range is shorter than this clip.");

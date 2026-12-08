@@ -1,4 +1,4 @@
-import { endOf, type Clip, type Project } from "./model";
+import { durationOf, endOf, type Clip, type Project } from "./model";
 import type { Caption } from "./plugin-schema";
 
 export type SubtitleFormat = "srt" | "vtt";
@@ -54,4 +54,139 @@ export function writeSubtitles(clips: Clip[], format: SubtitleFormat) {
     return `${format === "srt" ? `${index + 1}\n` : ""}${stamp(clip.start, format)} --> ${stamp(endOf(clip), format)}\n${text}`;
   });
   return `${format === "vtt" ? "WEBVTT\n\n" : ""}${cues.join("\n\n")}\n`;
+}
+
+export type CaptionIssue = {
+  kind: "Missing caption" | "Overlap" | "Fast reading" | "Long line";
+  at: number;
+  detail: string;
+};
+
+export function checkCaptions(project: Project, reference: Caption[] = []): CaptionIssue[] {
+  const clips = captionClips(project);
+  const issues: CaptionIssue[] = [];
+  let activeEnd = -Infinity;
+  const covered: { start: number; end: number }[] = [];
+  for (const clip of clips) {
+    const end = endOf(clip);
+    if (clip.start < activeEnd - 0.001)
+      issues.push({ kind: "Overlap", at: clip.start, detail: clip.label });
+    const text = clip.text!.trim();
+    const characters = Array.from(text.replace(/\s+/g, " ")).length;
+    if (characters / Math.max(clip.length, 0.001) > 20)
+      issues.push({ kind: "Fast reading", at: clip.start, detail: `${Math.round(characters / clip.length)} characters/sec` });
+    const longest = Math.max(...text.split(/\r?\n/).map((line) => Array.from(line).length));
+    if (longest > 42)
+      issues.push({ kind: "Long line", at: clip.start, detail: `${longest} characters on one line` });
+    const previous = covered.at(-1);
+    if (previous && clip.start <= previous.end + 0.001) previous.end = Math.max(previous.end, end);
+    else covered.push({ start: clip.start, end });
+    activeEnd = Math.max(activeEnd, end);
+  }
+  for (const clip of project.clips) {
+    if (clip.caption && !clip.text?.trim()) issues.push({ kind: "Missing caption", at: clip.start, detail: "Empty caption clip" });
+  }
+
+  let index = 0;
+  for (const cue of [...reference].sort((a, b) => a.start - b.start)) {
+    while (index < covered.length && covered[index].end <= cue.start) index++;
+    let seconds = 0;
+    for (let i = index; i < covered.length && covered[i].start < cue.end; i++) {
+      seconds += Math.max(0, Math.min(cue.end, covered[i].end) - Math.max(cue.start, covered[i].start));
+    }
+    if (seconds < (cue.end - cue.start) * 0.8)
+      issues.push({ kind: "Missing caption", at: cue.start, detail: cue.text });
+  }
+  return issues.sort((a, b) => a.at - b.at);
+}
+
+const graphemeSegmenter = typeof Intl.Segmenter === "function" ? new Intl.Segmenter(undefined, { granularity: "grapheme" }) : undefined;
+const graphemes = (text: string) => graphemeSegmenter ? Array.from(graphemeSegmenter.segment(text), ({ segment }) => segment) : Array.from(text);
+
+export function wrapCaption(text: string, maxLength: number, keepTimedWords: boolean) {
+  const lines: string[] = [];
+  let line = "", length = 0;
+  for (const word of text.trim().split(/\s+/u)) {
+    const units = graphemes(word);
+    if (units.length > maxLength && !keepTimedWords) {
+      if (line) lines.push(line);
+      for (let start = 0; start + maxLength < units.length; start += maxLength) lines.push(units.slice(start, start + maxLength).join(""));
+      const last = (units.length - 1) % maxLength + 1;
+      line = units.slice(-last).join("");
+      length = last;
+      continue;
+    }
+    if (line && length + 1 + units.length > maxLength) {
+      lines.push(line);
+      line = "";
+      length = 0;
+    }
+    length += units.length + (line ? 1 : 0);
+    line += line ? ` ${word}` : word;
+  }
+  if (line) lines.push(line);
+  return lines.join("\n");
+}
+
+export function formatCaptions(project: Project, maxLength: number, readingSpeed: number, selected?: ReadonlySet<string>) {
+  if (!Number.isInteger(maxLength) || maxLength < 12 || maxLength > 100 || !(readingSpeed >= 5 && readingSpeed <= 35))
+    throw new Error("Choose 12–100 characters per line and 5–35 characters per second.");
+  const locked = new Set(project.tracks.filter((track) => track.locked).map(({ id }) => id));
+  const captionIds = new Set(captionClips(project).filter((clip) => !locked.has(clip.trackId) &&
+    (!selected || selected.has(clip.id))).map(({ id }) => id));
+  const lanes = new Map<string, Clip[]>();
+  const total = durationOf(project);
+  for (const clip of [...project.clips].sort((a, b) => a.start - b.start)) {
+    const lane = lanes.get(clip.trackId);
+    if (lane) lane.push(clip); else lanes.set(clip.trackId, [clip]);
+  }
+  const updated = new Map<string, Clip>();
+  let tooFast = 0, longWords = 0;
+  for (const lane of lanes.values()) {
+    for (let index = 0; index < lane.length; index++) {
+      const item = lane[index];
+      if (!captionIds.has(item.id) || !item.text) continue;
+      const normalized = item.text.trim().replace(/\s+/gu, " ");
+      const text = wrapCaption(normalized, maxLength, !!item.wordTiming?.length);
+      const needed = graphemes(normalized).length / readingSpeed;
+      const desiredEnd = Math.ceil((item.start + needed) * project.fps - 0.00001) / project.fps;
+      const freeEnd = lane[index + 1]?.start ?? total;
+      const length = Math.max(item.length, Math.min(freeEnd, desiredEnd) - item.start);
+      if (length + 0.00001 < needed) tooFast++;
+      if (text.split("\n").some((line) => graphemes(line).length > maxLength)) longWords++;
+      if (text !== item.text || length > item.length + 0.00001) updated.set(item.id, { ...item, text, length });
+    }
+  }
+  return { count: updated.size, tooFast, longWords, total: captionIds.size,
+    project: updated.size ? { ...project, clips: project.clips.map((clip) => updated.get(clip.id) ?? clip) } : project };
+}
+
+export function editCaptionText(clip: Clip, text: string): Clip {
+  return text === clip.text ? clip : {
+    ...clip, text, label: text.trim().split("\n")[0].slice(0, 50) || clip.label, wordTiming: undefined,
+  };
+}
+
+export function nudgeCaptions(project: Project, ids: ReadonlySet<string>, frames: number): Project {
+  if (!Number.isSafeInteger(frames) || !frames || !ids.size) return project;
+  const locked = new Set(project.tracks.filter(({ locked }) => locked).map(({ id }) => id));
+  const moving = captionClips(project).filter((clip) => ids.has(clip.id) && !locked.has(clip.trackId));
+  const delta = frames / project.fps;
+  const targets = new Set(moving.map(({ id }) => id));
+  const stationary = new Map<string, Clip[]>();
+  for (const clip of project.clips) {
+    if (!targets.has(clip.id)) stationary.set(clip.trackId, [...(stationary.get(clip.trackId) ?? []), clip]);
+  }
+  for (const clip of moving) {
+    const start = clip.start + delta;
+    const end = start + clip.length;
+    if (start < -.00001) throw new Error("These captions would start before the timeline.");
+    for (const other of stationary.get(clip.trackId) ?? []) {
+      const wasSeparate = clip.start >= endOf(other) - .00001 || endOf(clip) <= other.start + .00001;
+      if (wasSeparate && start < endOf(other) - .00001 && end > other.start + .00001)
+        throw new Error("This nudge would overlap another clip on the same track.");
+    }
+  }
+  return moving.length ? { ...project, clips: project.clips.map((clip) =>
+    targets.has(clip.id) ? { ...clip, start: Math.max(0, Math.round((clip.start + delta) * project.fps) / project.fps) } : clip) } : project;
 }

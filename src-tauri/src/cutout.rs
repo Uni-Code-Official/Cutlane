@@ -47,8 +47,12 @@ fn verified(path: &Path, hash: &str) -> bool {
 fn powershell(
     script: &str,
     variables: &[(&str, &std::ffi::OsStr)],
+    offline: Option<&Path>,
     stop: &AtomicBool,
 ) -> Result<()> {
+    if offline.is_some_and(Path::is_file) {
+        return Err("Install the cutout components before enabling Local-only mode.".into());
+    }
     let shell = std::env::var_os("SystemRoot")
         .map(PathBuf::from)
         .ok_or("Windows system directory could not be found.")?
@@ -66,6 +70,7 @@ fn powershell(
     let start = std::time::Instant::now();
     loop {
         canceled(stop)?;
+        if offline.is_some_and(Path::is_file) { return Err("Local-only mode stopped the cutout download.".into()); }
         if start.elapsed().as_secs() > 180 {
             return Err("The cutout download timed out. Check your connection and retry.".into());
         }
@@ -81,13 +86,13 @@ fn powershell(
 }
 
 #[cfg(windows)]
-fn download(output: &Path, url: &str, hash: &str, stop: &AtomicBool) -> Result<()> {
+fn download(output: &Path, url: &str, hash: &str, offline: &Path, stop: &AtomicBool) -> Result<()> {
     let temporary = tempfile::NamedTempFile::new_in(output.parent().unwrap())
         .map_err(str_error)?.into_temp_path();
     powershell(
         "$ErrorActionPreference='Stop'; $ProgressPreference='SilentlyContinue'; [Net.ServicePointManager]::SecurityProtocol=[Net.SecurityProtocolType]::Tls12; Invoke-WebRequest -UseBasicParsing -TimeoutSec 90 -Uri $env:CUTLANE_PACK_URL -OutFile $env:CUTLANE_PACK_FILE",
         &[("CUTLANE_PACK_URL", url.as_ref()), ("CUTLANE_PACK_FILE", temporary.as_os_str())],
-        stop,
+        Some(offline), stop,
     )?;
     if !verified(&temporary, hash) {
         return Err("The cutout download failed verification. Retry the download.".into());
@@ -99,6 +104,7 @@ fn download(output: &Path, url: &str, hash: &str, stop: &AtomicBool) -> Result<(
 #[cfg(windows)]
 pub fn ensure_engine(
     directory: &Path,
+    offline: &Path,
     stop: &AtomicBool,
     report: impl Fn(f64, &str),
 ) -> Result<(PathBuf, PathBuf)> {
@@ -110,7 +116,7 @@ pub fn ensure_engine(
         report(0.0, "Downloading the cutout engine");
         download(&runtime,
             "https://unpkg.com/onnxruntime-node@1.22.0/bin/napi-v6/win32/x64/onnxruntime.dll",
-            runtime_sha, stop)?;
+            runtime_sha, offline, stop)?;
     }
     let crt_files = [
         ("msvcp140.dll", "0f885b509a685d2bbfa652fed26b5fb31d88fbdab0a978c641d1c7b8aa460aa9"),
@@ -124,10 +130,10 @@ pub fn ensure_engine(
         let archive = staging.path().join("runtime.nupkg");
         download(&archive,
             "https://api.nuget.org/v3-flatcontainer/thinkgeo.dependency.microsoftvisualcruntime140/14.5.4/thinkgeo.dependency.microsoftvisualcruntime140.14.5.4.nupkg",
-            "45569ca4bef1617cf34d03dcc7b4514808ffb4593e5690912ba2b099d124a12b", stop)?;
+            "45569ca4bef1617cf34d03dcc7b4514808ffb4593e5690912ba2b099d124a12b", offline, stop)?;
         let script = "$ErrorActionPreference='Stop'; Add-Type -AssemblyName System.IO.Compression.FileSystem; $zip=[IO.Compression.ZipFile]::OpenRead($env:CUTLANE_CRT_ARCHIVE); try { foreach ($name in @('msvcp140.dll','msvcp140_1.dll','vcruntime140.dll','vcruntime140_1.dll')) { $entry=$zip.GetEntry('runtimes/win-x64/native/'+$name); [IO.Compression.ZipFileExtensions]::ExtractToFile($entry,(Join-Path $env:CUTLANE_CRT_STAGING $name)) } } finally { $zip.Dispose() }";
         powershell(script, &[("CUTLANE_CRT_ARCHIVE", archive.as_os_str()),
-            ("CUTLANE_CRT_STAGING", staging.path().as_os_str())], stop)?;
+            ("CUTLANE_CRT_STAGING", staging.path().as_os_str())], None, stop)?;
         for (name, hash) in crt_files {
             let binary = staging.path().join(name);
             if !verified(&binary, hash) {
@@ -142,7 +148,7 @@ pub fn ensure_engine(
     let model_sha = "309c8469258dda742793dce0ebea8e6dd393174f89934733ecc8b14c76f4ddd8";
     if !verified(&model, model_sha) {
         report(0.05, "Downloading the subject mask model");
-        download(&model, "https://github.com/danielgatis/rembg/releases/download/v0.0.0/u2netp.onnx", model_sha, stop)?;
+        download(&model, "https://github.com/danielgatis/rembg/releases/download/v0.0.0/u2netp.onnx", model_sha, offline, stop)?;
     }
     canceled(stop)?;
     Ok((runtime, model))

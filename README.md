@@ -29,6 +29,11 @@ The **Color** workspace supports serial grades on individual visual clips and co
 - Choose **Insert freeze frame** from a video clip's context menu and drag the new still's end to adjust the hold. Use the timeline microphone button to record a voice-over at the playhead. Right-click a track to adjust its height.
 - The command palette can remove unused tracks and close timeline gaps while keeping overlapping audio and video aligned. Drag the small audio handles on a clip to adjust its fades.
 
+- Open **Advanced trim** from the command palette for frame-based ripple, roll, slip and slide edits. Mark source and timeline In/Out points to fit a shot or ripple-replace a range. Save named subclips in the Source viewer.
+- Use **Check subtitles** to inspect overlap, reading speed, long lines and coverage against a reference caption file. Timeline markers can carry review comments that can be resolved and reopened.
+- Export 10-bit ProRes, DNxHR, AV1 or HEVC, PNG sequences, and WAV stems by audio role or track. Save or import export profiles, add review overlays and chapters, or line up exports in **Background jobs**.
+- [Project format and headless rendering](docs/project-format.md) documents the local file schema and the batch renderer.
+
 ## History, delivery and speech editing
 
 - Save a project to keep undo and redo when you reopen it. Recovery drafts and collected project copies also retain history. Open **Project versions** from the project menu or command palette to save a named snapshot, compare it with the active timeline, open a copy or restore it.

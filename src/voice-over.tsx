@@ -1,118 +1,306 @@
 import { Mic, Square } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
-import { timecode, type Track } from "./model";
+import { mediaUrl } from "./desktop";
+import { timecode, type Asset, type EditRange, type Track } from "./model";
 import { Select } from "./select";
 
-export function VoiceOver({ tracks, start, save }: {
+export type CaptureKind = NonNullable<Asset["recordingKind"]>;
+export type CapturePlacement = { bin: boolean; trackId: string; start: number; punch?: EditRange };
+type Phase = "idle" | "permission" | "ready" | "countdown" | "recording" | "saving";
+
+type Session = {
+  stream: MediaStream;
+  meter?: AudioContext;
+  gain?: GainNode;
+  clock?: number;
+  timer?: number;
+  animation?: number;
+  recorder?: MediaRecorder;
+};
+
+function release(session: Session | undefined) {
+  if (!session) return;
+  window.clearInterval(session.clock);
+  window.clearTimeout(session.timer);
+  if (session.animation !== undefined) cancelAnimationFrame(session.animation);
+  if (session.recorder && session.recorder.state !== "inactive") {
+    session.recorder.onstop = null;
+    session.recorder.stop();
+  }
+  session.stream.getTracks().forEach((track) => track.stop());
+  if (session.meter && session.meter.state !== "closed") void session.meter.close().catch(() => {});
+}
+
+export function VoiceOver({ tracks, start, fps, marked, takes, initial, save, place, rename, program }: {
   tracks: Track[];
   start: number;
-  save: (audio: Blob, trackId: string) => Promise<void>;
+  fps: number;
+  marked?: EditRange;
+  takes: Asset[];
+  initial: CaptureKind;
+  save: (recording: Blob, source: CaptureKind, destination: CapturePlacement) => Promise<void>;
+  place: (take: Asset, destination: CapturePlacement) => void;
+  rename: (id: string, name: string) => void;
+  program: (range?: EditRange) => void;
 }) {
+  const [kind, setKind] = useState<CaptureKind>(initial);
   const [trackId, setTrackId] = useState("");
-  const [phase, setPhase] = useState("idle");
+  const [destination, setDestination] = useState("timeline");
+  const [punch, setPunch] = useState(false);
+  const [includeAudio, setIncludeAudio] = useState(true);
+  const [tab, setTab] = useState<"capture" | "takes">("capture");
+  const [phase, setPhase] = useState<Phase>("idle");
   const [remaining, setRemaining] = useState(3);
   const [elapsed, setElapsed] = useState(0);
+  const [level, setLevel] = useState(0);
+  const [monitor, setMonitor] = useState(false);
   const [notice, setNotice] = useState("");
-  const stream = useRef<MediaStream>(undefined);
-  const recorder = useRef<MediaRecorder>(undefined);
-  const clock = useRef<number>(undefined);
-  const disposed = useRef(false);
-  const target = tracks.find((track) => track.id === trackId);
-  const closeMic = () => { stream.current?.getTracks().forEach((track) => track.stop()); stream.current = undefined; };
-  const clearClock = () => window.clearInterval(clock.current);
-  useEffect(() => {
-    disposed.current = false;
-    return () => {
-      disposed.current = true;
-      clearClock();
-      if (recorder.current && recorder.current.state !== "inactive") recorder.current.stop();
-      closeMic();
-    };
+  const [stream, setStream] = useState<MediaStream>();
+  const [selected, setSelected] = useState("");
+  const video = useRef<HTMLVideoElement>(null);
+  const session = useRef<Session>(undefined);
+  const generation = useRef(0);
+  const latestProgram = useRef(program);
+  latestProgram.current = program;
+  const punching = useRef(false);
+  const busy = phase !== "idle" && phase !== "ready";
+  const laneKind = kind === "microphone" ? "audio" : "video";
+  const eligible = tracks.filter((track) => track.kind === laneKind);
+  const target = eligible.find((track) => track.id === trackId);
+  const punchRange = kind === "microphone" && destination === "timeline" && punch && target ? marked : undefined;
+  const placement: CapturePlacement = { bin: destination === "bin", trackId: target?.id ?? "",
+    start: punchRange?.start ?? start, punch: punchRange };
+  const selectedTake = takes.find(({ id }) => id === selected) ?? takes.at(-1);
+
+  useEffect(() => () => {
+    generation.current++;
+    release(session.current);
+    if (punching.current) latestProgram.current();
   }, []);
 
-  async function begin() {
-    setNotice("");
-    setPhase("permission");
-    try {
-      if (!navigator.mediaDevices?.getUserMedia || typeof MediaRecorder === "undefined")
-        throw new Error("Microphone recording is unavailable in this environment.");
-      const microphone = await navigator.mediaDevices.getUserMedia({ audio: true });
-      if (disposed.current) { microphone.getTracks().forEach((track) => track.stop()); return; }
-      stream.current = microphone;
-      const input = new MediaRecorder(microphone, { audioBitsPerSecond: 96_000 });
-      recorder.current = input;
-      const chunks: Blob[] = [];
-      let failed = false;
-      input.ondataavailable = ({ data }) => { if (data.size) chunks.push(data); };
-      input.onerror = () => {
-        failed = true;
-        clearClock();
-        closeMic();
-        if (!disposed.current) {
-          setPhase("idle");
-          setNotice("Recording stopped because the microphone reported an error.");
-        }
-      };
-      input.onstop = async () => {
-        clearClock();
-        closeMic();
-        if (disposed.current || failed) return;
-        setPhase("saving");
-        try {
-          const audio = new Blob(chunks, { type: input.mimeType });
-          if (!audio.size) throw new Error("No audio was recorded.");
-          await save(audio, target?.id ?? "");
-        } catch (error) {
-          if (disposed.current) return;
-          setNotice(error instanceof Error ? error.message : String(error));
-          setPhase("idle");
-        }
-      };
-      setRemaining(3);
-      setPhase("countdown");
-      let countdown = 3;
-      clock.current = window.setInterval(() => {
-        countdown--;
-        setRemaining(countdown);
-        if (countdown > 0) return;
-        clearClock();
-        try {
-          input.start(1000);
-        } catch (error) {
-          closeMic();
-          setNotice(error instanceof Error ? error.message : String(error));
-          setPhase("idle");
-          return;
-        }
-        const started = performance.now();
-        setElapsed(0);
-        setPhase("recording");
-        clock.current = window.setInterval(() => setElapsed((performance.now() - started) / 1000), 250);
-      }, 1000);
-    } catch (error) {
-      closeMic();
-      if (disposed.current) return;
-      setNotice(error instanceof Error ? error.message : String(error));
-      setPhase("idle");
+  useEffect(() => {
+    if (video.current) video.current.srcObject = stream ?? null;
+  }, [stream, tab]);
+
+  function reset() {
+    generation.current++;
+    release(session.current);
+    session.current = undefined;
+    setStream(undefined);
+    setMonitor(false);
+    setLevel(0);
+    setPhase("idle");
+    if (punching.current) {
+      punching.current = false;
+      latestProgram.current();
     }
   }
 
+  async function arm() {
+    setNotice("");
+    setPhase("permission");
+    const attempt = ++generation.current;
+    try {
+      if (!navigator.mediaDevices || typeof MediaRecorder === "undefined")
+        throw new Error("This environment does not support media recording.");
+      if (kind === "screen" && !navigator.mediaDevices.getDisplayMedia)
+        throw new Error("Screen capture is unavailable in this Windows WebView.");
+      const input = await (kind === "screen"
+        ? navigator.mediaDevices.getDisplayMedia({ video: { frameRate: { ideal: 20, max: 30 } }, audio: includeAudio })
+        : navigator.mediaDevices.getUserMedia(kind === "microphone" ? { audio: true } : {
+            video: { width: { ideal: 1280 }, height: { ideal: 720 }, frameRate: { ideal: 24, max: 30 } }, audio: includeAudio,
+          }));
+      if (generation.current !== attempt) {
+        input.getTracks().forEach((track) => track.stop());
+        return;
+      }
+      const current: Session = { stream: input };
+      session.current = current;
+      const watched = kind === "microphone" ? input.getAudioTracks() : input.getVideoTracks();
+      for (const track of watched) track.addEventListener("ended", () => {
+        if (session.current !== current) return;
+        if (current.recorder?.state === "recording") current.recorder.stop();
+        else if (!current.recorder) reset();
+      }, { once: true });
+      if (input.getAudioTracks().length && typeof AudioContext !== "undefined") {
+        const context = new AudioContext();
+        current.meter = context;
+        const analyzer = context.createAnalyser();
+        analyzer.fftSize = 512;
+        const samples = new Float32Array(analyzer.fftSize);
+        const gain = context.createGain();
+        gain.gain.value = 0;
+        context.createMediaStreamSource(input).connect(analyzer).connect(gain).connect(context.destination);
+        current.gain = gain;
+        const measure = () => {
+          analyzer.getFloatTimeDomainData(samples);
+          setLevel(samples.reduce((peak, value) => Math.max(peak, Math.abs(value)), 0));
+          current.animation = requestAnimationFrame(measure);
+        };
+        current.animation = requestAnimationFrame(measure);
+      }
+      setStream(input);
+      setPhase("ready");
+    } catch (error) {
+      if (generation.current !== attempt) return;
+      reset();
+      setNotice(String(error));
+    }
+  }
+
+  function begin() {
+    const current = session.current;
+    if (!current || phase !== "ready") return;
+    const attempt = generation.current;
+    const settings = placement;
+    setNotice("");
+    try {
+      void current.meter?.resume().catch(() => {});
+      const types = kind === "microphone" ? ["audio/webm;codecs=opus", "audio/mp4"] :
+        ["video/webm;codecs=vp8,opus", "video/webm", "video/mp4"];
+      const mimeType = types.find((type) => MediaRecorder.isTypeSupported(type));
+      const recorder = new MediaRecorder(current.stream, { mimeType, audioBitsPerSecond: 96_000, videoBitsPerSecond: 1_800_000 });
+      current.recorder = recorder;
+      const chunks: Blob[] = [];
+      let size = 0;
+      recorder.ondataavailable = ({ data }) => {
+        if (data.size && size + data.size <= 100 * 1024 * 1024) { chunks.push(data); size += data.size; }
+        if ((size >= 96 * 1024 * 1024 || data.size > 100 * 1024 * 1024 - size) && recorder.state === "recording") recorder.stop();
+      };
+      recorder.onerror = () => {
+        if (session.current !== current) return;
+        reset();
+        setNotice("Capture stopped because the selected source reported an error.");
+      };
+      recorder.onstop = async () => {
+        if (session.current !== current) return;
+        release(current);
+        session.current = undefined;
+        setStream(undefined);
+        setMonitor(false);
+        setLevel(0);
+        if (punching.current) {
+          punching.current = false;
+          latestProgram.current();
+        }
+        setPhase("saving");
+        try {
+          const recording = new Blob(chunks, { type: recorder.mimeType || mimeType });
+          if (!recording.size) throw new Error("No media was recorded.");
+          await save(recording, kind, settings);
+          if (generation.current === attempt) { setPhase("idle"); setTab("takes"); }
+        } catch (error) {
+          if (generation.current === attempt) { setNotice(String(error)); setPhase("idle"); }
+        }
+      };
+      const launch = () => {
+        try {
+          if (current.stream.getTracks().every((track) => track.readyState === "ended")) throw new Error("The capture source is no longer available.");
+          recorder.start(500);
+          setElapsed(0);
+          setPhase("recording");
+          if (settings.punch) {
+            punching.current = true;
+            latestProgram.current(settings.punch);
+          }
+          const began = performance.now();
+          current.clock = window.setInterval(() => setElapsed((performance.now() - began) / 1000), 200);
+          const cap = settings.punch ? (settings.punch.end - settings.punch.start) * 1000 : 20 * 60 * 1000;
+          current.timer = window.setTimeout(() => { if (recorder.state === "recording") recorder.stop(); }, cap);
+        } catch (error) {
+          reset();
+          setNotice(String(error));
+        }
+      };
+      setPhase("countdown");
+      setRemaining(3);
+      let seconds = 3;
+      current.clock = window.setInterval(() => {
+        if (--seconds) { setRemaining(seconds); return; }
+        window.clearInterval(current.clock);
+        launch();
+      }, 1000);
+    } catch (error) {
+      reset();
+      setNotice(String(error));
+    }
+  }
+
+  async function toggleMonitor() {
+    const current = session.current;
+    if (!current?.gain) return;
+    await current.meter?.resume().catch(() => {});
+    if (session.current !== current) return;
+    current.gain.gain.value = monitor ? 0 : 0.65;
+    setMonitor(!monitor);
+  }
+
   return <div className="editor-form">
-    {phase === "idle" && <label className="field"><span>Audio track</span>
-      <Select aria-label="Voice-over track" value={target?.id ?? ""} onChange={setTrackId}>
-        <option value="">New audio track</option>
-        {tracks.map((track) => <option key={track.id} value={track.id}>{track.name}</option>)}
-      </Select>
-    </label>}
-    <p className="minor-copy">Timeline start {timecode(start, 30).slice(0, 8)}</p>
-    {phase !== "idle" && <p role="status">
-      {phase === "permission" ? "Waiting for microphone access…" : phase === "countdown" ? `Starting in ${remaining}`
-        : phase === "recording" ? `Recording · ${timecode(elapsed, 30).slice(0, 8)}` : "Saving take…"}
-    </p>}
+    <div className="capture-tabs">
+      <button aria-pressed={tab === "capture"} disabled={busy} onClick={() => setTab("capture")}>Capture</button>
+      <button aria-pressed={tab === "takes"} disabled={busy} onClick={() => { reset(); setTab("takes"); }}>Saved takes ({takes.length})</button>
+    </div>
+    {tab === "takes" ? selectedTake ? <>
+      <label className="field"><span>Take</span>
+        <Select aria-label="Recorded take" value={selectedTake.id} onChange={setSelected}>
+          {takes.map((asset) => <option value={asset.id} key={asset.id}>{asset.name}</option>)}
+        </Select>
+      </label>
+      <label className="field"><span>Take name</span>
+        <input key={selectedTake.id} defaultValue={selectedTake.name} maxLength={70} onBlur={(event) => {
+          const name = event.currentTarget.value.trim();
+          if (name) rename(selectedTake.id, name);
+        }} />
+      </label>
+      {selectedTake.kind === "audio" ? <audio controls src={mediaUrl(selectedTake.path)} />
+        : <video className="capture-preview" controls src={mediaUrl(selectedTake.path)} />}
+      <button className="primary" onClick={() => place(selectedTake, { bin: false, trackId: "", start })}>Add take at playhead</button>
+    </> : <p className="minor-copy">Recording takes appear here.</p> : <>
+      <label className="field"><span>Source</span>
+        <Select aria-label="Recording source" value={kind} disabled={busy} onChange={(value) => {
+          reset(); setKind(value as CaptureKind); setTrackId("");
+        }}>
+          <option value="microphone">Microphone</option>
+          <option value="webcam">Webcam</option>
+          <option value="screen">Screen</option>
+        </Select>
+      </label>
+      <label className="field"><span>Save to</span>
+        <Select aria-label="Recording destination" value={destination} disabled={busy} onChange={setDestination}>
+          <option value="timeline">Timeline and media bin</option>
+          <option value="bin">Media bin</option>
+        </Select>
+      </label>
+      {destination === "timeline" && <label className="field"><span>Track</span>
+        <Select aria-label="Recording track" value={target?.id ?? ""} disabled={busy} onChange={setTrackId}>
+          <option value="">New {laneKind} track</option>
+          {eligible.map((track) => <option key={track.id} value={track.id}>{track.name}</option>)}
+        </Select>
+      </label>}
+      {destination === "timeline" && kind === "microphone" && marked && target &&
+        <label className="field-check"><input type="checkbox" checked={punch} disabled={busy} onChange={(event) => setPunch(event.target.checked)} />
+          Punch in over the marked range</label>}
+      {destination === "timeline" && <p className="minor-copy">{punchRange ? "Punch in" : "Timeline start"} {timecode(placement.start, fps)}
+        {punchRange ? ` – ${timecode(punchRange.end, fps)}` : ""}</p>}
+      {kind !== "microphone" && <label className="field-check"><input type="checkbox" checked={includeAudio} disabled={phase !== "idle"}
+        onChange={(event) => setIncludeAudio(event.target.checked)} />{kind === "screen" ? "Request shared audio" : "Include microphone audio"}</label>}
+      {stream && kind !== "microphone" && <video className="capture-preview" ref={video} autoPlay muted playsInline />}
+      {stream?.getAudioTracks().length ? <div className="capture-meter"><span>Input peak</span>
+        <meter min={0} max={1} low={.15} high={.85} optimum={.55} value={level} aria-label="Input audio peak" />
+        {kind === "microphone" && <button aria-pressed={monitor} onClick={() => void toggleMonitor()}>Monitor input</button>}
+      </div> : null}
+      {phase !== "idle" && phase !== "ready" && <p role="status">
+        {phase === "permission" ? "Waiting for capture permission…" : phase === "countdown" ? `Starting in ${remaining}`
+          : phase === "recording" ? `Recording · ${timecode(elapsed, fps).slice(0, 8)}` : "Saving recording…"}
+      </p>}
+      {phase === "idle" && <button className="primary" onClick={() => void arm()}><Mic size={15} /> Prepare capture</button>}
+      {phase === "ready" && <button className="primary" onClick={begin}>Start recording</button>}
+      {phase === "recording" && <button className="primary" onClick={() => {
+        if (session.current?.recorder?.state === "recording") session.current.recorder.stop();
+      }}><Square size={15} /> Stop and save</button>}
+      {(phase === "permission" || phase === "ready" || phase === "countdown" || phase === "recording") &&
+        <button type="button" onClick={reset}>Cancel capture</button>}
+    </>}
     {notice && <p className="error" role="alert">{notice}</p>}
-    {phase === "idle" && <button className="primary" onClick={() => void begin()}><Mic size={16} /> Start recording</button>}
-    {phase === "recording" && <button className="primary" onClick={() => {
-      if (recorder.current?.state === "recording") { setPhase("saving"); recorder.current.stop(); }
-    }}><Square size={15} /> Stop and add take</button>}
   </div>;
 }

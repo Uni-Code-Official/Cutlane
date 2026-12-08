@@ -2,5 +2,5 @@
   "identifier": "main",
   "description": "Cutlane editor's main window",
   "windows": ["main"],
-  "permissions": ["core:event:allow-listen", "core:event:allow-unlisten", "core:window:allow-destroy"]
+  "permissions": ["core:event:allow-listen", "core:event:allow-unlisten", "core:window:allow-destroy", "core:webview:allow-set-webview-zoom"]
 }

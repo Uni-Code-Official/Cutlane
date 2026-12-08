@@ -1,3 +1,4 @@
+import { localOnlyEnabled, presetRequest } from "./local-mode";
 import { invoke } from "@tauri-apps/api/core";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { clipMotionProfile } from "./clip-motion";
@@ -41,6 +42,7 @@ export type Preset = {
   kind: PresetKind;
   name: string;
   category: string;
+  tags?: string[];
   description?: string;
   package?: string;
   bundle?: string;
@@ -80,17 +82,21 @@ function save(key: string, value: unknown) {
 async function bytes(shard: Shard, file: string, range?: RecipeRange) {
   if (!safeFile.test(file) || (!!range !== safeBundle.test(file))) throw new Error("Invalid preset asset name.");
   const limit = range ? maxBundle : file === "catalog.json" ? 1_500_000 : 4_000_000;
+  if (localOnlyEnabled()) throw new Error("Preset downloads are disabled in Local-only mode.");
   let data: ArrayBuffer;
   if (desktop) {
     data = await invoke<ArrayBuffer>("preset_asset", { shard, file, offset: range?.offset, length: range?.length });
   } else {
     const headers = range ? { Range: `bytes=${range.offset}-${range.offset + range.length - 1}` } : undefined;
-    const response = await fetch(assetUrl(shard, file), { signal: AbortSignal.timeout(20_000), headers });
-    if (!response.ok) throw new Error(`GitHub returned HTTP ${response.status}.`);
-    data = await response.arrayBuffer();
-    if (range && response.status === 200 && data.byteLength <= maxBundle) {
-      data = data.slice(range.offset, range.offset + range.length);
-    }
+    const request = presetRequest();
+    try {
+      const response = await fetch(assetUrl(shard, file), { signal: request.signal, headers });
+      if (!response.ok) throw new Error(`GitHub returned HTTP ${response.status}.`);
+      data = await response.arrayBuffer();
+      if (range && response.status === 200 && data.byteLength <= maxBundle) {
+        data = data.slice(range.offset, range.offset + range.length);
+      }
+    } finally { request.finish(); }
   }
   if (!(data instanceof ArrayBuffer) || data.byteLength === 0 || data.byteLength > limit ||
       (range && data.byteLength !== range.length)) throw new Error("Unexpected preset asset size.");
@@ -129,6 +135,7 @@ export function parseCatalog(value: unknown): Catalog {
   for (const entry of catalog.entries) {
     if (!entry || !kinds.includes(entry.kind) || typeof entry.id !== "string" || !safeEntryId.test(entry.id) ||
         !shortText(entry.name, 120) || !shortText(entry.category, 120) ||
+        (entry.tags !== undefined && (!Array.isArray(entry.tags) || entry.tags.length > 12 || !entry.tags.every((tag) => shortText(tag, 30)))) ||
         (entry.description !== undefined && !shortText(entry.description, 800)) ||
         entries.has(`${entry.kind}/${entry.id}`))
       throw new Error("The preset catalog contains an invalid entry.");
@@ -186,7 +193,7 @@ async function atlasBlob(shard: Shard, file: string) {
   return blob;
 }
 
-export function usePresetDownloads() {
+export function usePresetDownloads(localOnly: boolean) {
   const [catalog, setCatalog] = useState<Catalog | undefined>(() => {
     try { return parseCatalog(load(catalogKey)); } catch { return undefined; }
   });
@@ -206,6 +213,7 @@ export function usePresetDownloads() {
 
   async function refresh() {
     const request = ++catalogRequest.current;
+    if (localOnly) { setStatus("offline"); return; }
     setStatus("loading");
     setPreviewErrors([]);
     try {
@@ -223,7 +231,6 @@ export function usePresetDownloads() {
   }
   useEffect(() => {
     active.current = true;
-    void refresh();
     return () => {
       active.current = false;
       ++catalogRequest.current;
@@ -231,6 +238,7 @@ export function usePresetDownloads() {
       previews.current.clear();
     };
   }, []);
+  useEffect(() => { void refresh(); }, [localOnly]);
   const loadPreview = useCallback(async (kind: PresetKind, shard: Shard, file: string) => {
     const key = `${shard}/${file}`;
     if (previews.current.has(key) || previewRequests.current.has(key)) return;
@@ -241,7 +249,7 @@ export function usePresetDownloads() {
       previews.current.set(key, URL.createObjectURL(blob));
       updatePreviews((count) => count + 1);
     } catch {
-      if (active.current) setPreviewErrors((old) => old.includes(kind) ? old : [...old, kind]);
+      if (active.current && !localOnlyEnabled()) setPreviewErrors((old) => old.includes(kind) ? old : [...old, kind]);
     } finally {
       previewRequests.current.delete(key);
     }
@@ -278,7 +286,8 @@ export function usePresetDownloads() {
   }
   function state(kind: PresetKind, id: string): PresetStatus {
     const file = find(kind, id)?.package;
-    return !file ? "unavailable" : recipe(kind, id) ? "ready" : pending.includes(file) ? "loading" : "download";
+    return !file ? "unavailable" : recipe(kind, id) ? "ready" : localOnly ? "unavailable"
+      : pending.includes(file) ? "loading" : "download";
   }
   function preview(entry: Preset) {
     if (!catalog || entry.tile === undefined) return undefined;
@@ -288,6 +297,6 @@ export function usePresetDownloads() {
     return { atlas, url: previews.current.get(`${shard}/${atlas.file}`), tile: entry.tile,
       kind: entry.kind, shard, revision };
   }
-  return { catalog, status, previewErrors, preview, loadPreview, refresh, find, recipe, download, state };
+  return { catalog, status, localOnly, previewErrors, preview, loadPreview, refresh, find, recipe, download, state };
 }
 export type PresetLibrary = ReturnType<typeof usePresetDownloads>;

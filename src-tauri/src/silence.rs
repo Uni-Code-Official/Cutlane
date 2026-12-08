@@ -9,6 +9,15 @@ use std::time::{Duration, Instant};
 #[derive(Clone, Serialize, Debug, PartialEq)]
 pub struct SilenceRange { pub start: f64, pub end: f64 }
 
+#[derive(Clone, Serialize)]
+pub struct EdgeSilence { pub head: f64, pub tail: f64 }
+
+pub fn silence_at_edges(ranges: &[SilenceRange], duration: f64) -> Option<EdgeSilence> {
+    let head = ranges.first().filter(|span| span.start <= 0.015).map_or(0.0, |span| span.end);
+    let tail = ranges.last().filter(|span| span.end >= duration - 0.03).map_or(0.0, |span| duration - span.start);
+    (head + tail > 0.0 && head + tail < duration - 0.02).then_some(EdgeSilence { head, tail })
+}
+
 pub fn parse_silence(log: &str, duration: f64) -> Vec<SilenceRange> {
     let mut ranges = Vec::new();
     let mut start = None;
@@ -75,6 +84,9 @@ mod tests {
     fn reports_relative_ranges_and_clamps_trailing_silence() {
         let log = "[silencedetect @ test] silence_start: 0.54\n[silencedetect @ test] silence_end: 1.13 | silence_duration: 0.59\n[silencedetect @ test] silence_start: 2.0\n";
         assert_eq!(parse_silence(log, 3.0), vec![SilenceRange { start: 0.54, end: 1.13 }, SilenceRange { start: 2.0, end: 3.0 }]);
+        let edges = silence_at_edges(&parse_silence(log, 3.0), 3.0).unwrap();
+        assert_eq!((edges.head, edges.tail), (0.0, 1.0));
+        assert!(silence_at_edges(&[SilenceRange { start: 0.0, end: 3.0 }], 3.0).is_none());
     }
 
     #[test]
@@ -90,5 +102,9 @@ mod tests {
         assert_eq!(spans.len(), 1);
         assert!((spans[0].start - 0.5).abs() < 0.02);
         assert!((spans[0].end - 1.5).abs() < 0.02);
+        let spans = detect_silence(&tools, &file, 1.1, 1.3, -35.0, 0.3, &AtomicBool::new(false)).unwrap();
+        let edges = silence_at_edges(&spans, 1.3).unwrap();
+        assert!((edges.head - 0.9).abs() < 0.02);
+        assert_eq!(edges.tail, 0.0);
     }
 }

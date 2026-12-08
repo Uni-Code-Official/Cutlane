@@ -167,6 +167,7 @@ export function Dashboard({
   notice,
   busy,
   create,
+  tutorial,
   open,
   openRecent,
   pinRecent,
@@ -182,6 +183,7 @@ export function Dashboard({
   notice?: string;
   busy?: string;
   create: () => void;
+  tutorial: () => void;
   open: () => void;
   openRecent: (path: string) => void;
   pinRecent: (path: string) => void;
@@ -295,6 +297,9 @@ export function Dashboard({
                 </span>
               </button>
               <div className="home-quick">
+                <button type="button" className="home-quick-card" onClick={tutorial} disabled={!!busy}>
+                  <span><strong>Practice editing</strong><small>Open a guided sample project</small></span>
+                </button>
                 <button
                   type="button" className="home-quick-card home-quick-open"
                   onClick={open} disabled={!!busy}

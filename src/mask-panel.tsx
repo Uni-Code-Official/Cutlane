@@ -20,6 +20,9 @@ import {
 import { timecode } from "./model";
 import {
   createMask,
+  createMaskPreset,
+  maskPresets,
+  type MaskPreset,
   defaults,
   editGeometry,
   maskAt,
@@ -68,6 +71,7 @@ export function MaskPanel({
   update,
   at,
   length,
+  ratio,
   fps,
   seek,
   guides,
@@ -83,6 +87,7 @@ export function MaskPanel({
   update: (next: Mask[]) => void;
   at: number;
   length: number;
+  ratio: number;
   fps: number;
   seek: (at: number) => void;
   guides: boolean;
@@ -94,15 +99,22 @@ export function MaskPanel({
 }) {
   const mask = masks.find((item) => item.id === active) ?? masks.at(-1);
   const index = mask ? masks.indexOf(mask) : -1;
-  const add = (shape: Shape) => {
-    const item = createMask(shape);
+  const applyMask = (item: Mask) => {
     update([...masks, item]);
     select(item.id);
-    setDrawing(shape === "custom");
+    setDrawing(item.shape === "custom");
   };
+  const add = (shape: Shape) => applyMask(createMask(shape));
+  const presetPicker = <Select aria-label="Mask preset" value="" onChange={(value) => {
+    if (maskPresets.includes(value as MaskPreset)) applyMask(createMaskPreset(value as MaskPreset, ratio, length));
+  }}>
+    <option value="">Add mask preset</option>
+    {maskPresets.map((preset) => <option key={preset}>{preset}</option>)}
+  </Select>;
   if (!mask)
     return (
       <div className="mask-panel">
+        {presetPicker}
         <p className="quiet">Choose a shape to mask the selected clip.</p>
         <div className="mask-shapes">
           {shapes.map((shape, i) => {
@@ -141,6 +153,7 @@ export function MaskPanel({
   }
   return (
     <div className="mask-panel">
+      {presetPicker}
       <label className="field">
         <span>Mask stack</span>
         <Select

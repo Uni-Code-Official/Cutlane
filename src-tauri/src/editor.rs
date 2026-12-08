@@ -1,5 +1,5 @@
 use crate::media::{
-    error_tail, export_with_options, quiet_cmd, str_error, title_frame_plan, title_stage::TitleStage, Asset, ExportFormat,
+    audio_stem_targets, error_tail, export_with_options, quiet_cmd, str_error, title_frame_plan, title_stage::TitleStage, Asset, DeliveryExtras, ExportFormat,
     ExportOptions, ExportRange, Ffmpeg, Project, TitleFramePlan,
 };
 use crate::project_file::{self, ProjectDocument, SavedHistory};
@@ -21,6 +21,7 @@ type Result<T> = std::result::Result<T, String>;
 pub struct EditorJobs(
     Mutex<HashMap<String, Arc<AtomicBool>>>,
     Mutex<VecDeque<(String, PathBuf)>>,
+    Mutex<HashMap<String, (PathBuf, ExportFormat)>>,
 );
 
 fn remember_output(app: &AppHandle, id: &str, path: &Path) {
@@ -50,6 +51,54 @@ fn cache(app: &AppHandle) -> Result<PathBuf> {
     fs::create_dir_all(&path).map_err(str_error)?;
     Ok(path)
 }
+pub(crate) fn offline_flag(app: &AppHandle) -> Result<PathBuf> {
+    Ok(app.path().app_config_dir().map_err(str_error)?.join("local-only"))
+}
+
+#[tauri::command]
+pub async fn set_local_only(app: AppHandle, enabled: bool) -> Result<()> {
+    worker(move || {
+        let flag = offline_flag(&app)?;
+        if enabled {
+            fs::create_dir_all(flag.parent().ok_or("Invalid settings folder.")?).map_err(str_error)?;
+            fs::write(flag, b"on").map_err(str_error)
+        } else {
+            match fs::remove_file(flag) {
+                Ok(()) => Ok(()),
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+                Err(error) => Err(str_error(error)),
+            }
+        }
+    }).await
+}
+
+#[tauri::command]
+pub async fn cache_size(app: AppHandle) -> Result<u64> {
+    worker(move || {
+        let root = app.path().app_cache_dir().map_err(str_error)?;
+        let mut pending = vec![root];
+        let mut bytes = 0_u64;
+        while let Some(directory) = pending.pop() {
+            let Ok(children) = fs::read_dir(directory) else { continue; };
+            for child in children.flatten() {
+                let Ok(kind) = child.file_type() else { continue; };
+                if kind.is_dir() {
+                    // Windows junctions can appear as directories. Do not follow reparse points.
+                    #[cfg(windows)]
+                    {
+                        use std::os::windows::fs::MetadataExt;
+                        if child.metadata().is_ok_and(|metadata| metadata.file_attributes() & 0x400 != 0) { continue; }
+                    }
+                    pending.push(child.path());
+                } else if kind.is_file() {
+                    bytes = bytes.saturating_add(child.metadata().map_or(0, |metadata| metadata.len()));
+                }
+            }
+        }
+        Ok(bytes)
+    }).await
+}
+
 fn allow(app: &AppHandle, path: &Path) -> Result<()> {
     app.asset_protocol_scope()
         .allow_file(path)
@@ -59,6 +108,7 @@ fn allow_asset(app: &AppHandle, asset: &Asset) {
     for path in std::iter::once(&asset.path)
         .chain(asset.poster.iter())
         .chain(asset.proxy.iter())
+        .chain(asset.optimized.iter())
     {
         if path.is_file() {
             let _ = allow(app, path);
@@ -72,6 +122,20 @@ async fn worker<T: Send + 'static>(f: impl FnOnce() -> Result<T> + Send + 'stati
     tauri::async_runtime::spawn_blocking(f)
         .await
         .map_err(str_error)?
+}
+
+#[tauri::command]
+pub async fn align_audio(
+    app: AppHandle,
+    reference: crate::media::audio_sync::AudioSyncSource,
+    take: crate::media::audio_sync::AudioSyncSource,
+) -> Result<crate::media::audio_sync::AudioAlignment> {
+    worker(move || crate::media::audio_sync::sync_audio(&ffmpeg(&app), reference, take)).await
+}
+
+#[tauri::command]
+pub async fn measure_mix_loudness(app: AppHandle, project: Project, range: Option<ExportRange>) -> Result<crate::media::LoudnessReport> {
+    worker(move || crate::media::measure_loudness(&ffmpeg(&app), &project, range)).await
 }
 
 const MEDIA_EXTENSIONS: &[&str] = &[
@@ -111,33 +175,81 @@ pub async fn freeze_source_frame(app: AppHandle, asset: Asset, time: f64) -> Res
 }
 
 #[tauri::command]
-pub async fn save_voice_take(app: AppHandle, request: tauri::ipc::Request<'_>) -> Result<Asset> {
-    let tauri::ipc::InvokeBody::Raw(audio) = request.body() else {
-        return Err("Could not read the microphone recording.".into());
+pub async fn save_recording(app: AppHandle, request: tauri::ipc::Request<'_>) -> Result<Asset> {
+    let tauri::ipc::InvokeBody::Raw(bytes) = request.body() else {
+        return Err("Could not read the recording.".into());
     };
-    if audio.is_empty() {
-        return Err("Record some audio before saving a take.".into());
+    if bytes.is_empty() || bytes.len() > 100 * 1024 * 1024 {
+        return Err("Choose a recording between one byte and 100 MB.".into());
     }
-    let audio = audio.clone();
+    let kind = match request.headers().get("x-cutlane-capture").and_then(|value| value.to_str().ok()) {
+        Some("microphone") => "microphone",
+        Some("webcam") => "webcam",
+        Some("screen") => "screen",
+        _ => return Err("Choose a supported recording source.".into()),
+    };
+    let mp4 = request.headers().get("x-cutlane-container").is_some_and(|value| value == "mp4");
+    let bytes = bytes.clone();
     worker(move || {
         let id = uuid::Uuid::new_v4().to_string();
-        let recording = generated_media(&app, &format!("{id}.webm"))?;
+        let extension = if kind != "microphone" && mp4 { "mp4" } else { "webm" };
+        let recording = generated_media(&app, &format!("{id}.{extension}"))?;
         let mut source = tempfile::NamedTempFile::new().map_err(str_error)?;
-        source.write_all(&audio).map_err(str_error)?;
-        drop(audio);
+        source.write_all(&bytes).map_err(str_error)?;
+        drop(bytes);
         let tools = ffmpeg(&app);
-        let result = quiet_cmd(&tools.ffmpeg).args(["-nostdin", "-v", "error", "-i"])
-            .arg(source.path())
-            .args(["-map", "0:a:0", "-vn", "-c:a", "libopus", "-ac", "1", "-b:a", "96k"])
-            .arg(&recording).output().map_err(str_error)?;
-        if !result.status.success() {
-            let _ = fs::remove_file(&recording);
-            return Err(error_tail(&result.stderr));
-        }
-        let mut take = tools.probe(&recording, id, &cache(&app)?)?;
-        take.name = "Voice-over".into();
-        allow_asset(&app, &take);
-        Ok(take)
+        let take = (|| {
+            tools.remux_capture(source.path(), &recording, kind == "microphone")?;
+            let mut take = tools.probe(&recording, id, &cache(&app)?)?;
+            if !take.duration.is_finite() || take.duration <= 0.0 {
+                return Err("The recording has no readable duration.".into());
+            }
+            take.name = match kind {
+                "microphone" => "Voice-over",
+                "webcam" => "Webcam recording",
+                _ => "Screen recording",
+            }.into();
+            take.recording_kind = Some(kind.into());
+            allow_asset(&app, &take);
+            Ok(take)
+        })();
+        if take.is_err() { let _ = fs::remove_file(&recording); }
+        take
+    }).await
+}
+
+#[tauri::command]
+pub async fn save_stock_audio(app: AppHandle, request: tauri::ipc::Request<'_>) -> Result<Asset> {
+    let tauri::ipc::InvokeBody::Raw(bytes) = request.body() else {
+        return Err("Could not read the library audio.".into());
+    };
+    if bytes.len() <= 44 || bytes.len() > 80_000_044 || bytes.get(0..4) != Some(b"RIFF")
+        || bytes.get(8..12) != Some(b"WAVE") {
+        return Err("Invalid library audio.".into());
+    }
+    let header = |name| request.headers().get(name).and_then(|value| value.to_str().ok());
+    let key = header("x-cutlane-stock-key").filter(|key| key.len() <= 128)
+        .ok_or("Missing sound library key.")?.to_owned();
+    let name = header("x-cutlane-stock-name").filter(|name| !name.is_empty() && name.len() <= 80)
+        .ok_or("Choose a library sound.")?.to_owned();
+    let bytes = bytes.clone();
+    worker(move || {
+        let id = uuid::Uuid::new_v4().to_string();
+        let file = generated_media(&app, &format!("{id}.wav"))?;
+        let saved = (|| {
+            fs::write(&file, &bytes).map_err(str_error)?;
+            drop(bytes);
+            let mut asset = ffmpeg(&app).probe(&file, id, &cache(&app)?)?;
+            if asset.kind != "audio" || asset.duration <= 0.0 {
+                return Err("Could not read the library audio.".into());
+            }
+            asset.name = name;
+            asset.stock_sound = Some(key);
+            allow_asset(&app, &asset);
+            Ok(asset)
+        })();
+        if saved.is_err() { let _ = fs::remove_file(&file); }
+        saved
     }).await
 }
 
@@ -212,6 +324,91 @@ pub async fn import_media_folder(app: AppHandle) -> Result<Vec<Asset>> {
     }).await
 }
 
+fn hash_media(path: &Path) -> Result<String> {
+    use sha2::{Digest, Sha256};
+    use std::io::Read;
+    let mut file = fs::File::open(path).map_err(str_error)?;
+    let mut digest = Sha256::new();
+    let mut buffer = vec![0u8; 256 * 1024];
+    loop {
+        let read = file.read(&mut buffer).map_err(str_error)?;
+        if read == 0 { break; }
+        digest.update(&buffer[..read]);
+    }
+    Ok(digest.finalize().iter().map(|byte| format!("{byte:02x}")).collect())
+}
+
+#[tauri::command]
+pub async fn copy_verified_media(app: AppHandle) -> Result<Vec<Asset>> {
+    worker(move || {
+        let Some(source) = FileDialog::new().set_title("Choose card, phone or source folder").pick_folder() else {
+            return Ok(Vec::new());
+        };
+        let paths = expand_media_paths(vec![source.clone()]);
+        if paths.is_empty() { return Err("This folder has no supported media files.".into()); }
+        let Some(destination) = FileDialog::new().set_title("Choose where to store verified copies").pick_folder() else {
+            return Ok(Vec::new());
+        };
+        let library = destination.join("Cutlane verified media");
+        let source_key = fs::canonicalize(source).map_err(str_error)?;
+        let destination_key = fs::canonicalize(&destination).map_err(str_error)?;
+        if destination_key.starts_with(&source_key) {
+            return Err("Choose a destination outside the source folder.".into());
+        }
+        let cache = cache(&app)?;
+        let tools = ffmpeg(&app);
+        let mut imported = Vec::new();
+        let mut seen = HashSet::new();
+        let mut errors = Vec::new();
+        for path in paths {
+            let copy = (|| -> Result<Option<Asset>> {
+                let digest = hash_media(&path)?;
+                if seen.contains(&digest) { return Ok(None); }
+                let folder = library.join(&digest);
+                fs::create_dir_all(&folder).map_err(str_error)?;
+                let name = path.file_name().ok_or("Invalid source name.")?;
+                let mut existing = None;
+                for entry in fs::read_dir(&folder).map_err(str_error)? {
+                    let entry = entry.map_err(str_error)?;
+                    if entry.file_type().is_ok_and(|kind| kind.is_file()) && hash_media(&entry.path())? == digest {
+                        existing = Some(entry.path());
+                        break;
+                    }
+                }
+                let copied = if let Some(file) = existing { file } else {
+                    let target = if folder.join(name).exists() {
+                        let extension = path.extension().and_then(|part| part.to_str()).unwrap_or("media");
+                        folder.join(format!("Recovered-{}.{}", uuid::Uuid::new_v4(), extension))
+                    } else { folder.join(name) };
+                    let mut pending = tempfile::NamedTempFile::new_in(&folder).map_err(str_error)?;
+                    std::io::copy(&mut fs::File::open(&path).map_err(str_error)?, pending.as_file_mut()).map_err(str_error)?;
+                    pending.as_file().sync_all().map_err(str_error)?;
+                    if hash_media(pending.path())? != digest {
+                        return Err("The source changed or the verified copy did not match.".into());
+                    }
+                    pending.persist_noclobber(&target).map_err(str_error)?;
+                    target
+                };
+                let mut asset = tools.probe(&copied, uuid::Uuid::new_v4().to_string(), &cache)?;
+                asset.name = name.to_string_lossy().into_owned();
+                allow_asset(&app, &asset);
+                seen.insert(digest);
+                Ok(Some(asset))
+            })();
+            match copy {
+                Ok(Some(asset)) => imported.push(asset),
+                Ok(None) => {}
+                Err(error) => errors.push(format!("{}: {error}", path.display())),
+            }
+        }
+        if !errors.is_empty() {
+            if imported.is_empty() { return Err(errors.join("\n")); }
+            let _ = app.emit("cutlane-import-errors", errors);
+        }
+        Ok(imported)
+    }).await
+}
+
 #[tauri::command]
 pub async fn missing_media(paths: Vec<PathBuf>) -> Result<Vec<PathBuf>> {
     worker(move || Ok(paths.into_iter().filter(|path| !path.is_file()).collect())).await
@@ -238,6 +435,7 @@ pub async fn relink_folder(app: AppHandle, requests: Vec<RelinkRequest>) -> Resu
         let mut linked = Vec::new();
         for RelinkRequest { asset, minimum } in requests {
             if asset.path.is_file() { continue; }
+            let minimum = asset.initial_range.map_or(minimum, |range| minimum.max(range.end));
             let name = asset.path.file_name().and_then(|name| name.to_str()).unwrap_or(&asset.name).to_lowercase();
             let Some(paths) = names.get(&name) else { continue; };
             let matches = paths.iter().filter(|path| asset.bytes.is_none_or(|bytes|
@@ -248,9 +446,11 @@ pub async fn relink_folder(app: AppHandle, requests: Vec<RelinkRequest>) -> Resu
                     continue;
                 }
                 candidate.original_asset_id = asset.original_asset_id;
-                candidate.alpha_video = asset.alpha_video;
                 allow_asset(&app, &candidate);
                 candidate.organization = asset.organization;
+                candidate.source_ranges = asset.source_ranges;
+                candidate.initial_range = asset.initial_range;
+                if candidate.initial_range.is_some() { candidate.name = asset.name; }
                 linked.push(candidate);
             }
         }
@@ -271,6 +471,7 @@ pub async fn relink_asset(app: AppHandle, asset: Asset, minimum: f64) -> Result<
             return Ok(None);
         };
         let mut replacement = ffmpeg(&app).probe(&path, asset.id, &cache(&app)?)?;
+        let minimum = asset.initial_range.map_or(minimum, |range| minimum.max(range.end));
         if replacement.kind != asset.kind
             || (replacement.kind != "image" && replacement.duration + 0.04 < minimum)
         {
@@ -280,6 +481,9 @@ pub async fn relink_asset(app: AppHandle, asset: Asset, minimum: f64) -> Result<
             );
         }
         replacement.organization = asset.organization;
+        replacement.source_ranges = asset.source_ranges;
+        replacement.initial_range = asset.initial_range;
+        if replacement.initial_range.is_some() { replacement.name = asset.name; }
         allow_asset(&app, &replacement);
         Ok(Some(replacement))
     })
@@ -287,9 +491,19 @@ pub async fn relink_asset(app: AppHandle, asset: Asset, minimum: f64) -> Result<
 }
 
 #[tauri::command]
+pub async fn create_optimized_media(app: AppHandle, mut asset: Asset) -> Result<Asset> {
+    worker(move || {
+        if !asset.optimized.as_ref().is_some_and(|path| path.is_file()) {
+            asset.optimized = Some(ffmpeg(&app).optimized_media(&asset, &cache(&app)?)?);
+        }
+        allow_asset(&app, &asset);
+        Ok(asset)
+    }).await
+}
+
+#[tauri::command]
 pub async fn create_proxy(app: AppHandle, mut asset: Asset) -> Result<Asset> {
     worker(move || {
-        if asset.alpha_video { return Err("Transparent cutouts use their original preview.".into()); }
         if asset.proxy.as_ref().is_some_and(|p| p.is_file()) {
             return Ok(asset);
         }
@@ -559,9 +773,9 @@ struct BatchFrames {
 pub async fn start_batch_export(
     app: AppHandle, id: String, mut project: Project, quality: String,
     variants: Vec<ExportVariant>, half: bool, range: Option<ExportRange>,
-    format: Option<ExportFormat>, bitrate: Option<u32>,
+    format: Option<ExportFormat>, bitrate: Option<u32>, extras: Option<DeliveryExtras>,
 ) -> Result<bool> {
-    let options = ExportOptions { format: format.unwrap_or_default(), bitrate, legacy_fallback: format.is_none() };
+    let options = ExportOptions { format: format.unwrap_or_default(), bitrate, legacy_fallback: format.is_none(), extras: extras.unwrap_or_default(), stem: None };
     if !options.format.video() { return Err("Choose a video format for aspect ratio export.".into()); }
     options.format.validate_bitrate(bitrate)?;
     uuid::Uuid::parse_str(&id).map_err(str_error)?;
@@ -619,7 +833,7 @@ pub async fn start_batch_export(
                         return Err(str_error(error));
                     }
                 }
-                render_export(&app, &project, &output, &quality, range, &stop, &frame_id, false, options, current)
+                render_export(&app, &project, &output, &quality, range, &stop, &frame_id, false, options.clone(), current)
                     .map_err(|error| if error == "Canceled" { error } else { format!("{}: {error}", output.display()) })?;
                 finished += 1;
             }
@@ -642,6 +856,100 @@ pub async fn start_batch_export(
 }
 
 #[tauri::command]
+pub async fn start_stem_export(
+    app: AppHandle, id: String, project: Project, by_role: bool, range: Option<ExportRange>,
+) -> Result<bool> {
+    uuid::Uuid::parse_str(&id).map_err(str_error)?;
+    project.validate()?;
+    if let Some(range) = range { project.validate_range(range)?; }
+    let targets = audio_stem_targets(&project, by_role);
+    if targets.is_empty() { return Err("No audible clips are available for stems.".into()); }
+    let Some(folder) = worker(|| Ok(FileDialog::new().pick_folder())).await? else { return Ok(false); };
+    let base = safe_name(&project.name);
+    let outputs: Vec<_> = targets.into_iter().enumerate().map(|(index, (label, stem))| {
+        let file = folder.join(format!("{base} - {:02} - {}.wav", index + 1, safe_name(&label)));
+        (label, file, stem)
+    }).collect();
+    if let Some((_, file, _)) = outputs.iter().find(|(_, file, _)| file.exists()) {
+        return Err(format!("{} already exists. Choose another folder.", file.display()));
+    }
+    let stop = Arc::new(AtomicBool::new(false));
+    {
+        let jobs = app.state::<EditorJobs>();
+        let mut active = jobs.0.lock().map_err(str_error)?;
+        if !active.is_empty() { return Err("Wait for the current background job or cancel it in Jobs.".into()); }
+        active.insert(id.clone(), stop.clone());
+    }
+    tauri::async_runtime::spawn_blocking(move || {
+        let publish = |state, progress, detail| {
+            let _ = app.emit("cutlane-job", JobEvent { id: id.clone(), name: format!("{base} · Audio stems"),
+                state, progress, detail, deliverable: (state == "done").then_some("folder") });
+        };
+        let total = outputs.len();
+        let mut finished = 0;
+        let tools = ffmpeg(&app);
+        let titles = HashMap::new();
+        let result = outputs.into_iter().try_for_each(|(label, file, stem)| -> Result<()> {
+            if stop.load(Ordering::Relaxed) { return Err("Canceled".into()); }
+            let progress = |fraction| publish("running", (finished as f64 + fraction) / total as f64,
+                Some(format!("{}/{} · {label}", finished + 1, total)));
+            progress(0.0);
+            let settings = ExportOptions { format: ExportFormat::Wav, stem: Some(stem), ..ExportOptions::default() };
+            export_with_options(&tools, &project, &file, "balanced", range, &titles, &stop, false, settings, progress)?;
+            finished += 1;
+            Ok(())
+        });
+        if let Ok(mut active) = app.state::<EditorJobs>().0.lock() { active.remove(&id); }
+        let done = format!("{finished}/{total} files saved to {}", folder.display());
+        match result {
+            Ok(()) => {
+                remember_output(&app, &id, &folder);
+                publish("done", 1.0, Some(done));
+            }
+            Err(error) if error == "Canceled" => publish("canceled", finished as f64 / total as f64, Some(done)),
+            Err(error) => publish("failed", finished as f64 / total as f64, Some(format!("{error} · {done}"))),
+        }
+    });
+    Ok(true)
+}
+
+fn choose_export_file(base: &str, format: ExportFormat) -> Option<PathBuf> {
+    if format.sequence() {
+        return FileDialog::new().pick_folder().map(|folder| folder.join(format!("{base} - PNG frames")));
+    }
+    let extension = format.extension();
+    FileDialog::new().add_filter(format.label(), &[extension])
+        .set_file_name(format!("{base}.{extension}")).save_file().map(|file| file.with_extension(extension))
+}
+
+#[derive(Serialize)]
+pub struct ExportReservation {
+    id: String,
+    name: String,
+}
+
+#[tauri::command]
+pub async fn reserve_export_destination(app: AppHandle, name: String, format: ExportFormat) -> Result<Option<ExportReservation>> {
+    let Some(path) = worker(move || Ok(choose_export_file(&safe_name(&name), format))).await? else { return Ok(None); };
+    let name = path.file_name().unwrap_or_default().to_string_lossy().into_owned();
+    let id = uuid::Uuid::new_v4().to_string();
+    if path.exists() { return Err("Choose a new file or folder for the queued export.".into()); }
+    let state = app.state::<EditorJobs>();
+    let mut reservations = state.2.lock().map_err(str_error)?;
+    if reservations.values().any(|(reserved, _)| *reserved == path) {
+        return Err("Another queued export already uses this destination.".into());
+    }
+    reservations.insert(id.clone(), (path, format));
+    Ok(Some(ExportReservation { id, name }))
+}
+
+#[tauri::command]
+pub fn release_export_destination(app: AppHandle, id: String) -> Result<()> {
+    app.state::<EditorJobs>().2.lock().map_err(str_error)?.remove(&id);
+    Ok(())
+}
+
+#[tauri::command]
 pub async fn start_export(
     app: AppHandle,
     project: Project,
@@ -649,8 +957,10 @@ pub async fn start_export(
     range: Option<ExportRange>,
     format: Option<ExportFormat>,
     bitrate: Option<u32>,
+    extras: Option<DeliveryExtras>,
+    reservation: Option<String>,
 ) -> Result<Option<ExportStart>> {
-    let options = ExportOptions { format: format.unwrap_or_default(), bitrate, legacy_fallback: format.is_none() };
+    let options = ExportOptions { format: format.unwrap_or_default(), bitrate, legacy_fallback: format.is_none(), extras: extras.unwrap_or_default(), stem: None };
     options.format.validate_bitrate(bitrate)?;
     project.validate()?;
     if let Some(range) = range {
@@ -659,20 +969,19 @@ pub async fn start_export(
     if project.duration() == 0.0 {
         return Err("Place a clip on the timeline before exporting.".into());
     }
-    let extension = options.format.extension();
-    let filename = format!("{}.{extension}", safe_name(&project.name));
-    let output = worker(move || {
-        Ok(FileDialog::new()
-            .add_filter(options.format.label(), &[extension])
-            .set_file_name(filename)
-            .save_file())
-    })
-    .await?;
-    let Some(output) = output else {
-        return Ok(None);
+    let output_format = options.format;
+    let (id, output) = if let Some(id) = reservation.as_ref() {
+        let state = app.state::<EditorJobs>();
+        let destinations = state.2.lock().map_err(str_error)?;
+        let (path, format) = destinations.get(id).ok_or("This export destination is no longer reserved.")?;
+        if *format != output_format { return Err("The queued export format changed.".into()); }
+        (id.clone(), path.clone())
+    } else {
+        let name = safe_name(&project.name);
+        let Some(output) = worker(move || Ok(choose_export_file(&name, output_format))).await? else { return Ok(None); };
+        (uuid::Uuid::new_v4().to_string(), output)
     };
-    let output = output.with_extension(extension);
-    let id = uuid::Uuid::new_v4().to_string();
+    let allow_overwrite = reservation.is_none();
     let stop = Arc::new(AtomicBool::new(false));
     let titles = {
         let jobs = app.state::<EditorJobs>();
@@ -686,6 +995,7 @@ pub async fn start_export(
             vec![]
         };
         active.insert(id.clone(), stop.clone());
+        if reservation.is_some() { jobs.2.lock().map_err(str_error)?.remove(&id); }
         titles
     };
     let job_id = id.clone();
@@ -704,12 +1014,12 @@ pub async fn start_export(
                     state,
                     progress,
                     detail,
-                    deliverable: (state == "done").then_some("file"),
+                    deliverable: (state == "done").then_some(if output_format.sequence() { "folder" } else { "file" }),
                 },
             );
         };
         publish("running", 0.0, None);
-        let result = render_export(&app, &project, &output, &quality, range, &stop, &job_id, true, options,
+        let result = render_export(&app, &project, &output, &quality, range, &stop, &job_id, allow_overwrite, options,
             |progress, detail| publish("running", progress, detail));
         if let Ok(mut active) = app.state::<EditorJobs>().0.lock() {
             active.remove(&job_id);
@@ -772,7 +1082,7 @@ pub fn start_cutout(app: AppHandle, id: String, asset: Asset) -> Result<()> {
         publish("running", 0.0, Some("Preparing cutout".into()));
         let result = (|| {
             let home = app.path().app_data_dir().map_err(str_error)?;
-            let (runtime, model) = crate::cutout::ensure_engine(&home.join("cutout-engine-v1"), &stop,
+            let (runtime, model) = crate::cutout::ensure_engine(&home.join("cutout-engine-v1"), &offline_flag(&app)?, &stop,
                 |value, stage| publish("running", value, Some(stage.into())))?;
             let output_dir = home.join("cutouts");
             fs::create_dir_all(&output_dir).map_err(str_error)?;
@@ -866,10 +1176,187 @@ fn check_audio_range(asset: &Asset, start: f64, seconds: f64) -> Result<()> {
     Ok(())
 }
 
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct EdgeScanTarget { clip_id: String, asset_id: String, source: f64, seconds: f64 }
+
+#[derive(Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct EdgeScanItem { clip_id: String, head: f64, tail: f64 }
+
+#[tauri::command]
+pub async fn scan_audio_edges(app: AppHandle, id: String, assets: Vec<Asset>, targets: Vec<EdgeScanTarget>, threshold: f64, minimum: f64) -> Result<Vec<EdgeScanItem>> {
+    uuid::Uuid::parse_str(&id).map_err(str_error)?;
+    if targets.is_empty() || !(-70.0..=-10.0).contains(&threshold) || !(0.05..=2.0).contains(&minimum) {
+        return Err("Select clips with audio and enter a valid silence threshold and duration.".into());
+    }
+    let stop = Arc::new(AtomicBool::new(false));
+    {
+        let state = app.state::<EditorJobs>();
+        let mut active = state.0.lock().map_err(str_error)?;
+        if !active.is_empty() { return Err("Wait for the current background job or cancel it in Jobs.".into()); }
+        active.insert(id.clone(), stop.clone());
+    }
+    let job_app = app.clone();
+    let job_id = id.clone();
+    let result = worker(move || {
+        let count = targets.len();
+        let library: HashMap<_, _> = assets.iter().map(|asset| (asset.id.as_str(), asset)).collect();
+        let mut found = Vec::new();
+        let tools = ffmpeg(&job_app);
+        for (index, target) in targets.into_iter().enumerate() {
+            if stop.load(Ordering::Relaxed) { return Err("Canceled".into()); }
+            let asset = library.get(target.asset_id.as_str()).ok_or("The clip's audio source is unavailable.")?;
+            check_audio_range(asset, target.source, target.seconds)?;
+            let _ = job_app.emit("cutlane-job", JobEvent { id: job_id.clone(), name: "Scan silent clip edges".into(),
+                state: "running", progress: index as f64 / count as f64, detail: Some(asset.name.clone()), deliverable: None });
+            let ranges = crate::silence::detect_silence(&tools, &asset.path, target.source, target.seconds, threshold, minimum, &stop)?;
+            if let Some(edges) = crate::silence::silence_at_edges(&ranges, target.seconds) {
+                found.push(EdgeScanItem { clip_id: target.clip_id, head: edges.head, tail: edges.tail });
+            }
+        }
+        Ok(found)
+    }).await;
+    if let Ok(mut active) = app.state::<EditorJobs>().0.lock() { active.remove(&id); }
+    let state = match &result { Ok(_) => "done", Err(error) if error == "Canceled" => "canceled", _ => "failed" };
+    let _ = app.emit("cutlane-job", JobEvent { id, name: "Scan silent clip edges".into(), state,
+        progress: if result.is_ok() { 1.0 } else { 0.0 }, detail: result.as_ref().err().cloned(), deliverable: None });
+    result
+}
+
+#[derive(Clone, Serialize)]
+struct VisualScanResult {
+    id: String,
+    cuts: Option<Vec<f64>>,
+    crop: Option<crate::media::visual_analysis::SourceCrop>,
+}
+
+#[tauri::command]
+pub fn start_visual_scan(app: AppHandle, id: String, asset: Asset, start: f64, seconds: f64, threshold: f64, mode: String) -> Result<()> {
+    use crate::media::visual_analysis::{detect_black_borders, detect_shots};
+    uuid::Uuid::parse_str(&id).map_err(str_error)?;
+    if !matches!(mode.as_str(), "shots" | "borders") || !start.is_finite() || start < 0.0 ||
+        !(0.2..=1800.0).contains(&seconds) || !asset.duration.is_finite() || start + seconds > asset.duration + 0.05 ||
+        asset.kind != "video" || !asset.path.is_file() {
+        return Err("Select an available video clip between 0.2 seconds and 30 minutes long.".into());
+    }
+    let stop = Arc::new(AtomicBool::new(false));
+    {
+        let jobs = app.state::<EditorJobs>();
+        let mut active = jobs.0.lock().map_err(str_error)?;
+        if !active.is_empty() { return Err("Wait for the current background job or cancel it in Jobs.".into()); }
+        active.insert(id.clone(), stop.clone());
+    }
+    tauri::async_runtime::spawn_blocking(move || {
+        let scans_shots = mode == "shots";
+        let label = if scans_shots { "Detect scene cuts" } else { "Detect black borders" };
+        let publish = |state, progress, detail| {
+            let _ = app.emit("cutlane-job", JobEvent {
+                id: id.clone(), name: format!("{label} · {}", asset.name), state, progress, detail, deliverable: None,
+            });
+        };
+        publish("running", 0.0, None);
+        let tools = ffmpeg(&app);
+        let result = if scans_shots {
+            detect_shots(&tools, &asset.path, start, seconds, threshold, &stop)
+                .map(|cuts| VisualScanResult { id: id.clone(), cuts: Some(cuts), crop: None })
+        } else {
+            detect_black_borders(&tools, &asset.path, start, seconds, &stop)
+                .map(|crop| VisualScanResult { id: id.clone(), cuts: None, crop })
+        };
+        if let Ok(mut active) = app.state::<EditorJobs>().0.lock() { active.remove(&id); }
+        match result {
+            Ok(value) if !stop.load(Ordering::Relaxed) => {
+                let _ = app.emit("cutlane-visual-scan-ready", value);
+                publish("done", 1.0, None);
+            }
+            Ok(_) => publish("canceled", 0.0, None),
+            Err(error) if error == "Canceled" => publish("canceled", 0.0, None),
+            Err(error) => publish("failed", 0.0, Some(error)),
+        }
+    });
+    Ok(())
+}
+
 #[derive(Clone, Serialize)]
 struct CaptionResult {
     id: String,
     captions: Vec<crate::speech::Caption>,
+}
+
+#[derive(Clone, Serialize)]
+struct SpeechIndexItem {
+    id: String,
+    asset: String,
+    cues: Vec<crate::media::CaptionWord>,
+    words: Vec<crate::media::CaptionWord>,
+}
+
+#[tauri::command]
+pub fn start_speech_index(app: AppHandle, id: String, assets: Vec<Asset>) -> Result<()> {
+    uuid::Uuid::parse_str(&id).map_err(str_error)?;
+    if assets.is_empty() || assets.iter().any(|asset| !asset.audio || !asset.duration.is_finite() || asset.duration < 0.05) {
+        return Err("Choose available media with audio to index.".into());
+    }
+    let stop = Arc::new(AtomicBool::new(false));
+    {
+        let jobs = app.state::<EditorJobs>();
+        let mut active = jobs.0.lock().map_err(str_error)?;
+        if !active.is_empty() {
+            return Err("Wait for the current background job or cancel it in Jobs.".into());
+        }
+        active.insert(id.clone(), stop.clone());
+    }
+    tauri::async_runtime::spawn_blocking(move || {
+        let publish = |state, progress, detail| {
+            let _ = app.emit("cutlane-job", JobEvent {
+                id: id.clone(), name: "Index media speech".into(), state, progress, detail, deliverable: None,
+            });
+        };
+        let tools = ffmpeg(&app);
+        let count = assets.len();
+        let mut failures = Vec::new();
+        for (i, asset) in assets.into_iter().enumerate() {
+            if stop.load(Ordering::Relaxed) { break; }
+            let result = (|| {
+                let mut cues = Vec::new();
+                let mut words = Vec::new();
+                let mut at = 0.0_f64;
+                while asset.duration - at >= 0.05 {
+                    let remaining = asset.duration - at;
+                    let window = if remaining <= 600.05 { remaining } else { 600.0 };
+                    let captions = crate::speech::transcribe(&tools, &asset.path, at, window, true, &stop, |progress, stage| {
+                        let fraction = (at + window * progress) / asset.duration;
+                        publish("running", (i as f64 + fraction) / count as f64, Some(format!("{} · {stage}", asset.name)));
+                    })?;
+                    for cue in captions {
+                        cues.push(crate::media::CaptionWord { start: at + cue.start, end: at + cue.end, text: cue.text });
+                        words.extend(cue.words.into_iter().map(|word| crate::media::CaptionWord {
+                            start: at + word.start, end: at + word.end, text: word.text,
+                        }));
+                    }
+                    at += window;
+                }
+                if !stop.load(Ordering::Relaxed) {
+                    let _ = app.emit("cutlane-speech-index", SpeechIndexItem { id: id.clone(), asset: asset.id, cues, words });
+                }
+                Ok::<_, String>(())
+            })();
+            if let Err(error) = result {
+                failures.push(format!("{}: {error}", asset.name));
+            }
+        }
+        if let Ok(mut active) = app.state::<EditorJobs>().0.lock() { active.remove(&id); }
+        if stop.load(Ordering::Relaxed) {
+            publish("canceled", 0.0, None);
+        } else if failures.is_empty() {
+            publish("done", 1.0, None);
+        } else {
+            publish(if failures.len() == count { "failed" } else { "done" }, 1.0,
+                Some(format!("{} of {count} sources failed. {}", failures.len(), failures[0])));
+        }
+    });
+    Ok(())
 }
 
 #[tauri::command]
@@ -893,7 +1380,7 @@ pub fn start_captions(
                 id: id.clone(), name: format!("{} · {}", if transcript.unwrap_or(false) { "Transcribe speech" } else { "Auto captions" }, asset.name), state, progress, detail, deliverable: None,
             });
         };
-        let result = crate::speech::transcribe(&ffmpeg(&app), &asset.path, start, seconds, &stop,
+        let result = crate::speech::transcribe(&ffmpeg(&app), &asset.path, start, seconds, false, &stop,
             |value, stage| publish("running", value, Some(stage.into())));
         if let Ok(mut active) = app.state::<EditorJobs>().0.lock() {
             active.remove(&id);

@@ -4,7 +4,7 @@ import { createClipMotionPainter, motionSourceTime } from "./clip-motion";
 import { mediaUrl } from "./desktop";
 import { paintChroma } from "./chroma";
 import { frameClock, frameHistoryNeeded, frameType, paintFrameEffects, resetMemory } from "./frame-effects";
-import type { Asset, Clip } from "./model";
+import type { Asset, Clip, SourceCrop } from "./model";
 
 type Context = CanvasRenderingContext2D | OffscreenCanvasRenderingContext2D;
 
@@ -55,15 +55,26 @@ function reader(asset: Asset, signal: AbortSignal) {
   };
 }
 
-function draw(ctx: Context, picture: HTMLImageElement | HTMLVideoElement | HTMLCanvasElement, fit: string) {
-  const [iw,ih] = picture instanceof HTMLVideoElement ? [picture.videoWidth,picture.videoHeight]
+function draw(ctx: Context, picture: HTMLImageElement | HTMLVideoElement | HTMLCanvasElement, fit: string, crop?: SourceCrop) {
+  const [width,height] = picture instanceof HTMLVideoElement ? [picture.videoWidth,picture.videoHeight]
     : picture instanceof HTMLImageElement ? [picture.naturalWidth,picture.naturalHeight] : [picture.width,picture.height];
   const {width:w,height:h} = ctx.canvas;
   ctx.clearRect(0,0,w,h);
-  if (!iw || !ih) return;
-  if (fit === "stretch") { ctx.drawImage(picture,0,0,w,h); return; }
+  if (!width || !height) return;
+  const left = Math.floor(width * Math.max(0, Math.min(.35, crop?.horizontal ?? 0)));
+  const top = Math.floor(height * Math.max(0, Math.min(.35, crop?.vertical ?? 0)));
+  const iw = width - 2 * left, ih = height - 2 * top;
+  const paint = (x: number, y: number, w: number, h: number) => ctx.drawImage(picture,left,top,iw,ih,x,y,w,h);
+  if (fit === "stretch") { paint(0,0,w,h); return; }
+  if (fit === "blur" && Math.abs(iw/ih - w/h) > 0.005) {
+    const scale = Math.max(w/iw,h/ih) * 1.08;
+    ctx.save();
+    ctx.filter = `blur(${Math.max(1,h/36)}px)`;
+    paint((w-iw*scale)/2,(h-ih*scale)/2,iw*scale,ih*scale);
+    ctx.restore();
+  }
   const scale = (fit === "cover" ? Math.max : Math.min)(w/iw,h/ih);
-  ctx.drawImage(picture,(w-iw*scale)/2,(h-ih*scale)/2,iw*scale,ih*scale);
+  paint((w-iw*scale)/2,(h-ih*scale)/2,iw*scale,ih*scale);
 }
 
 export function makeFrameReader(asset: Asset, assets: Asset[], width: number, height: number, fps: number, size: number) {
@@ -91,7 +102,7 @@ export function makeFrameReader(asset: Asset, assets: Asset[], width: number, he
       paintChroma(keyed,primary.source,clip.chromaKey,size);
       source = keyed;
     }
-    draw(context,source,clip.fit);
+    draw(context,source,clip.fit,clip.sourceCrop);
   }
 
   return {

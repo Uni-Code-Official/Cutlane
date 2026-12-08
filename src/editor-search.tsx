@@ -7,6 +7,7 @@ export type SearchEntry = {
   label: string;
   category: string;
   detail?: string;
+  timeline?: string;
   keywords?: string;
   run: () => void;
 };
@@ -14,21 +15,23 @@ export type SearchEntry = {
 export function EditorSearch({ entries, index = false }: { entries: SearchEntry[]; index?: boolean }) {
   const [query, setQuery] = useState("");
   const [category, setCategory] = useState("");
+  const [timeline, setTimeline] = useState("");
   const [highlight, setHighlight] = useState(0);
   const listId = useId();
+  const timelines = [...new Set(entries.flatMap((item) => item.timeline ? [item.timeline] : []))];
   const categories = [...new Set(entries.map(({ category }) => category))];
   const results = useMemo(() => {
     const text = query.toLocaleLowerCase().trim();
     const tokens = text.split(/\s+/).filter(Boolean);
     const matched = entries.filter((item) => {
-      if (category && item.category !== category) return false;
-      const haystack = `${item.label} ${item.category} ${item.detail ?? ""} ${item.keywords ?? ""}`.toLocaleLowerCase();
+      if (category && item.category !== category || timeline && item.timeline !== timeline) return false;
+      const haystack = `${item.label} ${item.category} ${item.detail ?? ""} ${item.timeline ?? ""} ${item.keywords ?? ""}`.toLocaleLowerCase();
       return tokens.every((token) => haystack.includes(token));
     });
     if (text && !index) matched.sort((a, b) =>
       Number(b.label.toLocaleLowerCase().startsWith(text)) - Number(a.label.toLocaleLowerCase().startsWith(text)));
     return matched;
-  }, [entries, query, category, index]);
+  }, [entries, query, category, index, timeline]);
   const rows = results.slice(0, 100);
   const active = Math.min(highlight, Math.max(0, rows.length - 1));
 
@@ -43,7 +46,7 @@ export function EditorSearch({ entries, index = false }: { entries: SearchEntry[
         <input autoFocus role="combobox" aria-label={index ? "Search timeline" : "Search commands"}
           aria-controls={listId} aria-expanded={true} aria-autocomplete="list"
           aria-activedescendant={rows.length ? `${listId}-${active}` : undefined}
-          placeholder={index ? "Search clips, captions, effects or markers…" : "Search commands, clips or presets…"}
+          placeholder={index ? "Search clips, effects, markers or transcripts…" : "Search commands, clips or presets…"}
           value={query} onChange={(event) => { setQuery(event.currentTarget.value); setHighlight(0); }}
           onKeyDown={(event) => {
             if (event.nativeEvent.isComposing || !rows.length) return;
@@ -56,6 +59,11 @@ export function EditorSearch({ entries, index = false }: { entries: SearchEntry[
             }
           }} />
       </label>
+      {index && timelines.length > 1 && <Select aria-label="Search timelines" value={timeline}
+        onChange={(value) => { setTimeline(value); setHighlight(0); }}>
+        <option value="">All timelines</option>
+        {timelines.map((name) => <option key={name}>{name}</option>)}
+      </Select>}
       {index && <Select aria-label="Timeline entry type" value={category} onChange={(next) => { setCategory(next); setHighlight(0); }}>
         <option value="">All entries</option>
         {categories.map((name) => <option key={name}>{name}</option>)}
@@ -64,9 +72,9 @@ export function EditorSearch({ entries, index = false }: { entries: SearchEntry[
     <div role="listbox" aria-label={index ? "Timeline results" : "Command results"} className="editor-search-results" id={listId}>
       {rows.map((item, i) => <button key={item.id} id={`${listId}-${i}`} role="option"
         aria-selected={i === active} tabIndex={-1} onMouseMove={() => setHighlight(i)} onClick={item.run}>
-        <span title={item.label}>{item.label}</span><small>{item.category}</small>{item.detail && <kbd>{item.detail}</kbd>}
+        <span title={item.label}>{item.label}</span><small>{item.category}{item.timeline ? ` · ${item.timeline}` : ""}</small>{item.detail && <kbd>{item.detail}</kbd>}
       </button>)}
-      {!rows.length && <p className="minor-copy">{query ? "No matches." : "No entries in this timeline."}</p>}
+      {!rows.length && <p className="minor-copy">{query ? "No matches." : "No entries match these filters."}</p>}
     </div>
     {results.length > rows.length && <small className="minor-copy">Showing {rows.length} of {results.length}. Search to narrow results.</small>}
   </div>;

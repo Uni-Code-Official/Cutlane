@@ -82,7 +82,7 @@ export function SpeechPanel({ label, start, length, rate, fps, busy, result, sca
       {result.captions && <>
         {words.some(({ suggestion }) => suggestion) && <button disabled={busy} onClick={() => {
           setMarked(new Set(words.filter(({ suggestion }) => suggestion).map(({ id }) => id)));
-        }}>Mark suggested fillers and repeats</button>}
+        }}>Mark fillers, repeats and false starts</button>}
         {words.length > 0 && <p className="muted">Select words to cut. Preview a sentence with its play button.</p>}
         {blocks && <p className="muted">Drag sentences or use the arrows to change their order.</p>}
         <div className="speech-results">

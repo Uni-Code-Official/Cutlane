@@ -121,7 +121,8 @@ export function createClipMotionPainter() {
         case 29: {const at=local*speed%(n("rest")+.5);x=at<.5?5*px*Math.sin(at*20*tau)*(1-2*at):0;break;}
         case 30: angle=n("angle")*wave;scale(1+.04*Math.abs(wave));break;
         case 31: scale(1+(n("size")/100-1)*(raw<.32?raw/.32:(1-(raw-.32)/.68)**3));break;
-        case 32: x=n("dist")*px*noise(raw*23,seed)*(1-raw)**2;y=x*.52;angle=2*Math.sin(raw*24)*(1-raw);break;
+        case 32: x=n("dist")*px*noise(raw*23,seed)*(1-raw)**2;y=x*.52;angle=2*Math.sin(raw*24)*(1-raw);
+          blur=n("blur")*px*Math.min(1,Math.abs(noise(raw*23+.9,seed)-noise(raw*23,seed))*2)*(1-raw);break;
         case 33: flash=.72*(1-raw)**2;tint=s("tint");scale(1+.05*(1-raw)**2);break;
         case 34: sx=1+n("size")/100*Math.sin(raw*3.4*pi)*(1-raw);sy=1-(sx-1)*.92;break;
         case 35: sx=1+n("size")/100*Math.sin(raw*6*pi)*(1-raw)**2;sy=1+n("size")/100*Math.sin(raw*6*pi+pi*.5)*(1-raw)**2;break;
@@ -134,7 +135,8 @@ export function createClipMotionPainter() {
         case 42: move(1.04*rest);blur=n("blur")*px*Math.sin(pi*raw);break;
         case 43: scale(mix(1,n("size")/100,p));blur=23*px*Math.sin(pi*raw);break;
         case 44: scale(1+.30*p*n("size")/100);special="dolly";break;
-        case 45: x=6*px*n("size")/100*noise(local*3*speed,seed);y=6*px*n("size")/100*noise(local*2.3*speed,seed+19);angle=.6*n("size")/100*noise(local*4*speed,seed+48);break;
+        case 45: x=6*px*n("size")/100*noise(local*3*speed,seed);y=6*px*n("size")/100*noise(local*2.3*speed,seed+19);angle=.6*n("size")/100*noise(local*4*speed,seed+48);
+          blur=n("blur")*px*Math.min(1,Math.abs(noise(local*3*speed+.16,seed)-noise(local*3*speed,seed))*3);break;
         case 46: scale(mix(n("size")/100,1,p));x=8*px*rest*Math.sin(24*raw);break;
         case 47: case 48: special="card";break;
         case 49: special="card";scale(.12+.88*p);angle=n("angle")*rest;break;

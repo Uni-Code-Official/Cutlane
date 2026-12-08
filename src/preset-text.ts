@@ -13,8 +13,8 @@ export type TextVisual = {
   animation?: TitleAnimation;
   style?: (typeof textStyles)[number];
   layout?: "headline";
-  align?: "left";
-  font?: "mono" | "sans";
+  align?: "left" | "center" | "right";
+  font?: "mono" | "sans" | "serif";
   plate?: string;
   boxColor?: string;
   reveal?: (typeof textReveals)[number];
@@ -25,6 +25,11 @@ export type TextVisual = {
   scrollPeriod?: number;
   count?: "timestamp" | "countdown" | "counter";
 };
+
+export function titleFont(font: TextVisual["font"]) {
+  return font === "mono" ? "'Cascadia Mono', Consolas, monospace" : font === "serif"
+    ? "Georgia, 'Times New Roman', serif" : "'Segoe UI', Arial, sans-serif";
+}
 
 export function textParts(content: string, reveal: TextVisual["reveal"]) {
   if (reveal === "lines") return content.match(/[^\n]+(?:\n|$)|\n/g) ?? [];

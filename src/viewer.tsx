@@ -1,6 +1,8 @@
+import { barHeight } from "./letterbox";
 import { effectStyleUsesAudio } from "./effect-styles";
 import { ScenePreview } from "./scene-preview";
 import { frameType } from "./frame-effects";
+import { previewRatio, scaledPreview, useScaledPicture } from "./preview-quality";
 import { useFramePreview } from "./frame-preview";
 import presetEffects from "./preset-effects.json";
 import { ParticlePreview, particleFields } from "./preset-particles";
@@ -11,9 +13,11 @@ import { FringeFilters, fringeLayers, fringeFor } from "./preset-fringe";
 import { SilhouetteFilters, silhouetteFor } from "./preset-silhouette";
 import { ProgramPreview } from "./preset-program-preview";
 import { cutProgram, effectProgram, programCutWeight, programUsesAudio, type ProgramAudio } from "./preset-programs";
-import { audioAt, audioStrength } from "./timeline-signal";
+import { audioAt, audioStrength, previewDucking } from "./timeline-signal";
+import { applyPreviewStrip, previewStrip, releasePreviewStrip, roleOf } from "./audio-mix";
+import { CutAudio } from "./transition-audio";
 import { useLumaCut } from "./luma-cut-preview";
-import { revealText, staggerAlpha, titleAxes, titleFocus, titleMaskStyle, titleStyle } from "./preset-text";
+import { titleFont, revealText, staggerAlpha, titleAxes, titleFocus, titleMaskStyle, titleStyle } from "./preset-text";
 import { titleAnimation, titleMotionMask, titleMotionStyle, typedTitle } from "./title-motion";
 import { TitlePreview } from "./title-preview";
 import { titleTiming } from "./title-timing";
@@ -26,6 +30,7 @@ import { maskAlphaAt, previewMatte } from "./mask";
 import { MaskHandles, type MaskEdit } from "./mask-handles";
 import {
   Fragment,
+  useCallback,
   useEffect,
   useMemo,
   useId,
@@ -104,7 +109,10 @@ function OverlayEffect({ clip, time, width, height, fps, audio }: {
 }
 
 export type ViewerZoom = "fit" | "fill" | "100" | "200";
-export type ViewerGuide = "off" | "grid" | "title" | "social";
+export type ViewerGuide = "off" | "grid" | "title" | "social" | "shorts" | "reels" | "tiktok";
+const viewerSafeZones: Partial<Record<ViewerGuide, string>> = {
+  social: "13% 18% 24% 8%", shorts: "10% 19% 23% 6%", reels: "13% 18% 27% 7%", tiktok: "10% 21% 29% 8%",
+};
 export type ViewerBackground = "black" | "checker" | "color";
 
 type Props = {
@@ -138,7 +146,6 @@ function Stream({
   scrubbing,
   audible,
   visible,
-  proxy,
   transition,
   audioTail,
   outgoingCut,
@@ -156,6 +163,9 @@ function Stream({
   focused,
   sampling,
   bypassGrade,
+  mixLeft,
+  mixRight,
+  smoothAudio,
 }: {
   clip: Clip;
   width: number;
@@ -174,7 +184,6 @@ function Stream({
   scrubbing?: boolean;
   audible: boolean;
   visible: boolean;
-  proxy: boolean;
   transition?: CutTransition;
   audioTail?: number;
   outgoingCut?: CutTransition;
@@ -183,12 +192,21 @@ function Stream({
   focused: boolean;
   sampling: boolean;
   bypassGrade?: boolean;
+  mixLeft: number;
+  mixRight: number;
+  smoothAudio: boolean;
 }) {
   const media = useRef<HTMLMediaElement | null>(null);
+  const attachMedia = useCallback((element: HTMLMediaElement | null) => {
+    if (media.current && media.current !== element) releasePreviewStrip(media.current);
+    media.current = element;
+  }, []);
   const image = useRef<HTMLImageElement>(null);
   const keyedSurface = useRef<HTMLCanvasElement>(null);
   const key = visible && !sampling ? clip.chromaKey : undefined;
-  const previewSize = playing && quality !== "Full" ? 540 : 960;
+  const qualityRatio = previewRatio(quality);
+  const targetSize = Math.round(Math.max(width, height) * qualityRatio);
+  const previewSize = scaledPreview(quality) || quality === "Full" ? targetSize : playing ? 540 : 960;
   const [chromaReady, setChromaReady] = useState(false);
   const previousOffset = useRef(offset);
   const filterId = useId();
@@ -202,6 +220,13 @@ function Stream({
     [clip.grades, bypassGrade],
   );
   const [cors, setCors] = useState(true);
+  const tintFilter = !bypassGrade && !sampling && clip.tint ? (
+    <svg width="0" height="0" aria-hidden="true" className="filter-defs">
+      <filter id={`${filterId}-basic-tint`} colorInterpolationFilters="sRGB">
+        <feComponentTransfer><feFuncG type="linear" slope={1 - clamp(clip.tint, -100, 100) * .002} /></feComponentTransfer>
+      </filter>
+    </svg>
+  ) : null;
   const gradeFilter = grades.length ? (
     <GradeEffects grades={grades} id={filterId} />
   ) : null;
@@ -334,12 +359,17 @@ function Stream({
           quality === "Full" ? 384 : playing ? 192 : 320,
         )
       : undefined;
-  const url = mediaUrl((proxy && !sampling && !key && !asset.alphaVideo && asset.proxy) || asset.path);
+  const nativeAlphaProxy = (asset.alphaVideo && asset.videoCodec === "prores" || asset.videoCodec === "gif") ? asset.proxy : undefined;
+  const previewCopy = quality === "Optimized" ? asset.optimized ?? asset.proxy
+    : quality === "Auto" || scaledPreview(quality) ? asset.proxy ?? asset.optimized
+    : quality === "Proxy" ? asset.proxy : undefined;
+  const url = mediaUrl(nativeAlphaProxy || (!sampling && !key && previewCopy) || asset.path);
   const filters = [
     looks.find((look) => look.id === (sampleLook ?? clip.look))?.css,
     clip.exposure ? `brightness(${1 + clip.exposure * 0.005})` : undefined,
     clip.contrast ? `contrast(${1 + clip.contrast * 0.008})` : undefined,
     clip.saturation ? `saturate(${1 + clip.saturation * 0.01})` : undefined,
+    clip.tint && !sampling && !bypassGrade ? `url("#${filterId}-basic-tint")` : undefined,
     clip.temperature
       ? `sepia(${Math.abs(clip.temperature) * 0.002}) hue-rotate(${clip.temperature < 0 ? 170 : 0}deg)`
       : undefined,
@@ -377,14 +407,16 @@ function Stream({
         element.currentTime = desired;
     }
     if (element.playbackRate !== mediaRate) element.playbackRate = mediaRate;
-    const fadeIn = Math.max(clip.fadeIn, transition?.centered ? 0 : transition?.duration ?? 0);
-    const fadeOut = Math.max(clip.fadeOut, audioTail ?? 0);
+    const protection = smoothAudio ? Math.min(.005, clip.length / 4) : 0;
+    const fadeIn = Math.max(protection, clip.fadeIn, transition?.centered ? 0 : transition?.duration ?? 0);
+    const fadeOut = Math.max(protection, clip.fadeOut, audioTail ?? 0);
     const gain = splitAudio ? 1 : Math.min(
       1,
       fadeIn > 0 ? offset / fadeIn : 1,
       fadeOut > 0 ? (clip.length - offset) / fadeOut : 1,
     );
-    element.volume = holding ? 0 : clamp((clip.volume / 100) * gain, 0, 1);
+    const level = holding ? 0 : clamp((clip.volume / 100) * gain, 0, 2);
+    applyPreviewStrip(element, level * mixLeft, level * mixRight, asset.audio, clip.audioStrip?.channel);
     if (moving && element.paused) void element.play().catch(() => {});
     if (!moving && !element.paused) element.pause();
   }
@@ -433,9 +465,14 @@ function Stream({
     };
   }, [key, url, previewSize]);
 
-  const rasterActive = visible && !sampling && asset.kind !== "audio" && (clip.effects.some(frameType) || !!clip.motions?.length);
+  const rasterActive = visible && !sampling && asset.kind !== "audio" &&
+    (clip.fit === "blur" || !!clip.sourceCrop || clip.effects.some(frameType) || !!clip.motions?.length);
   const raster = useFramePreview(asset,projectAssets,clip,frozen ? Math.max(0,freezeAt-1/fps) : local,
-    rasterActive,width,height,fps,playing,audio,reducedMotion);
+    rasterActive,width,height,fps,playing,audio,reducedMotion,
+    scaledPreview(quality) || quality === "Full" ? targetSize : 480);
+  const reducedPicture = useScaledPicture(media, image,
+    scaledPreview(quality) && visible && !sampling && !key && !rasterActive && asset.kind !== "audio",
+    qualityRatio, width, height, url);
   const transitionMask = !sampling && cut?.mode === "mask" && transition && progress < 1
     ? cutMask(transition.kind, cut, progress)
     : undefined;
@@ -450,7 +487,7 @@ function Stream({
     maskSize: images.length ? "100% 100%" : undefined,
     maskComposite: images.length > 1 ? "intersect" : undefined,
     filter: !sampling && filters ? filters : undefined,
-    objectFit: clip.fit === "stretch" ? "fill" as const : clip.fit,
+    objectFit: clip.fit === "stretch" ? "fill" as const : clip.fit === "blur" ? "contain" as const : clip.fit,
     visibility: visible ? ("visible" as const) : ("hidden" as const),
   };
   const background = !sampling && visible && effectBackground(clip.effects);
@@ -472,7 +509,7 @@ function Stream({
       time={progress * (transition?.duration ?? 0)} fps={fps} width={width} height={height} audio={audio} />}
   </>;
   const visibleKey = key && chromaReady;
-  const sourceStyle = (visibleKey || raster.ready) ? { ...style, visibility: "hidden" as const } : style;
+  const sourceStyle = (visibleKey || raster.ready || reducedPicture.ready) ? { ...style, visibility: "hidden" as const } : style;
   const rasterOutput = rasterActive && <canvas
     ref={raster.surface}
     className={`viewer-layer ${focused ? "viewer-selected" : ""}`}
@@ -480,6 +517,10 @@ function Stream({
     data-view-key={raster.ready ? hitKey : undefined}
     aria-label="Frame effect preview"
   />;
+  const scaledOutput = scaledPreview(quality) && visible && !sampling && !key && !rasterActive && asset.kind !== "audio" &&
+    <canvas ref={reducedPicture.output} className={`viewer-layer ${focused ? "viewer-selected" : ""}`}
+      style={reducedPicture.ready ? style : { ...style, visibility: "hidden" }}
+      data-view-key={reducedPicture.ready ? hitKey : undefined} aria-label={`${quality} resolution preview`} />;
   const keyedOutput = key && (
     <canvas
       ref={keyedSurface}
@@ -492,14 +533,14 @@ function Stream({
   if (asset.kind === "image")
     return visible ? (
       <>
-        {gradeFilter}
+        {gradeFilter}{tintFilter}
         {transitionFilters}
         {glowFilters}
         {deformation}
         {dip}
         <img
           className={`viewer-layer ${focused ? "viewer-selected" : ""}`}
-          data-view-key={visibleKey || raster.ready ? undefined : hitKey}
+          data-view-key={visibleKey || raster.ready || reducedPicture.ready ? undefined : hitKey}
           data-chroma-source={sampling || undefined}
           ref={image}
           draggable={false}
@@ -510,7 +551,7 @@ function Stream({
           alt=""
         />
         {keyedOutput}
-        {rasterOutput}
+        {rasterOutput}{scaledOutput}
         {effectOverlay}
         {particleOverlay}
         {programOverlay}
@@ -520,17 +561,17 @@ function Stream({
     return audible ? (
       <audio
         src={url}
+        crossOrigin={cors ? "anonymous" : undefined}
+        onError={() => setCors(false)}
         preload="auto"
-        ref={(element) => {
-          media.current = element;
-        }}
+        ref={attachMedia}
         onLoadedMetadata={() => synchronize(true)}
       />
     ) : null;
   if (!visible && !audible) return null;
   return (
     <>
-      {gradeFilter}
+      {gradeFilter}{tintFilter}
       {transitionFilters}
       {glowFilters}
       {deformation}
@@ -547,13 +588,11 @@ function Stream({
         muted={!audible}
         playsInline
         preload="auto"
-        ref={(element) => {
-          media.current = element;
-        }}
+        ref={attachMedia}
         onLoadedMetadata={() => synchronize(true)}
       />
       {keyedOutput}
-        {rasterOutput}
+        {rasterOutput}{scaledOutput}
       {effectOverlay}
       {particleOverlay}
       {programOverlay}
@@ -583,6 +622,7 @@ export function Viewer({
   pointPicker,
 }: Props) {
   const entries = useMemo(() => renderClips(project), [project]);
+  const duckGain = previewDucking(project, entries, time);
   const signal = entries.some(({ clip, track, from, to, cut, outgoingCut }) => {
     if (track.hidden || time < from || time >= to) return false;
     const driven = [cut, outgoingCut].some((item) => {
@@ -707,7 +747,7 @@ export function Viewer({
         const asset = assets.get(clip.assetId ?? "");
         const ratio =
           asset?.width && asset.height
-            ? asset.width / asset.height
+            ? asset.width * (1 - 2 * (clip.sourceCrop?.horizontal ?? 0)) / (asset.height * (1 - 2 * (clip.sourceCrop?.vertical ?? 0)))
             : width / height;
         const crop = clip.crop ?? 0;
         const halfWidth = Math.min(
@@ -829,6 +869,12 @@ export function Viewer({
                   }
                 : edited;
               const focused = selected === owner && !maskEdit && !playing;
+              if (track.kind === "effect" && clip.letterbox) {
+                const height = barHeight(project.width, project.height, clip.length, offset, clip.letterbox);
+                return track.hidden ? null : <div key={key} className="viewer-effect cinematic-bars" aria-hidden="true">
+                  <i style={{ height: `${height}%` }} /><i style={{ height: `${height}%` }} />
+                </div>;
+              }
               if (track.kind === "effect") {
                 return track.hidden ? null : <OverlayEffect key={key} clip={clip} time={time} width={project.width}
                   height={project.height} fps={project.fps} audio={signal} />;
@@ -891,7 +937,7 @@ export function Viewer({
                       color: ink,
                       WebkitTextStroke: clip.textOutline ? "0.045em #000" : undefined,
                       background: clip.textBox ? visual?.boxColor ?? "#000b" : undefined,
-                      fontFamily: visual?.font === "mono" ? "'Cascadia Mono', Consolas, monospace" : undefined,
+                      fontFamily: titleFont(visual?.font),
                       textAlign: visual?.align ?? (prefixReveal ? "left" : undefined),
                       fontSize: `${clip.fontSize}cqh`,
                       transform: `translate(${prefixReveal ? "-30cqw" : "-50%"},-50%) rotate(${pose.rotation}deg) scale(${width * pose.scale / 100},${height * pose.scale / 100})`,
@@ -929,10 +975,13 @@ export function Viewer({
               }
               const asset = assets.get(clip.assetId ?? "");
               if (!asset) return null;
+              const mix = previewStrip(project, clip, track, entry.audioOwner, entry.inheritedAudioRole, offset);
+              const duck = roleOf(clip, track, entry.inheritedAudioRole) === "music" ? duckGain : 1;
               const cutStart=clip.start-(cut?.centered ? cut.duration/2 : 0);
               const sceneActive=!picking && !track.hidden && cut && cutScene(cut.kind) && time>=Math.max(cutStart,entry.from)
                 && time<Math.min(cutStart+cut.duration,entry.to);
               return <Fragment key={key}>
+                {cut?.whoosh && <CutAudio entry={entry} time={time} project={project} playing={playing} rate={playbackRate} />}
                 <Stream
                   key={key}
                   hitKey={key}
@@ -944,11 +993,13 @@ export function Viewer({
                   offset={offset}
                   playing={playing}
                   playbackRate={playbackRate}
+                  mixLeft={mix.left * duck}
+                  mixRight={mix.right * duck}
+                  smoothAudio={!!project.audioMix?.smoothEdges}
                   scrubbing={scrubbing}
                   visible={track.kind === "video" && !track.hidden && time >= entry.from && time < entry.to}
                   audible={!track.muted && asset.audio && (!entry.audioWindow || time >= entry.audioWindow.from && time < entry.audioWindow.to)}
                   splitAudio={!!entry.audioWindow && (offset < 0 || offset >= clip.length)}
-                  proxy={quality !== "Full"}
                   transition={cut}
                   projectAssets={project.assets}
                   reducedMotion={project.reduceClipMotion}
@@ -970,7 +1021,7 @@ export function Viewer({
         )}
         {guide !== "off" && !picking && !pointPicker && <div aria-hidden="true" className={`viewer-guide viewer-guide-${guide}`}>
           {guide === "title" && <><i /><i /></>}
-          {guide === "social" && <i />}
+          {viewerSafeZones[guide] && <i className="viewer-safe-zone" style={{ inset: viewerSafeZones[guide] }} />}
         </div>}
         {colorPicker && (
           <div className="chroma-picker-guide">

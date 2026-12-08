@@ -1,33 +1,49 @@
 import { Brackets, Plus, X } from "lucide-react";
 import { useEffect, useImperativeHandle, useRef, useState, type PointerEvent, type Ref } from "react";
 import { mediaUrl } from "./desktop";
-import { clamp, roundTime, timecode, type Asset, type EditRange, type Track } from "./model";
+import { clamp, roundTime, timecode, type Asset, type EditRange, type SourceSubclip, type Track } from "./model";
 
 export type SourceEdit = (mode: "insert" | "overwrite") => boolean;
 
-export function SourceViewer({ asset, fps, jump, playing, pauseProgram, close, add, drag, reveal, ignoreClick, tracks, edit, editRef }: {
+export function SourceViewer({ asset, fps, jump, playing, pauseProgram, close, add, drag, reveal, ignoreClick, tracks, audioTracks, edit, editRef, fourPoint, saveSubclip, deleteSubclip }: {
   asset: Asset; fps: number; jump?: { time: number }; playing: boolean; pauseProgram: () => void; close: () => void;
   reveal?: (time: number) => void; ignoreClick: () => boolean;
   add: (range?: EditRange) => void; drag: (event: PointerEvent<HTMLButtonElement>, range?: EditRange) => void;
-  tracks: Track[]; editRef: Ref<SourceEdit>; edit: (track: Track, mode: "insert" | "overwrite", range?: EditRange) => void;
+  tracks: Track[]; audioTracks: Track[]; editRef: Ref<SourceEdit>;
+  fourPoint?: (track: Track, mode: "fit" | "ripple", range: EditRange) => void;
+  saveSubclip: (name: string, range: EditRange) => void;
+  deleteSubclip: (id: string) => void;
+  edit: (track: Track, mode: "insert" | "overwrite", range?: EditRange, audio?: Track, channel?: "stereo" | "left" | "right") => void;
 }) {
   const media = useRef<HTMLMediaElement | null>(null);
   const [current, setCurrent] = useState(0);
-  const [markIn, setIn] = useState<number>();
-  const [markOut, setOut] = useState<number>();
+  const [markIn, setIn] = useState(asset.initialRange?.start);
+  const [markOut, setOut] = useState(asset.initialRange?.end);
   const [unavailable, setUnavailable] = useState(false);
   const [targetId, setTargetId] = useState("");
+  const [audioId, setAudioId] = useState("");
+  const [channel, setChannel] = useState<"stereo" | "left" | "right">("stereo");
+  const audioTarget = audioTracks.find(({ id }) => id === audioId);
+  const [named, setNamed] = useState("");
+  const [subclipName, setSubclipName] = useState("");
   const target = tracks.find(({ id }) => id === targetId) ?? tracks[0];
-  const url = mediaUrl(asset.path);
+  const url = mediaUrl(((asset.alphaVideo && asset.videoCodec === "prores" || asset.videoCodec === "gif") && asset.proxy) || asset.optimized || asset.path);
   const frameRate = asset.fps ? clamp(Math.round(asset.fps), 1, 120) : fps;
   const minimum = Math.min(asset.duration, 1 / fps);
   const start = markIn ?? 0, end = markOut ?? asset.duration;
   const marked = markIn !== undefined || markOut !== undefined;
   const range = marked ? { start, end } : undefined;
+  function loadSubclip(item: SourceSubclip | undefined) {
+    if (!item) return;
+    setIn(clamp(item.start, 0, Math.max(0, asset.duration - minimum)));
+    setOut(clamp(item.end, Math.min(asset.duration, item.start + minimum), asset.duration));
+    setNamed(item.id);
+    seek(item.start);
+  }
 
   const apply: SourceEdit = (mode) => {
     if (!target || unavailable || !url) return false;
-    edit(target, mode, range);
+    edit(target, mode, range, audioTarget, channel);
     return true;
   };
   useImperativeHandle(editRef, () => apply);
@@ -65,6 +81,29 @@ export function SourceViewer({ asset, fps, jump, playing, pauseProgram, close, a
           <span>{timecode(current, frameRate)}</span>
         </div>
         {marked && <small>{timecode(start, frameRate)} – {timecode(end, frameRate)}</small>}
+        {!!asset.sourceRanges?.length && <label>Subclip
+          <select aria-label="Saved subclip" value={named} onChange={(event) => {
+            const id = event.target.value;
+            setNamed(id);
+            loadSubclip(asset.sourceRanges?.find((item) => item.id === id));
+          }}>
+            <option value="">Source range</option>
+            {asset.sourceRanges.map((item) => <option key={item.id} value={item.id}>{item.name}</option>)}
+          </select>
+          {named && <button type="button" onClick={() => { deleteSubclip(named); setNamed(""); }}>Remove</button>}
+        </label>}
+        {range && end - start >= minimum - 0.00001 && <form className="source-subclip" onSubmit={(event) => {
+          event.preventDefault();
+          const name = subclipName.trim();
+          if (!name) return;
+          saveSubclip(name, range);
+          setSubclipName("");
+        }}>
+          <input aria-label="Subclip name" placeholder="Subclip name" maxLength={70} value={subclipName}
+            onChange={(event) => setSubclipName(event.target.value)} />
+          <button type="submit" disabled={!subclipName.trim()}>Save subclip</button>
+        </form>}
+
       </>}
       <button className="subtle" disabled={unavailable || !url} title="Click to add or drag onto the timeline"
         onPointerDown={(event) => drag(event, range)} onClick={() => { if (!ignoreClick()) add(range); }}>
@@ -75,8 +114,26 @@ export function SourceViewer({ asset, fps, jump, playing, pauseProgram, close, a
         <select aria-label="Source edit target" value={target.id} onChange={(event) => setTargetId(event.currentTarget.value)}>
           {tracks.map(({ id, name }) => <option key={id} value={id}>{name}</option>)}
         </select>
+        {audioTracks.length > 0 && <label>Source audio
+          <select value={audioTarget?.id ?? ""} onChange={(event) => setAudioId(event.currentTarget.value)}>
+            <option value="">Keep with picture</option>
+            {audioTracks.map(({ id, name }) => <option key={id} value={id}>{name}</option>)}
+          </select>
+        </label>}
+        {audioTarget && <label>Audio channels
+          <select value={channel} onChange={(event) => setChannel(event.currentTarget.value === "left"
+            ? "left" : event.currentTarget.value === "right" ? "right" : "stereo")}>
+            <option value="stereo">Original channels</option>
+            <option value="left">Left only</option>
+            <option value="right">Right only</option>
+          </select>
+        </label>}
         <button disabled={unavailable || !url} onClick={() => apply("insert")}>Insert</button>
         <button disabled={unavailable || !url} onClick={() => apply("overwrite")}>Overwrite</button>
+        {fourPoint && range && <>
+          <button disabled={unavailable || !url} onClick={() => fourPoint(target, "fit", range)}>Fit to timeline In/Out</button>
+          <button disabled={unavailable || !url} onClick={() => fourPoint(target, "ripple", range)}>Ripple replace In/Out</button>
+        </>}
       </details>}
       {reveal && <button className="subtle" onClick={() => reveal(current)}>Reveal on timeline</button>}
     </div>

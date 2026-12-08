@@ -223,4 +223,4 @@ jobs:
             exit 1
           fi
           gh release create "v$version" windows-setup/*-setup.exe --target "$GITHUB_SHA" \
-            --title "Cutlane $version" --notes 'Adds J/K/L playback, cross-project cut and paste, freeze frames, microphone voice-over, and delivery workflow improvements.'
+            --title "Cutlane $version" --notes 'Adds professional trim tools, saved subclips, subtitle review, 10-bit export, audio stems, and an export queue.'

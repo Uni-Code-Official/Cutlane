@@ -22,12 +22,16 @@ export function Select({
   onChange,
   children,
   menuMinWidth = 132,
+  disabled,
+  onOptionContext,
   "aria-label": label,
 }: {
   value: string | number;
   onChange: (value: string) => void;
   children: ReactNode;
   menuMinWidth?: number;
+  disabled?: boolean;
+  onOptionContext?: (value: string) => void;
   "aria-label"?: string;
 }) {
   const options = Children.toArray(children)
@@ -181,6 +185,7 @@ export function Select({
         className="select-trigger"
         ref={trigger}
         role="combobox"
+        disabled={disabled}
         aria-label={label}
         aria-expanded={!!open}
         aria-controls={open ? id : undefined}
@@ -215,6 +220,11 @@ export function Select({
                 onPointerMove={() => !option.disabled && setActive(index)}
                 onPointerDown={(event) => event.preventDefault()}
                 onClick={() => choose(index)}
+                onContextMenu={onOptionContext && !option.disabled ? (event) => {
+                  event.preventDefault();
+                  setOpen(undefined);
+                  onOptionContext(option.value);
+                } : undefined}
               >
                 <span>{option.children}</span>
                 {selected === index && <Check size={13} />}

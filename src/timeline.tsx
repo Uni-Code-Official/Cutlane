@@ -26,11 +26,14 @@ import {
 } from "react";
 import { createPortal } from "react-dom";
 import { mediaUrl } from "./desktop";
+import { AudioEnvelopeCurve } from "./audio-envelope";
+import type { AudioEnvelope } from "./audio-mix";
 import { trimClipEdge } from "./editor-tools";
 import {
   clamp,
   editRange,
   type Marker,
+  type EditRange,
   cutPairs,
   transitionAt,
   durationOf,
@@ -72,6 +75,7 @@ type Props = {
   project: Project;
   current: number;
   selected: ReadonlySet<string>;
+  selectedGaps: EditRange[];
   pps: number;
   setPps: (next: number) => void;
   openCompound: (id: string) => void;
@@ -91,6 +95,7 @@ type Props = {
   selectedTransition: string | null;
   transitionDragging: boolean;
   selectKey: (clip: Clip, time: number) => void;
+  audioEnvelope?: AudioEnvelope;
 };
 const icons = { text: Type, effect: Sparkles, video: Film, audio: Music2 };
 
@@ -98,6 +103,7 @@ export function Timeline({
   project,
   current,
   selected,
+  selectedGaps,
   pps,
   setPps,
   openCompound,
@@ -117,6 +123,7 @@ export function Timeline({
   selectedTransition,
   transitionDragging,
   selectKey,
+  audioEnvelope,
 }: Props) {
   const range = useMemo(() => editRange(project), [project]);
   const scroller = useRef<HTMLDivElement>(null);
@@ -420,6 +427,8 @@ export function Timeline({
         aria-pressed={selected.has(clip.id)}
         aria-hidden={floating || undefined}
         data-media-clip={!floating && clip.assetId ? clip.id : undefined}
+        data-template-slot={!floating && clip.templateSlot ? clip.id : undefined}
+        data-empty-slot={!!clip.templateSlot && !clip.assetId || undefined}
         data-box-clip={floating ? undefined : clip.id}
         data-visual-clip={
           track.kind === "video" && !track.locked && !floating
@@ -487,6 +496,10 @@ export function Timeline({
           {clip.label}
         </div>
         {track.kind === "audio" && <Wave peaks={asset?.peaks} />}
+        {audioEnvelope && asset?.audio && !floating && !track.locked && selected.has(clip.id) && tileWidth >= 22 &&
+          <AudioEnvelopeCurve key={audioEnvelope} channel={audioEnvelope} points={clip.audioAutomation?.[audioEnvelope]}
+            current={current - clip.start} length={clip.length} fps={project.fps}
+            onChange={(points) => change(clip, { ...clip, audioAutomation: { ...clip.audioAutomation, [audioEnvelope]: points } })} />}
         {!floating &&
           clip.keys
             .filter((key) => key.at < clip.length)
@@ -550,6 +563,8 @@ export function Timeline({
                 }}
               />
             )}
+            {selectedGaps.map((gap) => <i aria-hidden="true" className="timeline-selected-gap" key={gap.start}
+              style={{ left: gap.start * pps, width: (gap.end - gap.start) * pps }} />)}
             {(["rangeIn", "rangeOut"] as const).map(
               (point) =>
                 project[point] != null && (
@@ -569,11 +584,12 @@ export function Timeline({
                 key={marker.id}
                 className="timeline-marker"
                 style={{ left: marker.at * pps, background: marker.color }}
-                title={`${marker.name} · double-click to edit`}
+                title={`${marker.name} · double-click or right-click to edit`}
                 aria-label={`Marker: ${marker.name}`}
                 onPointerDown={(event) => event.stopPropagation()}
                 onClick={() => seek(marker.at)}
                 onDoubleClick={() => editMarker(marker)}
+                onContextMenu={(event) => { event.preventDefault(); editMarker(marker); }}
                 onKeyDown={(event) => {
                   if (event.key === "F2") {
                     event.stopPropagation();

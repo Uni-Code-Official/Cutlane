@@ -40,6 +40,7 @@ impl ProjectDocument {
 
 fn asset_paths_mut(asset: &mut Asset) -> impl Iterator<Item = &mut PathBuf> {
     std::iter::once(&mut asset.path).chain(asset.poster.iter_mut()).chain(asset.proxy.iter_mut())
+        .chain(asset.optimized.iter_mut())
 }
 
 fn asset_relative_path(path: &Path) -> bool {
@@ -61,6 +62,12 @@ pub fn read(file: &Path) -> Result<ProjectDocument> {
             if !asset_relative_path(path) { return Err("Invalid relative media path in this project.".into()); }
             *path = parent.join(&*path);
         }
+        if asset.proxy.as_ref().is_some_and(|path| !path.is_file()) {
+            asset.proxy = None;
+        }
+        if asset.optimized.as_ref().is_some_and(|path| !path.is_file()) {
+            asset.optimized = None;
+        }
     }
     Ok(document)
 }
@@ -78,7 +85,8 @@ pub fn write(file: &Path, mut document: ProjectDocument) -> Result<()> {
     let mut temp = tempfile::NamedTempFile::new_in(parent).map_err(str_error)?;
     let mut writer = BufWriter::new(temp.as_file_mut());
     let stored = FileProject { project: document.project, history: document.history };
-    serde_json::to_writer(&mut writer, &stored).map_err(str_error)?;
+    serde_json::to_writer_pretty(&mut writer, &stored).map_err(str_error)?;
+    writer.write_all(b"\n").map_err(str_error)?;
     writer.flush().map_err(str_error)?;
     drop(writer);
     temp.as_file().sync_all().map_err(str_error)?;
@@ -121,6 +129,7 @@ pub fn collect(mut document: ProjectDocument, destination: &Path, name: &str) ->
         asset.poster = asset.poster.as_ref().filter(|path| path.is_file())
             .map(|path| collect_file(path, &media, &mut copied)).transpose()?;
         asset.proxy = None;
+        asset.optimized = None;
     }
     let filename = format!("{name}.cutlane");
     write(&temp.path().join(&filename), document)?;
@@ -146,11 +155,16 @@ mod tests {
         let work = tempfile::tempdir().unwrap();
         let file = work.path().join("test.cutlane");
         fs::write(&file, serde_json::to_vec(&project()).unwrap()).unwrap();
-        assert!(read(&file).unwrap().history.is_none());
-        write(&file, ProjectDocument { project: project(), history: Some(SavedHistory { assets: vec![],
+        let legacy = read(&file).unwrap();
+        assert!(legacy.history.is_none());
+        assert_eq!(legacy.project.review_status, None);
+        let mut approved = legacy.project;
+        approved.review_status = Some(crate::media::ReviewStatus::Approved);
+        write(&file, ProjectDocument { project: approved, history: Some(SavedHistory { assets: vec![],
             snapshots: serde_json::from_value(json!({"version":1,"past":[{"name":"before"}],"future":[{"name":"after"}]})).unwrap() }) }).unwrap();
         let doc = read(&file).unwrap();
         assert_eq!(doc.project.name, "Test project");
+        assert_eq!(doc.project.review_status, Some(crate::media::ReviewStatus::Approved));
         assert_eq!(doc.history.unwrap().snapshots["future"][0]["name"], "after");
         let old: Project = serde_json::from_reader(fs::File::open(file).unwrap()).unwrap();
         assert_eq!(old.name, "Test project");

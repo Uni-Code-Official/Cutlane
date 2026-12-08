@@ -1,0 +1,84 @@
+import { useRef, useState, type PointerEvent } from "react";
+import { envelopeBounds, readEnvelope, type AudioEnvelope, type AudioPoint } from "./audio-mix";
+import { clamp, roundTime } from "./model";
+
+export function AudioEnvelopeCurve({ channel, points = [], current, length, fps, onChange }: {
+  channel: AudioEnvelope;
+  points?: AudioPoint[];
+  current: number;
+  length: number;
+  fps: number;
+  onChange: (points: AudioPoint[]) => void;
+}) {
+  const [draft, setDraft] = useState<AudioPoint[]>();
+  const drag = useRef<{ pointer: number; points: AudioPoint[] }>(null);
+  const { min, max, fallback, label } = envelopeBounds[channel];
+  const selectedTime = clamp(roundTime(current, fps), 0, length);
+  const timeStep = Math.max(1 / fps, length / 60);
+  const valueAt = (at: number) => readEnvelope(draft ?? points, at, fallback);
+  const curve = [
+    { at: 0, value: valueAt(0) },
+    ...(draft ?? points).filter(({ at }) => at > 0 && at < length),
+    { at: length, value: valueAt(length) },
+  ];
+  const y = (value: number) => 4 + 24 * (max - value) / (max - min);
+  const line = curve.map(({ at, value }) => `${1000 * at / length},${y(value)}`).join(" ");
+
+  function insert(rows: AudioPoint[], at: number, value: number) {
+    const replaced = rows.filter((point) => Math.abs(point.at - at) > timeStep * .7);
+    return [...replaced, { at, value }].sort((a, b) => a.at - b.at).slice(0, 64);
+  }
+
+  function draw(event: PointerEvent<HTMLDivElement>) {
+    const gesture = drag.current;
+    if (!gesture || gesture.pointer !== event.pointerId) return;
+    const bounds = event.currentTarget.getBoundingClientRect();
+    const x = clamp((event.clientX - bounds.left) / bounds.width, 0, 1);
+    const at = Math.min(length, Math.round(x * length / timeStep) * timeStep);
+    const vertical = (event.clientY - bounds.top) / bounds.height;
+    const fraction = clamp((32 * vertical - 4) / 24, 0, 1);
+    gesture.points = insert(gesture.points, at, Math.round(max - fraction * (max - min)));
+    setDraft(gesture.points);
+  }
+
+  return <div className="audio-envelope" role="slider" tabIndex={0} aria-label={label}
+    aria-valuemin={min} aria-valuemax={max} aria-valuenow={Math.round(valueAt(selectedTime))}
+    title={`${label} · drag to draw, Alt-click to remove a point`}
+    onPointerDown={(event) => {
+      if (event.button !== 0) return;
+      event.stopPropagation();
+      if (event.altKey) {
+        const bounds = event.currentTarget.getBoundingClientRect();
+        const at = length * (event.clientX - bounds.left) / bounds.width;
+        onChange(points.filter((point) => Math.abs(point.at - at) > timeStep));
+        return;
+      }
+      event.currentTarget.setPointerCapture(event.pointerId);
+      drag.current = { pointer: event.pointerId, points };
+      draw(event);
+    }}
+    onPointerMove={(event) => { if (drag.current) { event.stopPropagation(); draw(event); } }}
+    onPointerUp={(event) => {
+      if (drag.current?.pointer !== event.pointerId) return;
+      event.stopPropagation();
+      onChange(drag.current.points);
+      drag.current = null;
+      setDraft(undefined);
+    }}
+    onLostPointerCapture={(event) => { event.stopPropagation(); drag.current = null; setDraft(undefined); }}
+    onDoubleClick={(event) => event.stopPropagation()}
+    onKeyDown={(event) => {
+      const delta = event.key === "ArrowUp" ? 5 : event.key === "ArrowDown" ? -5 : 0;
+      if (!delta && event.key !== "Delete") return;
+      event.preventDefault();
+      event.stopPropagation();
+      onChange(delta ? insert(points, selectedTime, clamp(valueAt(selectedTime) + delta, min, max))
+        : points.filter((point) => Math.abs(point.at - selectedTime) > timeStep));
+    }}>
+    <svg viewBox="0 0 1000 32" preserveAspectRatio="none" aria-hidden="true">
+      <polyline points={line} vectorEffect="non-scaling-stroke" />
+    </svg>
+    {(draft ?? points).map((point, index) => <span key={index} aria-hidden="true"
+      style={{ left: `${100 * point.at / length}%`, top: `${100 * y(point.value) / 32}%` }} />)}
+  </div>;
+}
