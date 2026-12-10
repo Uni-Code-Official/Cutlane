@@ -19,19 +19,54 @@ jobs:
   check-presets:
     name: Check presets and document text animations
     runs-on: ubuntu-24.04
+    permissions:
+      actions: read
+      contents: read
     outputs:
       complete: ${{ steps.coverage.outputs.complete }}
+      windows-run: ${{ steps.built.outputs.run-id }}
     steps:
       - uses: actions/checkout@v6
         with:
+          fetch-depth: 0
           persist-credentials: false
       - id: coverage
         run: python3 scripts/preset_sources.py --github-output
+      - name: Find a verified Windows build for a preset-publisher retry
+        id: built
+        if: github.event_name == 'push' && startsWith(github.ref, 'refs/heads/release/cutlane-')
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          PREVIOUS_SHA: ${{ github.event.before }}
+        run: |
+          set -euo pipefail
+          if [[ ! "$PREVIOUS_SHA" =~ ^[0-9a-f]{40}$ ]] || ! git cat-file -e "$PREVIOUS_SHA^{commit}" 2>/dev/null; then
+            exit 0
+          fi
+          if ! git diff --quiet "$PREVIOUS_SHA" "$GITHUB_SHA" -- . \
+              ':(exclude).github/workflows/build-windows.yml' \
+              ':(exclude)scripts/build-presets.py' ':(exclude)scripts/preset_sources.py'; then
+            exit 0
+          fi
+          runs="$(gh api -X GET "repos/$GH_REPO/actions/workflows/build-windows.yml/runs" \
+            -f head_sha="$PREVIOUS_SHA" -f branch="$GITHUB_REF_NAME" -f event=push -f status=completed \
+            --jq '.workflow_runs[].id')"
+          for run in $runs; do
+            verified="$(gh api "repos/$GH_REPO/actions/runs/$run/jobs" --jq \
+              '.jobs[] | select(.name == "Build Windows x64 executable and installer" and .conclusion == "success") | .id')"
+            if [[ -z "$verified" ]]; then continue; fi
+            setup="$(gh api "repos/$GH_REPO/actions/runs/$run/artifacts" --jq \
+              '.artifacts[] | select(.name == "Cutlane-Windows-x64-Setup" and .expired == false) | .id')"
+            if [[ -z "$setup" ]]; then continue; fi
+            echo "run-id=$run" >> "$GITHUB_OUTPUT"
+            break
+          done
 
   build-windows:
     name: Build Windows x64 executable and installer
     needs: check-presets
-    if: needs.check-presets.outputs.complete == 'true'
+    if: needs.check-presets.outputs.complete == 'true' && needs.check-presets.outputs.windows-run == ''
     runs-on: windows-2025
     timeout-minutes: 35
 
@@ -180,18 +215,24 @@ jobs:
           retention-days: 14
 
   publish-presets:
-    needs: build-windows
-    if: github.ref == 'refs/heads/main' || (github.event_name == 'push' && startsWith(github.ref, 'refs/heads/release/cutlane-'))
+    needs: [check-presets, build-windows]
+    if: >-
+      !cancelled() &&
+      (github.ref == 'refs/heads/main' || (github.event_name == 'push' && startsWith(github.ref, 'refs/heads/release/cutlane-'))) &&
+      (needs.build-windows.result == 'success' || needs.check-presets.outputs.windows-run != '')
     permissions:
       contents: write
     uses: ./.github/workflows/publish-presets.yml
 
   publish-installer:
     name: Publish the complete Cutlane installer
-    if: github.ref == 'refs/heads/main' || (github.event_name == 'push' && startsWith(github.ref, 'refs/heads/release/cutlane-'))
-    needs: [build-windows, publish-presets]
+    if: >-
+      !cancelled() && needs.publish-presets.result == 'success' &&
+      (github.ref == 'refs/heads/main' || (github.event_name == 'push' && startsWith(github.ref, 'refs/heads/release/cutlane-')))
+    needs: [check-presets, build-windows, publish-presets]
     runs-on: ubuntu-24.04
     permissions:
+      actions: read
       contents: write
     concurrency:
       group: cutlane-complete-installer
@@ -204,6 +245,8 @@ jobs:
         with:
           name: Cutlane-Windows-x64-Setup
           path: windows-setup
+          github-token: ${{ github.token }}
+          run-id: ${{ needs.check-presets.outputs.windows-run || github.run_id }}
       - name: Publish setup
         env:
           GH_TOKEN: ${{ github.token }}

@@ -11,7 +11,7 @@ import subprocess
 
 from PIL import Image, ImageColor, ImageDraw, ImageFilter, ImageFont, ImageOps
 
-from preset_sources import ANIMATED_TRANSITIONS, ROOT, assert_complete, fringe_filter, load_sources, text_motion_profiles
+from preset_sources import ANIMATED_TRANSITIONS, ROOT, assert_complete, catalog_effects, fringe_filter, load_sources, text_motion_profiles
 from canvas_previews import render as render_canvas_previews
 from spatial_effects import spatial_filter
 from print_effect import print_filter
@@ -583,7 +583,7 @@ def build(destination, require_complete=False):
                 if TITLE_MOTION.get(recipe.get("visual", {}).get("animation", {}).get("id", ""), {}).get("renderer") == "canvas"}
     advanced["e252"] = dict(sample="3D TEXT", duration=3.4, size=11, color="#f3cb91",
                             visual=dict(animation=dict(id="x116", options=dict(depth=43))))
-    effect_specs = json.loads((ROOT / "src/preset-effects.json").read_text(encoding="utf-8"))
+    effect_specs = catalog_effects()
     programs = {key: dict(program=True, duration=3.4) for key, spec in effect_specs.items() if spec.get("program")}
     programs.update({key: dict(program=True, cut=True, duration=spec["duration"]) for key, spec in cut_specs.items() if spec.get("program")})
     raster = {key: dict(raster=True) for key, spec in effect_specs.items() if spec.get("frame")}

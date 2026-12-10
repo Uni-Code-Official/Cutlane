@@ -107,6 +107,16 @@ def fringe_filter(fringe, strength="1"):
     ) + ":a='alpha(X,Y)'"
 
 
+EDITOR_EFFECTS = frozenset({
+    "recipe-grain", "luma-key", "difference-key", "track-matte", "secondary-grade", "input-lut", "output-lut",
+})
+
+
+def catalog_effects():
+    effects = json.loads((ROOT / "src/preset-effects.json").read_text(encoding="utf-8"))
+    return {key: effect for key, effect in effects.items() if key not in EDITOR_EFFECTS}
+
+
 def load_sources():
     recipes = json.loads((SOURCE / "recipes.json").read_text(encoding="utf-8"))
     cut_specs = json.loads((ROOT / "src/preset-cuts.json").read_text(encoding="utf-8"))
@@ -149,8 +159,7 @@ def load_sources():
         animation = recipe.get("visual", {}).get("animation")
         if animation and animation["id"] not in title_motion:
             raise ValueError(f"Unknown text animation for {key}: {animation['id']}")
-    effect_specs = json.loads((ROOT / "src/preset-effects.json").read_text(encoding="utf-8"))
-    for key, definition in effect_specs.items():
+    for key, definition in catalog_effects().items():
         if key in recipes["effect"]:
             raise ValueError(f"Duplicate compiled effect: {key}")
         native = [*definition["filters"]]
