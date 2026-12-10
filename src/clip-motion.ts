@@ -28,7 +28,7 @@ function configuration(settings:ClipMotion,time:number,length:number,fps:number)
   const strength=number(settings.strength,100,0,175)/100;
   const speed=number(settings.speed,1,.15,5);
   const delay=number(settings.delay,0,0,length);
-  const duration=Math.max(1/fps,Math.min(length,[39,41].includes(id)?length:profile.duration/speed));
+  const duration=Math.max(1/fps,[39,41].includes(id)?length/speed:Math.min(length,profile.duration/speed));
   const leaving=profile.phase==="exit" && !(id===65 && settings.options?.dir==="Entrance");
   const origin=leaving ? Math.max(0,length-duration-delay) : delay;
   const local=Math.max(0,time-origin);

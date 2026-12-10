@@ -333,6 +333,8 @@ export function ColorWorkspace({
   bypass,
   compare,
   toggleFilmEffect,
+  gallery,
+  addTimelineGrade,
 }: {
   clip?: Clip;
   time: number;
@@ -341,6 +343,8 @@ export function ColorWorkspace({
   bypass: boolean;
   compare: () => void;
   toggleFilmEffect?: (id: keyof typeof filmLookEffects) => void;
+  gallery: () => void;
+  addTimelineGrade?: () => void;
 }) {
   const [stageId, setStageId] = useState("");
   const [channel, setChannel] = useState<Channel>("all");
@@ -350,6 +354,8 @@ export function ColorWorkspace({
       <div className="color-empty">
         <Blend size={27} />
         <p>Select a visual clip or compound on the timeline to grade it.</p>
+        <button onClick={gallery}>Grade gallery</button>
+        {addTimelineGrade && <button onClick={addTimelineGrade}>Add timeline grade</button>}
       </div>
     );
   const grades = clip.grades ?? [];
@@ -399,6 +405,10 @@ export function ColorWorkspace({
         <button onClick={compare} aria-pressed={bypass}>
           {bypass ? "Show grade" : "Bypass preview"}
         </button>
+      </div>
+      <div className="job-actions">
+        <button type="button" onClick={gallery}>Grade gallery</button>
+        {addTimelineGrade && <button type="button" onClick={addTimelineGrade}>Add timeline grade</button>}
       </div>
       <fieldset disabled={locked}>
         {toggleFilmEffect && <details className="export-options">

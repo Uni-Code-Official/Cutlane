@@ -1,4 +1,5 @@
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 
 #[derive(Clone, Deserialize, Serialize)]
 pub struct Geometry {
@@ -15,6 +16,8 @@ pub struct Geometry {
 #[derive(Clone, Deserialize, Serialize)]
 pub struct Key {
     at: f64,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    curves: BTreeMap<String, [f64; 2]>,
     #[serde(flatten)]
     geometry: Geometry,
 }
@@ -68,7 +71,13 @@ pub fn segment(mode: Option<&str>, clock: &str, from: f64, to: f64, a: f64, b: f
     format!("({a:.6}+({:.8})*{blend})", b - a)
 }
 
-fn channel(mask: &Mask, read: fn(&Geometry) -> f64, min: f64, max: f64) -> String {
+pub fn bezier_segment(clock: &str, from: f64, to: f64, a: f64, b: f64, [first, second]: [f64; 2]) -> String {
+    let t = format!("clip(({clock}-{from:.9})/{:.9},0,1)", to - from);
+    let (first, second) = (first.clamp(0.0, 1.0), second.clamp(0.0, 1.0));
+    format!("({a:.6}+({:.8})*(3*pow(1-{t},2)*{t}*{first:.8}+3*(1-{t})*pow({t},2)*{second:.8}+pow({t},3)))", b - a)
+}
+
+fn channel(mask: &Mask, channel: &str, read: fn(&Geometry) -> f64, min: f64, max: f64) -> String {
     let get = |g: &Geometry| read(g).clamp(min, max);
     let mut keys: Vec<_> = mask.keys.iter().filter(|key| key.at >= 0.0).collect();
     keys.sort_by(|a, b| a.at.total_cmp(&b.at));
@@ -79,7 +88,8 @@ fn channel(mask: &Mask, read: fn(&Geometry) -> f64, min: f64, max: f64) -> Strin
         if key.at > at {
             parts.push((
                 key.at,
-                segment(mask.interpolation.as_deref(), "T", at, key.at, value, next),
+                key.curves.get(channel).map_or_else(|| segment(mask.interpolation.as_deref(), "T", at, key.at, value, next),
+                    |handles| bezier_segment("T", at, key.at, value, next, *handles)),
             ));
         }
         at = key.at;
@@ -122,18 +132,18 @@ impl Mask {
 }
 
 fn sample(mask: &Mask, xs: f64, ys: f64) -> String {
-    let x = channel(mask, |g| g.x, -100.0, 200.0);
-    let y = channel(mask, |g| g.y, -100.0, 200.0);
-    let w = channel(mask, |g| g.width, 1.0, 200.0);
+    let x = channel(mask, "x", |g| g.x, -100.0, 200.0);
+    let y = channel(mask, "y", |g| g.y, -100.0, 200.0);
+    let w = channel(mask, "width", |g| g.width, 1.0, 200.0);
     let h = if matches!(mask.shape, Shape::Circle | Shape::Square) {
         w.clone()
     } else {
-        channel(mask, |g| g.height, 1.0, 200.0)
+        channel(mask, "height", |g| g.height, 1.0, 200.0)
     };
-    let rotation = channel(mask, |g| g.rotation, -360.0, 360.0);
-    let feather = channel(mask, |g| g.feather, 0.0, 100.0);
-    let expansion = channel(mask, |g| g.expansion, -100.0, 100.0);
-    let opacity = channel(mask, |g| g.opacity, 0.0, 100.0);
+    let rotation = channel(mask, "rotation", |g| g.rotation, -360.0, 360.0);
+    let feather = channel(mask, "feather", |g| g.feather, 0.0, 100.0);
+    let expansion = channel(mask, "expansion", |g| g.expansion, -100.0, 100.0);
+    let opacity = channel(mask, "opacity", |g| g.opacity, 0.0, 100.0);
     let distance = match mask.shape {
         Shape::Custom => polygon_distance(&mask.points),
         Shape::Split => "ld(4)".to_owned(),
@@ -146,7 +156,7 @@ fn sample(mask: &Mask, xs: f64, ys: f64) -> String {
             "max(ld(4)-ld(6),(abs(ld(3))/ld(5)-ld(4)/(2*ld(6))-.5)*min(ld(5),ld(6)))".to_owned()
         }
         Shape::Square | Shape::Rectangle => {
-            let rounding = channel(mask, |g| g.rounding, 0.0, 100.0);
+            let rounding = channel(mask, "rounding", |g| g.rounding, 0.0, 100.0);
             format!("st(7,min(ld(5),ld(6))*({rounding})/100);st(8,abs(ld(3))-ld(5)+ld(7));\
                 st(9,abs(ld(4))-ld(6)+ld(7));sqrt(pow(max(ld(8),0),2)+pow(max(ld(9),0),2))+min(max(ld(8),ld(9)),0)-ld(7)")
         }
@@ -170,8 +180,8 @@ pub fn expanding(mask: &Mask, duration: f64) -> Mask {
     end.height = 200.0;
     expanding.geometry = start;
     expanding.keys = vec![
-        Key { at:duration*0.64, geometry:mask.geometry.clone() },
-        Key { at:duration, geometry:end },
+        Key { at:duration*0.64, geometry:mask.geometry.clone(), curves: BTreeMap::new() },
+        Key { at:duration, geometry:end, curves: BTreeMap::new() },
     ];
     expanding.interpolation = Some("smooth".into());
     expanding

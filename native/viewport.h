@@ -15,6 +15,9 @@ typedef struct EditorViewStatus {
     uint32_t error;     /* The failing HRESULT as unsigned bits, or zero. */
 } EditorViewStatus;
 
+/* Offscreen D3D11 shader and readback check. Returns an HRESULT as unsigned bits. */
+uint32_t editor_view_warp_check(void);
+
 /* These functions run on the thread that owns the parent HWND. */
 void* editor_view_create(void* parent);
 int32_t editor_view_layout(void* view, int32_t x, int32_t y, int32_t width, int32_t height);

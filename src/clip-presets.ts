@@ -1,3 +1,4 @@
+import type { Grade } from "./grade";
 import { clipMotionProfile, type ClipMotion } from "./clip-motion";
 import type { FrameInput } from "./frame-effects";
 import { keyChannels, type Clip, type Key, type TrackKind } from "./model";
@@ -58,7 +59,9 @@ function validMask(value: unknown): boolean {
     ["add", "intersect", "subtract"].includes(String(value.operation)) &&
     typeof value.inverted === "boolean" && typeof value.enabled === "boolean" &&
     optional(value.interpolation, interpolation) && optional(value.points, (points) => array(points, 48, (point) => coordinates(point, 2, -1000, 1000))) &&
-    array(value.keys, 10_000, (item) => isRecord(item) && number(item.at, 0, 86400) && geometry(item));
+    array(value.keys, 10_000, (item) => isRecord(item) && number(item.at, 0, 86400) && geometry(item) &&
+      optional(item.curves, (curves) => isRecord(curves) && Object.entries(curves).every(([channel, handles]) =>
+        geometryKeys.some((key) => key === channel) && coordinates(handles, 2, 0, 1))));
 }
 
 function validFrameInput(value: unknown): boolean {
@@ -78,7 +81,7 @@ function validFrameInput(value: unknown): boolean {
     });
 }
 
-function validGrade(value: unknown): boolean {
+export function validGrade(value: unknown): value is Grade {
   return isRecord(value) && id(value.id) && typeof value.enabled === "boolean" &&
     coordinates(value.lift, 3, -4, 4) && coordinates(value.gamma, 3, 0.01, 10) && coordinates(value.gain, 3, 0, 10) &&
     ["exposure", "saturation", "hue"].every((key) => number(value[key], -720, 720)) &&

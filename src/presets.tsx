@@ -60,7 +60,7 @@ export function Presets({
   selected?: string;
   targeted: boolean;
   resetFilter: () => void;
-  sample: (id?: string) => void;
+  sample: (entry?: Preset) => void;
   favorites: PresetReference[];
   usage: PresetUsage;
   toggleFavorite: (entry: PresetReference) => void;
@@ -177,8 +177,10 @@ export function Presets({
                   aria-disabled={status === "loading" || status === "unavailable"}
                   title={entry.description ?? label}
                   onPointerDown={(event) => { if (status === "ready") pointer(event, entry); }}
-                  onMouseEnter={() => { if (kind === "filter" && status === "ready") sample(entry.id); }}
+                  onMouseEnter={() => { if (status === "ready") sample(entry); }}
                   onMouseLeave={() => sample()}
+                  onFocus={() => { if (status === "ready") sample(entry); }}
+                  onBlur={() => sample()}
                   onClick={() => { if (status === "ready" || status === "download") choose(entry); }}>
                   <PresetPreview preview={library.preview(entry)} load={library.loadPreview} />
                   {isSelected && <span className="catalog-check"><Check size={12} /></span>}

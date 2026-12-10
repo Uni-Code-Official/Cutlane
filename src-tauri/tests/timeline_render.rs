@@ -49,6 +49,45 @@ fn large_projects_have_no_fixed_media_track_or_clip_limit() {
 }
 
 #[test]
+fn room_reduction_preserves_trim_and_stereo_while_attenuating_multiple_reflections() {
+    let directory = tempfile::tempdir().unwrap();
+    let tools = Ffmpeg::locate(None);
+    let raw = directory.path().join("room.raw");
+    let original = directory.path().join("room.wav");
+    let restored = directory.path().join("restored.wav");
+    let frames = 72_000;
+    let reflections = [(0, 1.0), (85, 0.37), (132, 0.30), (171, 0.24), (216, 0.16), (280, 0.11)];
+    let samples: Vec<_> = (0..frames).map(|frame| {
+        let time = frame as f32 / 48_000.0 - 0.25;
+        let phrase = |t: f32| if (0.0..0.065).contains(&t) {
+            (std::f32::consts::PI * t / 0.065).sin() *
+                ((std::f32::consts::TAU * 440.0 * t).sin() + 0.5 * (std::f32::consts::TAU * 960.0 * t).sin()) * 0.35
+        } else { 0.0 };
+        reflections.iter().map(|(delay, level)| phrase(time - *delay as f32 / 1000.0) * level).sum::<f32>()
+    }).collect();
+    let stereo: Vec<_> = samples.iter().flat_map(|sample| [*sample, sample * 0.5].into_iter().flat_map(f32::to_le_bytes)).collect();
+    std::fs::write(&raw, stereo).unwrap();
+    assert!(media::quiet_cmd(&tools.ffmpeg).args(["-v", "error", "-f", "f32le", "-ar", "48000", "-ac", "2", "-i"])
+        .arg(&raw).args(["-c:a", "pcm_s16le"]).arg(&original).status().unwrap().success());
+    let source = tools.probe(&original, "room".into(), directory.path()).unwrap();
+    let result = media::room_reduction::reduce_room(&tools, &source, 0.15, 0.9, 85, 700, &restored, directory.path()).unwrap();
+    assert!((result.duration - 0.9).abs() < 0.0001);
+    let output = media::quiet_cmd(&tools.ffmpeg).args(["-v", "error", "-i"]).arg(&restored)
+        .args(["-f", "f32le", "pipe:1"]).output().unwrap();
+    assert!(output.status.success());
+    let pcm: Vec<_> = output.stdout.chunks_exact(4).map(|sample| f32::from_le_bytes(sample.try_into().unwrap())).collect();
+    assert_eq!(pcm.len(), 43_200 * 2);
+    let energy = |start: usize, stop: usize, channel: usize| {
+        pcm[start * 2 + channel..stop * 2].iter().step_by(2).map(|sample| sample.powi(2)).sum::<f32>()
+    };
+    let original_energy = |start: usize, stop: usize| samples[start + 7200..stop + 7200].iter().map(|s| s.powi(2)).sum::<f32>();
+    let direct = energy(4800, 7800, 0) / original_energy(4800, 7800);
+    let tail = energy(8800, 22_000, 0) / original_energy(8800, 22_000);
+    assert!(direct > 0.75 && tail < 0.42, "direct energy ratio {direct:.3}, tail ratio {tail:.3}");
+    assert!((energy(4800, 7800, 1) / energy(4800, 7800, 0) - 0.25).abs() < 0.001);
+}
+
+#[test]
 fn top_track_and_wipe_render_in_export() {
     let work = tempfile::tempdir().unwrap();
     let tools = Ffmpeg::locate(None);
@@ -538,6 +577,440 @@ fn preset_shape_and_caption_styles_render_with_lgpl_ffmpeg() {
 }
 
 #[test]
+fn legacy_avi_and_raw_aac_get_compatible_preview_copies() {
+    let work = tempfile::tempdir().unwrap();
+    let tools = Ffmpeg::locate(None);
+    let avi = work.path().join("legacy.avi");
+    let audio = work.path().join("track.aac");
+    assert!(media::quiet_cmd(&tools.ffmpeg)
+        .args(["-v", "error", "-f", "lavfi", "-i", "color=red:s=320x240:r=24:d=1",
+            "-threads", "1", "-c:v", "mpeg4"])
+        .arg(&avi).status().unwrap().success());
+    assert!(media::quiet_cmd(&tools.ffmpeg)
+        .args(["-v", "error", "-f", "lavfi", "-i", "sine=f=420:d=1", "-threads", "1", "-c:a", "aac"])
+        .arg(&audio).status().unwrap().success());
+    let legacy_video = tools.probe(&avi, "legacy".to_owned(), work.path()).unwrap();
+    let avi_copy = tools.proxy(&legacy_video, work.path()).unwrap();
+    assert_eq!(avi_copy.extension().and_then(|ext| ext.to_str()), Some("mp4"));
+    assert!(frame(&tools, "0.25", &avi_copy)[0] > 160);
+    let track = tools.probe(&audio, "raw".to_owned(), work.path()).unwrap();
+    let audio_copy = tools.proxy(&track, work.path()).unwrap();
+    assert_eq!(audio_copy.extension().and_then(|ext| ext.to_str()), Some("m4a"));
+    let decoded = tools.probe(&audio_copy, "compatible".to_owned(), work.path()).unwrap();
+    assert_eq!(decoded.kind, "audio");
+    assert!((decoded.duration - track.duration).abs() < 0.15);
+    assert!(avi.is_file() && audio.is_file());
+}
+
+#[test]
+fn imports_and_decodes_the_common_format_matrix() {
+    let work = tempfile::tempdir().unwrap();
+    let tools = Ffmpeg::locate(None);
+    for (extension, codec, kind) in [
+        ("mp4", "mpeg4", "video"), ("mov", "mpeg4", "video"), ("mkv", "mpeg4", "video"), ("avi", "mpeg4", "video"),
+        ("webm", "libvpx-vp9", "video"), ("mp3", "libmp3lame", "audio"), ("wav", "pcm_s16le", "audio"), ("aac", "aac", "audio"),
+        ("png", "png", "image"), ("jpg", "mjpeg", "image"), ("webp", "libwebp", "image"), ("gif", "gif", "video"),
+    ] {
+        let path = work.path().join(format!("fixture.{extension}"));
+        let mut ffmpeg = media::quiet_cmd(&tools.ffmpeg);
+        ffmpeg.args(["-v", "error", "-f", "lavfi"]);
+        if kind == "audio" {
+            ffmpeg.args(["-i", "sine=frequency=550:duration=0.5", "-c:a", codec]);
+        } else {
+            ffmpeg.args(["-i", "testsrc2=s=320x240:r=12:d=0.5", "-c:v", codec, "-threads", "1"]);
+            if kind == "image" { ffmpeg.args(["-frames:v", "1"]); }
+        }
+        assert!(ffmpeg.arg(&path).status().unwrap().success(), "{extension}");
+        let asset = tools.probe(&path, extension.to_owned(), work.path()).unwrap();
+        assert_eq!(asset.kind, kind, "{extension}");
+        if kind == "audio" {
+            assert!(asset.peaks.is_some(), "{extension}");
+        } else {
+            assert_eq!((asset.width, asset.height), (320, 240), "{extension}");
+            let image = asset.proxy.as_deref().unwrap_or(&path);
+            let decoded = media::quiet_cmd(&tools.ffmpeg).args(["-v", "error", "-i"]).arg(image)
+                .args(["-frames:v", "1", "-threads", "1", "-pix_fmt", "rgb24", "-f", "rawvideo", "pipe:1"])
+                .output().unwrap();
+            assert!(decoded.status.success() && decoded.stdout.iter().any(|pixel| *pixel > 150), "{extension}");
+        }
+    }
+}
+
+#[test]
+fn reverses_audio_and_picture_across_chunk_boundaries() {
+    let work = tempfile::tempdir().unwrap();
+    let tools = Ffmpeg::locate(None);
+    let input = work.path().join("source.mkv");
+    assert!(media::quiet_cmd(&tools.ffmpeg).args([
+        "-v", "error", "-f", "lavfi", "-i", "color=red:s=320x240:r=24:d=4.5",
+        "-f", "lavfi", "-i", "color=blue:s=320x240:r=24:d=4.5",
+        "-f", "lavfi", "-i", r"aevalsrc=if(lt(t\,4.5)\,0.02\,0.8)*sin(2*PI*440*t):s=48000:d=9",
+        "-filter_complex", "[0:v][1:v]concat=n=2:v=1:a=0[v]", "-map", "[v]", "-map", "2:a",
+        "-threads", "2", "-c:v", "mpeg4", "-c:a", "pcm_s16le",
+    ]).arg(&input).status().unwrap().success());
+    let asset = tools.probe(&input, "source".into(), work.path()).unwrap();
+    let output = work.path().join("reverse.mp4");
+    let reverse = tools.reverse_range(&asset, 1.0, 7.0, &output, work.path()).unwrap();
+    assert_eq!(reverse.reversed_from.unwrap().asset_id, "source");
+    assert!((reverse.duration - 7.0).abs() < 0.1);
+    assert!(frame(&tools, "0.1", &output)[2] > 190);
+    assert!(frame(&tools, "6.7", &output)[0] > 190);
+    let energy = |at| {
+        let audio = media::quiet_cmd(&tools.ffmpeg).args(["-v", "error", "-ss", at, "-i"]).arg(&output)
+            .args(["-t", "0.25", "-map", "0:a", "-f", "s16le", "pipe:1"]).output().unwrap();
+        assert!(audio.status.success());
+        audio.stdout.chunks_exact(2).map(|x| i16::from_le_bytes([x[0], x[1]]).unsigned_abs() as u64).sum::<u64>()
+    };
+    assert!(energy("0.5") > energy("6.5") * 8);
+}
+
+#[test]
+fn frame_conversion_exports_optical_flow_and_inverse_telecine() {
+    use media::{export_with_options, DeliveryExtras, ExportOptions, FrameConversion};
+    let work = tempfile::tempdir().unwrap();
+    let tools = Ffmpeg::locate(None);
+    for (name, recipe, filter, conversion) in [
+        ("flow", "testsrc2=s=320x240:r=12:d=1.5", "null", FrameConversion::OpticalFlow),
+        ("blend", "testsrc2=s=320x240:r=12:d=1.5", "null", FrameConversion::FrameBlend),
+        ("pulldown", "testsrc2=s=320x240:r=24000/1001:d=1.5", "telecine=pattern=23", FrameConversion::InverseTelecine),
+    ] {
+        let input = work.path().join(format!("{name}.mkv"));
+        assert!(media::quiet_cmd(&tools.ffmpeg).args([
+            "-v", "error", "-f", "lavfi", "-i", recipe, "-vf", filter, "-c:v", "mpeg4", "-threads", "2",
+        ]).arg(&input).status().unwrap().success());
+        let asset = tools.probe(&input, name.into(), work.path()).unwrap();
+        let fps = if name == "flow" { 30 } else { 24 };
+        let project: Project = serde_json::from_value(json!({
+            "version": 1, "name": "Frame conversion", "width": 320, "height": 240, "fps": fps,
+            "assets": [asset], "tracks": [track("picture", "video")],
+            "clips": [clip("moving", "picture", name, 0.0, 1.25)]
+        })).unwrap();
+        let output = work.path().join(format!("{name}.mp4"));
+        let options = ExportOptions { extras: DeliveryExtras { frame_conversion: conversion, ..Default::default() },
+            ..Default::default() };
+        export_with_options(&tools, &project, &output, "fast", None, &Default::default(),
+            &AtomicBool::new(false), false, options, |_| {}).unwrap();
+        let rate = media::quiet_cmd(&tools.ffprobe).args(["-v", "error", "-select_streams", "v:0",
+            "-show_entries", "stream=r_frame_rate", "-of", "default=nw=1:nk=1"]).arg(&output).output().unwrap();
+        assert_eq!(String::from_utf8_lossy(&rate.stdout).trim(), format!("{fps}/1"));
+        let peaks = ["0.1", "0.8", "1.14"].map(|at| frame(&tools, at, &output).into_iter().max());
+        assert!(peaks.into_iter().all(|peak| peak.is_some_and(|value| value > 160)), "{name}: {peaks:?}");
+    }
+}
+
+#[test]
+fn tagged_hdr_sources_make_rec709_proxies_and_exports() {
+    let work = tempfile::tempdir().unwrap();
+    let tools = Ffmpeg::locate(None);
+    for (name, transfer) in [("pq", "smpte2084"), ("hlg", "arib-std-b67")] {
+        let input = work.path().join(format!("{name}.mkv"));
+        let encoding = format!("zscale=pin=709:min=709:tin=709:p=2020:m=2020_ncl:t={transfer}:npl=100,format=yuv420p10le");
+        assert!(media::quiet_cmd(&tools.ffmpeg).args(["-v", "error", "-f", "lavfi", "-i", "testsrc2=s=320x240:r=24:d=1",
+            "-vf", &encoding, "-c:v", "ffv1", "-color_primaries", "bt2020", "-colorspace", "bt2020nc", "-color_trc", transfer, "-color_range", "tv"])
+            .arg(&input).status().unwrap().success());
+        let asset = tools.probe(&input, name.into(), work.path()).unwrap();
+        assert_eq!(serde_json::to_value(&asset).unwrap()["inputColor"]["signal"], name);
+        let proxy = tools.proxy(&asset, work.path()).unwrap();
+        let project: Project = serde_json::from_value(json!({"version":1,"name":"HDR source","width":320,"height":240,"fps":24,
+            "assets":[asset],"tracks":[track("picture","video")],"clips":[clip("picture","picture",name,0.0,1.0)]})).unwrap();
+        let output = work.path().join(format!("{name}.mp4"));
+        export_project(&tools, &project, &output, "fast", None, &AtomicBool::new(false), |_| {}).unwrap();
+        for file in [proxy, output] {
+            let color = tools.probe(&file, "709".into(), work.path()).unwrap();
+            let tags = media::quiet_cmd(&tools.ffprobe).args(["-v", "error", "-select_streams", "v:0", "-show_entries",
+                "stream=codec_name,color_space,color_transfer,color_primaries,color_range", "-of", "compact"]).arg(&file).output().unwrap();
+            assert_eq!(serde_json::to_value(&color).unwrap()["inputColor"]["signal"], "rec709",
+                "{} {}", file.display(), String::from_utf8_lossy(&tags.stdout));
+            let rgb = frame(&tools, "0.5", &file);
+            assert!(rgb.iter().any(|&sample| sample > 100));
+        }
+    }
+}
+
+#[test]
+fn surround_delivery_preserves_sources_and_routes_selected_channels() {
+    use media::{export_with_options, DeliveryExtras, ExportFormat, ExportOptions};
+    let work = tempfile::tempdir().unwrap();
+    let tools = Ffmpeg::locate(None);
+    let front = work.path().join("front.wav");
+    let rear = work.path().join("rear.wav");
+    for (path, graph) in [
+        (&front, "sine=frequency=440:duration=0.5"),
+        (&rear, "aevalsrc=0|0|0|0|0.35*sin(2*PI*620*t)|0:s=48000:d=0.5:c=5.1"),
+    ] {
+        assert!(media::quiet_cmd(&tools.ffmpeg).args(["-v", "error", "-f", "lavfi", "-i", graph])
+            .arg(path).status().unwrap().success());
+    }
+    let assets = [tools.probe(&front, "voice".into(), work.path()).unwrap(),
+        tools.probe(&rear, "room".into(), work.path()).unwrap()];
+    let mut talk = clip("voice", "center", "voice", 0.0, 0.5);
+    talk["audioStrip"] = json!({"surround": "center"});
+    let project: Project = serde_json::from_value(json!({
+        "version": 1, "name": "5.1 mix", "width": 320, "height": 240, "fps": 24,
+        "assets": assets, "tracks": [track("center", "audio"), track("rear", "audio")],
+        "clips": [talk, clip("room", "rear", "room", 0.5, 0.5)]
+    })).unwrap();
+    let output = work.path().join("surround.wav");
+    let options = ExportOptions { format: ExportFormat::Wav, extras: DeliveryExtras { surround: true, ..Default::default() },
+        ..Default::default() };
+    export_with_options(&tools, &project, &output, "balanced", None, &Default::default(),
+        &AtomicBool::new(false), false, options, |_| {}).unwrap();
+    let probe = media::quiet_cmd(&tools.ffprobe)
+        .args(["-v", "error", "-show_entries", "stream=channel_layout", "-of", "default=nw=1:nk=1"])
+        .arg(&output).output().unwrap();
+    assert_eq!(String::from_utf8_lossy(&probe.stdout).trim(), "5.1");
+    for (at, channel) in [("0.1", 2), ("0.65", 4)] {
+        let result = media::quiet_cmd(&tools.ffmpeg).args(["-v", "error", "-ss", at, "-i"]).arg(&output)
+            .args(["-t", "0.1", "-f", "s16le", "pipe:1"]).output().unwrap();
+        assert!(result.status.success());
+        let mut peaks = [0; 6];
+        for sample in result.stdout.chunks_exact(12) {
+            for i in 0..6 {
+                peaks[i] = peaks[i].max(i16::from_le_bytes([sample[2 * i], sample[2 * i + 1]]).unsigned_abs());
+            }
+        }
+        assert!(peaks[channel] > 500 && peaks.iter().enumerate().all(|(i, amplitude)| i == channel || *amplitude < 100), "{peaks:?}");
+    }
+}
+
+#[test]
+fn selectable_captions_respect_export_range_and_remain_separate_from_picture() {
+    use media::{export_with_options, DeliveryExtras, ExportFormat, ExportOptions, ExportRange};
+    let work = tempfile::tempdir().unwrap();
+    let tools = Ffmpeg::locate(None);
+    let mut cue = clip("caption", "titles", "", 0.5, 1.0);
+    cue["assetId"] = Value::Null;
+    cue["caption"] = json!(true);
+    cue["text"] = json!("Selectable caption");
+    let project: Project = serde_json::from_value(json!({
+        "version": 1, "name": "Caption test", "width": 320, "height": 240, "fps": 24,
+        "assets": [], "tracks": [track("titles", "text")], "clips": [cue]
+    })).unwrap();
+    for (format, codec) in [(ExportFormat::H264, "mov_text"), (ExportFormat::Webm, "webvtt")] {
+        let output = work.path().join(format!("caption.{}", format.extension()));
+        let options = ExportOptions { format, extras: DeliveryExtras {
+            embedded_subtitles: true, author: "Cutlane".into(), keywords: "Travel,Outdoor".into(), ..Default::default()
+        }, ..Default::default() };
+        export_with_options(&tools, &project, &output, "fast", Some(ExportRange { start: 0.75, end: 1.25 }),
+            &Default::default(), &AtomicBool::new(false), false, options, |_| {}).unwrap();
+        let probe = media::quiet_cmd(&tools.ffprobe)
+            .args(["-v", "error", "-select_streams", "s:0", "-show_streams", "-show_format", "-of", "json"])
+            .arg(&output).output().unwrap();
+        let data: Value = serde_json::from_slice(&probe.stdout).unwrap();
+        assert_eq!(data["streams"][0]["codec_name"], codec);
+        let tags = data["format"]["tags"].as_object().unwrap();
+        assert!(tags.iter().any(|(name, value)| name.eq_ignore_ascii_case("keywords") && value == "Travel,Outdoor"), "{tags:?}");
+        let samples = media::quiet_cmd(&tools.ffmpeg).args(["-v", "error", "-i"]).arg(&output)
+            .args(["-map", "0:s:0", "-f", "srt", "pipe:1"]).output().unwrap();
+        assert!(samples.status.success());
+        let srt = String::from_utf8_lossy(&samples.stdout);
+        let times = srt.lines().nth(1).unwrap_or("").split(" --> ").map(|stamp|
+            stamp.strip_prefix("00:00:00,").unwrap_or("").parse::<u32>().unwrap_or(999)).collect::<Vec<_>>();
+        assert!(times.len() == 2 && times[0] <= 10 && times[1].saturating_sub(times[0]) == 500 &&
+            srt.contains("Selectable caption"), "{srt}");
+        assert!(frame(&tools, "0.2", &output).iter().all(|pixel| *pixel < 20));
+    }
+}
+
+#[test]
+fn mov_embeds_decodable_cea608_caption_pairs() {
+    use media::{export_with_options, DeliveryExtras, ExportFormat, ExportOptions};
+    let work = tempfile::tempdir().unwrap();
+    let tools = Ffmpeg::locate(None);
+    let caption = |id, start, text| {
+        let mut cue = clip(id, "captions", "", start, 0.8);
+        cue["assetId"] = Value::Null;
+        cue["caption"] = json!(true);
+        cue["text"] = json!(text);
+        cue
+    };
+    let project: Project = serde_json::from_value(json!({
+        "version":1,"name":"CEA-608 delivery","width":320,"height":240,"fps":30,
+        "assets":[],"tracks":[track("captions","text")],
+        "clips":[caption("clip1",0.25,"Hello\nLine two"),caption("clip2",1.35,"Goodbye")]
+    })).unwrap();
+    let options = ExportOptions { format: ExportFormat::Prores,
+        extras: DeliveryExtras { embedded_subtitles: true, broadcast_captions: true, ..Default::default() }, ..Default::default() };
+    let output = work.path().join("broadcast.mov");
+    export_with_options(&tools, &project, &output, "fast", None,
+        &Default::default(), &AtomicBool::new(false), false, options, |_| {}).unwrap();
+    let probe = media::quiet_cmd(&tools.ffprobe).args(["-v", "error", "-select_streams", "s:0",
+        "-show_entries", "stream=codec_name,codec_tag_string", "-of", "csv=p=0"]).arg(&output).output().unwrap();
+    assert_eq!(String::from_utf8_lossy(&probe.stdout).trim(), "eia_608,c608");
+    let decoded = media::quiet_cmd(&tools.ffmpeg).args(["-v", "error", "-i"]).arg(&output)
+        .args(["-map", "0:s:0", "-f", "srt", "pipe:1"]).output().unwrap();
+    assert!(decoded.status.success(), "{}", media::error_tail(&decoded.stderr));
+    let text = String::from_utf8_lossy(&decoded.stdout);
+    assert!(text.contains("Hello") && text.contains("Line two") && text.contains("Goodbye"), "{text}");
+}
+
+#[test]
+fn layer_blend_modes_preserve_transforms_and_opacity() {
+    let work = tempfile::tempdir().unwrap();
+    let tools = Ffmpeg::locate(None);
+    let top = work.path().join("top.png");
+    let base = work.path().join("base.png");
+    for (file, color) in [(&top, "red"), (&base, "green")] {
+        assert!(media::quiet_cmd(&tools.ffmpeg)
+            .args(["-v", "error", "-f", "lavfi", "-i", &format!("color={color}:s=320x240"),
+                "-frames:v", "1", "-threads", "1"])
+            .arg(file).status().unwrap().success());
+    }
+    let assets = [tools.probe(&top, "top".into(), work.path()).unwrap(), tools.probe(&base, "base".into(), work.path()).unwrap()];
+    let mut over = clip("top", "overlay", "top", 0.0, 1.0);
+    over["blendMode"] = json!("screen");
+    over["scale"] = json!(50.0);
+    let template = json!({
+        "version": 1, "name": "Blend stack", "width": 320, "height": 240, "fps": 24,
+        "assets": assets, "tracks": [track("overlay", "video"), track("base", "video")],
+        "clips": [over, clip("base", "base", "base", 0.0, 1.0)]
+    });
+    let project: Project = serde_json::from_value(template.clone()).unwrap();
+    let output = work.path().join("blend.mp4");
+    media::export_project(&tools, &project, &output, "fast", None, &AtomicBool::new(false), |_| {}).unwrap();
+    let rgb = frame(&tools, "0.25", &output);
+    let center = (120 * 320 + 160) * 3;
+    let side = (120 * 320 + 20) * 3;
+    assert!(rgb[center] > 200 && rgb[center + 1] > 95 && rgb[center + 2] < 30);
+    assert!(rgb[side] < 30 && rgb[side + 1] > 95 && rgb[side + 2] < 30);
+    let mut tilted = template.clone();
+    tilted["clips"][0]["plane"] = json!({"pitch": 46, "yaw": 35, "depth": -25, "perspective": 200});
+    tilted["clips"][0]["blendMode"] = json!("color");
+    let project: Project = serde_json::from_value(tilted).unwrap();
+    let output = work.path().join("blended-plane.mp4");
+    media::export_project(&tools, &project, &output, "fast", None, &AtomicBool::new(false), |_| {}).unwrap();
+    let rgb = frame(&tools, "0.25", &output);
+    assert!(rgb[center] > 206 && rgb[center + 2] < 35 && rgb[center + 1] < 45,
+        "{:?}", &rgb[center..center + 3]);
+    assert!(rgb[side] < 30 && rgb[side + 1] > 95 && rgb[side + 2] < 30);
+    let mut text = template;
+    let mut title = clip("title", "overlay", "", 0.0, 1.0);
+    title["text"] = json!("Title");
+    title["fontSize"] = json!(22);
+    title["color"] = json!("#FF0000");
+    title["blendMode"] = json!("multiply");
+    text["tracks"][0] = track("overlay", "text");
+    text["clips"][0] = title;
+    let project: Project = serde_json::from_value(text).unwrap();
+    let output = work.path().join("blended-title.mp4");
+    media::export_project(&tools, &project, &output, "fast", None, &AtomicBool::new(false), |_| {}).unwrap();
+    let rgb = frame(&tools, "0.25", &output);
+    let dark = rgb.chunks_exact(3).filter(|pixel| pixel.iter().all(|channel| *channel < 32)).count();
+    assert!(dark > 100, "{dark} dark title pixels");
+}
+
+#[test]
+fn transform_parenting_expressions_and_corner_pins_export_over_time() {
+    let work = tempfile::tempdir().unwrap();
+    let tools = Ffmpeg::locate(None);
+    let still = work.path().join("red.png");
+    assert!(media::quiet_cmd(&tools.ffmpeg).args(["-v", "error", "-f", "lavfi", "-i", "color=red:s=320x240",
+        "-frames:v", "1", "-threads", "1"]).arg(&still).status().unwrap().success());
+    let asset = tools.probe(&still, "red".into(), work.path()).unwrap();
+    let mut parent = clip("driver", "hidden", "red", 0.0, 1.0);
+    parent["keys"] = json!([{ "at": 1.0, "x": 40 }]);
+    let mut hidden = track("hidden", "video");
+    hidden["hidden"] = json!(true);
+    let mut child = clip("child", "child", "red", 0.0, 1.0);
+    child["motionParent"] = json!("driver");
+    child["scale"] = json!(30);
+    child["transformExpressions"] = json!({ "y": { "kind": "loop", "frequency": 1.0, "amplitude": 20.0 } });
+    let template = json!({"version":1,"name":"Geometry","width":320,"height":240,"fps":24,
+        "assets":[asset],"tracks":[track("child", "video"), hidden],"clips":[child, parent]});
+    let bounds = |rgb: &[u8]| {
+        let (mut x, mut y, mut count) = (0_usize, 0_usize, 0_usize);
+        for (i, pixel) in rgb.chunks_exact(3).enumerate() {
+            if pixel[0] > 150 && pixel[1] < 48 && pixel[2] < 48 { x += i % 320; y += i / 320; count += 1; }
+        }
+        assert!(count > 200, "expected visible red image");
+        (x / count, y / count, count)
+    };
+    let render = |input: Value, name: &str| {
+        let project: Project = serde_json::from_value(input).unwrap();
+        let output = work.path().join(name);
+        media::export_project(&tools, &project, &output, "fast", None, &AtomicBool::new(false), |_| {}).unwrap();
+        output
+    };
+    let output = render(template.clone(), "linked.mp4");
+    let first = bounds(&frame(&tools, "0.25", &output));
+    let last = bounds(&frame(&tools, "0.75", &output));
+    assert!(last.0 > first.0 + 45 && first.1 > last.1 + 70, "{first:?}, {last:?}");
+    let mut pins = template;
+    pins["clips"][0]["motionParent"] = Value::Null;
+    pins["clips"][0]["scale"] = json!(100);
+    pins["clips"][0]["transformExpressions"] = json!({});
+    pins["clips"][0]["cornerPin"] = json!([
+        { "at": 0.0, "corners": [[0.12, 0.20], [0.44, 0.24], [0.15, 0.76], [0.42, 0.7]] },
+        { "at": 1.0, "corners": [[0.52, 0.20], [0.84, 0.24], [0.55, 0.76], [0.82, 0.7]] }
+    ]);
+    let output = render(pins, "pinned.mp4");
+    let early = frame(&tools, "0.16", &output);
+    let first = bounds(&early);
+    let last = bounds(&frame(&tools, "0.79", &output));
+    assert!(last.0 > first.0 + 55 && (first.1 as i32 - last.1 as i32).abs() < 10, "{first:?}, {last:?}");
+    assert!(early[0] < 20 && first.2 < 16000 && last.2 < 16000);
+}
+
+#[test]
+fn unavailable_gpu_decoder_and_encoder_fall_back_to_cpu() {
+    let work = tempfile::tempdir().unwrap();
+    let tools = Ffmpeg::locate(None);
+    let input = work.path().join("color.mp4");
+    assert!(media::quiet_cmd(&tools.ffmpeg)
+        .args(["-v", "error", "-f", "lavfi", "-i", "color=blue:s=320x240:r=24:d=1",
+            "-threads", "1", "-c:v", "mpeg4"])
+        .arg(&input).status().unwrap().success());
+    let copy = work.path().join("preview.mp4");
+    assert!(!tools.preview_with_unusable_hardware(&input, &copy).unwrap());
+    assert!(frame(&tools,"0.5",&copy)[2] > 180);
+    let asset = tools.probe(&input, "input".to_string(), work.path()).unwrap();
+    let project: Project = serde_json::from_value(json!({
+        "version": 1, "name": "Fallback", "width": 320, "height": 240, "fps": 24,
+        "assets": [asset], "tracks": [track("video", "video")],
+        "clips": [clip("picture", "video", "input", 0., 1.)]
+    })).unwrap();
+    let fallback = tools.encoders().unwrap().into_iter()
+        .find(|name| matches!(*name, "libx264" | "libopenh264")).expect("software H.264 encoder");
+    let output = work.path().join("fallback.mp4");
+    let codec = media::export_after_failed_hardware(&tools, &project, &output, fallback).unwrap();
+    assert!(codec.ends_with(fallback), "{codec}");
+    assert!(frame(&tools,"0.5",&output)[2] > 180);
+}
+
+#[test]
+fn timeline_adjustment_grading_stacks_and_respects_its_span() {
+    let work = tempfile::tempdir().unwrap();
+    let tools = Ffmpeg::locate(None);
+    let png = work.path().join("grade.png");
+    assert!(media::quiet_cmd(&tools.ffmpeg)
+        .args(["-v", "error", "-f", "lavfi", "-i", "color=red:s=320x240", "-frames:v", "1", "-threads", "1"])
+        .arg(&png).status().unwrap().success());
+    let asset = tools.probe(&png, "grade".to_owned(), work.path()).unwrap();
+    let grade = |name: &str, amount: f64| json!({
+        "id":name, "enabled":true, "lift":[0,0,0], "gamma":[1,1,1], "gain":[amount,1,1],
+        "exposure":0, "saturation":1, "hue":0, "curves":{"all":[],"red":[],"green":[],"blue":[]}
+    });
+    let mut video = clip("picture", "video", "grade", 0., 2.);
+    video["grades"] = json!([grade("clip",0.75)]);
+    let mut layer = clip("timeline", "grade-layer", "unused", 0.5, 1.);
+    layer["assetId"] = Value::Null;
+    layer["grades"] = json!([grade("timeline",0.5)]);
+    let project: Project = serde_json::from_value(json!({
+        "version":1,"name":"Stacked grade","width":320,"height":240,"fps":24,"assets":[asset],
+        "tracks":[track("grade-layer","effect"),track("video","video")],"clips":[layer,video]
+    })).unwrap();
+    let output = work.path().join("graded.mp4");
+    export_project(&tools,&project,&output,"fast",None,&AtomicBool::new(false), |_| {}).unwrap();
+    let center = 3 * (320 * 120 + 160);
+    let before = frame(&tools,"0.25",&output)[center];
+    let during = frame(&tools,"1",&output)[center];
+    let after = frame(&tools,"1.75",&output)[center];
+    assert!((160..215).contains(&before), "{before}");
+    assert!((75..115).contains(&during), "{during}");
+    assert!(before.abs_diff(after) < 8, "{before} {after}");
+}
+
+#[test]
 fn bezier_opacity_and_reveal_masks_render_in_export() {
     let work = tempfile::tempdir().unwrap();
     let tools = Ffmpeg::locate(None);
@@ -662,6 +1135,21 @@ fn document_title_motion_preserves_the_readable_hold() {
     let first = peak("0.81");
     let later = peak("1.20");
     assert!(first.abs_diff(later) < first / 10, "{first} versus {later}");
+}
+
+#[test]
+fn plain_fitted_title_uses_the_same_canvas_export_path_with_motion_reduced() {
+    let mut title = clip("fitted", "text", "unused", 0.25, 1.);
+    title["assetId"] = Value::Null;
+    title["text"] = json!("A self-fitting title");
+    title["textVisual"] = json!({"autoFit":{"width":45,"height":20}});
+    let project: Project = serde_json::from_value(json!({
+        "version":1,"name":"Fitted title","width":320,"height":240,"fps":24,"reduceTextMotion":true,
+        "assets":[],"tracks":[track("text","text")],"clips":[title]
+    })).unwrap();
+    let plans = media::title_frame_plan(&project, None);
+    assert_eq!(plans.len(), 1);
+    assert_eq!((plans[0].clip_id.as_str(), plans[0].first, plans[0].count), ("fitted", 6, 24));
 }
 
 #[test]
@@ -1506,4 +1994,149 @@ fn variable_frame_rate_video_stays_in_sync_after_trim_and_export() {
     let sound_at = pcm.stdout.chunks_exact(2).position(|pair| i16::from_le_bytes([pair[0], pair[1]]).abs() > 250).unwrap() as f64 / 48000.0;
     assert!((picture_at - sound_at).abs() < 0.05, "picture {picture_at}, audio {sound_at}");
     assert!((sound_at - 0.8).abs() < 0.035);
+}
+
+#[test]
+fn split_screen_and_corner_pivot_use_the_same_canvas_positions_on_export() {
+    let workspace = tempfile::tempdir().unwrap();
+    let tools = Ffmpeg::locate(None);
+    let mut assets = Vec::new();
+    for color in ["red", "lime"] {
+        let path = workspace.path().join(format!("{color}.png"));
+        let output = media::quiet_cmd(&tools.ffmpeg).args(["-v", "error", "-f", "lavfi", "-i"])
+            .arg(format!("color={color}:s=320x240")).args(["-frames:v", "1", "-threads", "1"])
+            .arg(&path).output().unwrap();
+        assert!(output.status.success(), "{}", media::error_tail(&output.stderr));
+        assets.push(tools.probe(&path, color.into(), workspace.path()).unwrap());
+    }
+    let mut left = clip("left", "left", "red", 0.0, 1.0);
+    left["layoutCell"] = json!({"x": 0, "y": 0, "width": 50, "height": 100});
+    let mut right = clip("right", "right", "lime", 0.0, 1.0);
+    right["layoutCell"] = json!({"x": 50, "y": 0, "width": 50, "height": 100});
+    let mut pivot = clip("pivot", "right", "lime", 1.0, 1.0);
+    pivot["anchor"] = json!({"x": -50, "y": 0});
+    pivot["scale"] = json!(50);
+    let project: Project = serde_json::from_value(json!({
+        "version": 1, "name": "Picture cells and pivot", "width": 320, "height": 240, "fps": 30,
+        "assets": assets, "tracks": [track("left", "video"), track("right", "video")],
+        "clips": [left, right, pivot]
+    })).unwrap();
+    let output = workspace.path().join("cells.mp4");
+    export_project(&tools, &project, &output, "fast", None, &AtomicBool::new(false), |_| {}).unwrap();
+    let rgb = |frame: &[u8], x: usize| {
+        let i = 3 * (120 * 320 + x);
+        [frame[i], frame[i+1], frame[i+2]]
+    };
+    let split = frame(&tools, "0.2", &output);
+    let red = rgb(&split, 20);
+    let green = rgb(&split, 305);
+    assert!(red[0] > 230 && red[1] < 20, "{red:?}");
+    assert!(green[1] > 230 && green[0] < 20, "{green:?}");
+    let anchored = frame(&tools, "1.2", &output);
+    assert!(rgb(&anchored, 20)[1] > 230);
+    assert!(rgb(&anchored, 220).iter().all(|channel| *channel < 20));
+}
+
+#[test]
+fn delivery_qc_detects_black_frames_luma_and_audio() {
+    let workspace = tempfile::tempdir().unwrap();
+    let tools = Ffmpeg::locate(None);
+    let path = workspace.path().join("qc.mp4");
+    let generated = media::quiet_cmd(&tools.ffmpeg).args([
+        "-v", "error", "-f", "lavfi", "-i", "color=black:s=320x240:r=30:d=2",
+        "-f", "lavfi", "-i", "sine=f=1000:r=48000:d=2",
+        "-vf", "drawbox=c=white:t=fill:enable='gte(t,0.5)'", "-c:v", "mpeg4", "-c:a", "aac", "-threads", "1",
+    ]).arg(&path).output().unwrap();
+    assert!(generated.status.success(), "{}", media::error_tail(&generated.stderr));
+    let report = serde_json::to_value(media::delivery_qc::inspect(&tools, &path).unwrap()).unwrap();
+    assert_eq!(report["black"], json!([[0.0, 0.5]]));
+    assert_eq!(report["lumaMin"], 16);
+    assert_eq!(report["lumaMax"], 235);
+    assert!(report["integratedLufs"].as_f64().unwrap() < -15.0);
+    assert!(report["truePeakDb"].as_f64().unwrap() < -10.0);
+}
+
+#[test]
+fn spectral_edits_attenuate_the_selected_frequency_inside_the_time_range() {
+    let workspace = tempfile::tempdir().unwrap();
+    let tools = Ffmpeg::locate(None);
+    let path = workspace.path().join("tones.wav");
+    let generated = media::quiet_cmd(&tools.ffmpeg).args([
+        "-v", "error", "-f", "lavfi", "-i", "aevalsrc=0.2*sin(2*PI*440*t)+0.2*sin(2*PI*960*t):s=48000:d=2",
+    ]).arg(&path).output().unwrap();
+    assert!(generated.status.success(), "{}", media::error_tail(&generated.stderr));
+    let asset = tools.probe(&path, "sound".into(), workspace.path()).unwrap();
+    let mut item = clip("tone", "audio", "sound", 0.0, 95999.0 / 48000.0);
+    item["audioStrip"] = json!({"fx": {"spectralNotches": [{"start": 0.75, "end": 1.5, "low": 410, "high": 470}]}});
+    let project: Project = serde_json::from_value(json!({
+        "version": 1, "name": "Tone repair", "width": 320, "height": 240, "fps": 30,
+        "assets": [asset], "tracks": [track("audio", "audio")], "clips": [item]
+    })).unwrap();
+    let output_path = workspace.path().join("repaired.mp4");
+    export_project(&tools, &project, &output_path, "fast", None, &AtomicBool::new(false), |_| {}).unwrap();
+    let result = media::quiet_cmd(&tools.ffmpeg).args(["-v", "error", "-i"]).arg(&output_path)
+        .args(["-vn", "-ac", "1", "-ar", "48000", "-f", "s16le", "pipe:1"]).output().unwrap();
+    assert!(result.status.success(), "{}", media::error_tail(&result.stderr));
+    let amplitude = |start: usize, frequency: f64| {
+        let samples = result.stdout.chunks_exact(2).skip(start).take(12000);
+        let (sine, cosine) = samples.enumerate().fold((0.0, 0.0), |(sine, cosine), (i, pair)| {
+            let phase = i as f64 * std::f64::consts::TAU * frequency / 48000.0;
+            let value = f64::from(i16::from_le_bytes([pair[0], pair[1]]));
+            (sine + value * phase.sin(), cosine + value * phase.cos())
+        });
+        sine.hypot(cosine)
+    };
+    let before = amplitude(12000, 440.0);
+    let repaired = amplitude(48000, 440.0);
+    let keep = amplitude(48000, 960.0) / amplitude(12000, 960.0);
+    assert!(repaired / before < 0.2, "{before} {repaired}");
+    assert!((0.85..1.15).contains(&keep), "{keep}");
+}
+
+#[test]
+fn reflection_removal_cancels_a_delayed_copy_without_muting_the_direct_sound() {
+    let work = tempfile::tempdir().unwrap();
+    let tools = Ffmpeg::locate(None);
+    let input = work.path().join("echo.wav");
+    let generated = media::quiet_cmd(&tools.ffmpeg).args(["-v", "error", "-f", "lavfi", "-i",
+        "aevalsrc='if(between(t,0.01,0.025),0.24*sin(2*PI*1000*t),0)+if(between(t,0.07,0.085),0.12*sin(2*PI*1000*(t-.06)),0)':s=48000:d=0.4",
+    ]).arg(&input).output().unwrap();
+    assert!(generated.status.success(), "{}", media::error_tail(&generated.stderr));
+    let asset = tools.probe(&input, "echo".into(), work.path()).unwrap();
+    let mut audio = clip("take", "audio", "echo", 0., 0.4);
+    audio["audioStrip"] = json!({"fx":{"reflectionMs":60,"reflectionDepth":50}});
+    let project: Project = serde_json::from_value(json!({
+        "version":1,"name":"Room repair","width":320,"height":240,"fps":30,
+        "assets":[asset],"tracks":[track("audio","audio")],"clips":[audio]
+    })).unwrap();
+    let output = work.path().join("fixed.mp4");
+    export_project(&tools, &project, &output, "fast", None, &AtomicBool::new(false), |_| {}).unwrap();
+    let result = media::quiet_cmd(&tools.ffmpeg).args(["-v", "error", "-i"]).arg(&output)
+        .args(["-vn", "-ac", "1", "-ar", "48000", "-f", "s16le", "pipe:1"]).output().unwrap();
+    assert!(result.status.success());
+    let peak = |at: usize| result.stdout.chunks_exact(2).skip(at).take(700)
+        .map(|frame| i16::from_le_bytes([frame[0], frame[1]]).unsigned_abs()).max().unwrap_or(0);
+    let (direct, reflected) = (peak(480), peak(3360));
+    assert!(direct > 2500 && reflected < direct / 12, "direct={direct}, reflected={reflected}");
+}
+
+#[test]
+fn stabilization_preserves_a_trimmed_clip_and_audio_with_edge_crop() {
+    let workspace = tempfile::tempdir().unwrap();
+    let tools = Ffmpeg::locate(None);
+    let path = workspace.path().join("camera-shake.mp4");
+    let generated = media::quiet_cmd(&tools.ffmpeg).args([
+        "-v", "error", "-f", "lavfi", "-i", "testsrc2=s=356x266:r=30:d=2",
+        "-f", "lavfi", "-i", "sine=f=440:r=48000:d=2", "-vf", "crop=320:240:18+10*sin(n):12+8*cos(n)",
+        "-c:v", "mpeg4", "-c:a", "aac", "-threads", "1",
+    ]).arg(&path).output().unwrap();
+    assert!(generated.status.success(), "{}", media::error_tail(&generated.stderr));
+    let asset = tools.probe(&path, "camera".into(), workspace.path()).unwrap();
+    let output = workspace.path().join("stabilized.mp4");
+    let result = tools.stabilize_range(&asset, 0.3, 1.2, 16, 4, -2.0, &output, workspace.path()).unwrap();
+    assert!((result.duration - 1.2).abs() < 0.05, "{}", result.duration);
+    assert!(result.audio);
+    let metadata = serde_json::to_value(result).unwrap();
+    assert_eq!(metadata["width"], 306);
+    assert_eq!(metadata["height"], 230);
 }

@@ -55,6 +55,16 @@ Select an image or video clip, then choose **Clip properties → Mask**. Pick a 
 
 Use **M** for a named timeline marker, **[ / ]** to jump between markers, or **I / O** to mark a range. Use the loop button to repeat it in preview. Select **Marked In / Out** in Export to render that section.
 
+Use **Render preview** for a marked range of up to one minute. Cutlane caches the first 15 seconds from the playhead when no range is marked. The timeline shows when the preview is queued, ready or stale. Any edit invalidates the cached playback.
+
+For a resumable H.264 MP4 export of a native-renderable project, run the following command. The final number is the chunk length in seconds.
+
+```powershell
+cutlane-render resume .\Project.cutlane .\Project.mp4 20
+```
+
+Run the same command after an interruption. Keep the adjacent `.cutlane-resume` folder so Cutlane can verify and reuse complete chunks.
+
 See the [407-feature master blueprint coverage](docs/master-blueprint-coverage.md) and the [earlier editing feature matrix](docs/editor-feature-matrix.md).
 
 - **Import** a local video, image or audio file. Add it to the timeline with the plus button or drag it from the media bin to a matching track.
@@ -63,6 +73,10 @@ See the [407-feature master blueprint coverage](docs/master-blueprint-coverage.m
 - Create a 540p proxy for difficult footage. The viewer's Auto and Proxy modes use a proxy when one is available. Export uses original media.
 - Save a **.cutlane** project to reopen it later. Source media stays in its current location. Recover the latest background draft from the project menu.
 - **Export** supports H.264 and HEVC MP4, VP9 WebM, animated GIF/WebP/APNG, MP3/WAV audio, and PNG/JPEG still frames. Set an output frame rate or video bitrate in the export dialog. Jobs shows progress and cancellation. Available encoders depend on the installed FFmpeg build and Windows hardware.
+- **Social delivery preset** in Export configures Shorts, Reels or TikTok and checks duration, resolution, file size and loudness. In the editing viewer, **Show before preset** compares the latest preset edit with the applied result.
+- Use **Reverse playback** in Speed or search for it in the command palette. The reversed source is generated in bounded chunks and can be switched back to forward playback.
+- The command palette can insert linked timelines, vector shapes, device frames, and branded titles. Use Motion to apply a keyframed animation or edit position points and curve handles in the viewer.
+- Export can queue a list of timelines or saved versions to one folder. Delivery options include optical flow, inverse telecine, 5.1 channels and selectable subtitles.
 
 ## Background removal and presets
 
@@ -87,6 +101,8 @@ Use GitHub Actions to create both the portable package and the NSIS installer. T
 ## Implementation status
 
 The editing viewer currently uses WebView2 video surfaces, with CSS preview approximations for the FFmpeg effects. The Rust host manages Windows file dialogs, project files and native media jobs. FFmpeg processes provide probing, waveform generation, proxies, compositing and export. The C++ D3D11 presenter from the viewport spike remains in `native/` for native playback integration. Automatic cutout runs in a separate CPU worker process.
+
+The Windows build tests the D3D11 shader through Microsoft's WARP software renderer. For simulated capture, build the frontend and run `node scripts/check-virtual-capture.mjs <chromium-path>` with FFprobe on PATH. On a machine with an NVIDIA codec-capable GPU, run `python scripts/check-nvidia-codecs.py` with FFmpeg and FFprobe on PATH to test NVENC and NVDEC with generated footage.
 
 An interactive Windows test is the qualification step for GPU performance, audio sync, WebView2 compatibility and the low-end PC targets. FFmpeg credits and corresponding source links are in each packaged `media-tools` directory. The filter-gallery photo is by [Felix Rottmann on Unsplash](https://unsplash.com/photos/a-small-village-nestled-in-a-mountain-valley-at-dusk-BaFoAsawNcI).
 

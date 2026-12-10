@@ -3,10 +3,12 @@ import type { ProgramAudio } from "./timeline-signal";
 import records from "./preset-effects.json";
 import { maskAlphaAt, type Mask } from "./mask";
 import type { Key } from "./model";
+import { recordFrameHistory, recordEffectTime } from "./performance-panel";
 
 export type Cube = { size: number; data: number[]; min: number[]; max: number[] };
 export type FrameInput = {
   amount?: number; asset?: string; blend?: string; channel?: string; mode?: string;
+  matteClip?: string;
   x?: number; y?: number; radius?: number; reverse?: boolean; mask?: Mask; lut?: Cube;
   mesh?: number[][]; brush?: number[][]; track?: Key[];
   mix?: number; speed?:number; seed?:number; options?:Record<string,number|string|boolean>;
@@ -18,6 +20,18 @@ export const frameMap = (id: string) => library[id]?.frameMap;
 const unit = (value: number) => Math.max(0,Math.min(1,value));
 const clamp = (value:number,lo:number,hi:number) => Math.max(lo,Math.min(hi,value));
 const luma = (r:number,g:number,b:number) => .2126*r+.7152*g+.0722*b;
+
+function qualifier(r: number, g: number, b: number, hueTarget: number, tolerance: number, minSat: number, lightLow: number, lightHigh: number) {
+  const upper = Math.max(r, g, b), lower = Math.min(r, g, b);
+  const span = upper - lower, light = (upper + lower) / 510;
+  if (span < 0.01 || light < lightLow || light > lightHigh) return 0;
+  const sat = span / Math.max(1, 255 - Math.abs(upper + lower - 255));
+  if (sat < minSat) return 0;
+  const sector = upper === r ? (g - b) / span : upper === g ? (b - r) / span + 2 : (r - g) / span + 4;
+  const hue = (sector * 60 + 360) % 360;
+  const delta = Math.abs((hue - hueTarget + 540) % 360 - 180);
+  return unit((tolerance - delta) / Math.max(2, tolerance * .24));
+}
 
 export function readCube(file: string): Cube {
   if (file.length > 3_000_000) throw new Error("Choose a cube file under 3 MB.");
@@ -56,17 +70,26 @@ const builtIn = (() => {
   return { size,data,min:[0,0,0],max:[1,1,1] };
 })();
 
-function cubeColor(cube: Cube, rgb: number[]) {
-  const step = rgb.map((value,i)=>unit((value/255-cube.min[i])/(cube.max[i]-cube.min[i]))*(cube.size-1));
-  const [x,y,z] = step.map(Math.floor);
-  const [u,v,w] = step.map((value)=>value-Math.floor(value));
-  const result = [0,0,0];
-  for (let dz=0;dz<=1;dz++) for (let dy=0;dy<=1;dy++) for (let dx=0;dx<=1;dx++) {
-    const index=3*(Math.min(x+dx,cube.size-1)+cube.size*(Math.min(y+dy,cube.size-1)+cube.size*Math.min(z+dz,cube.size-1)));
-    const a=(dx?u:1-u)*(dy?v:1-v)*(dz?w:1-w);
-    for (let i=0;i<3;i++) result[i]+=cube.data[index+i]*a*255;
-  }
-  return result;
+function cubeSampler(cube: Cube) {
+  const last = cube.size - 1;
+  const axis = cube.min.map((value, i) => Array.from({ length: 256 }, (_, pixel) => {
+    const at = unit((pixel / 255 - value) / (cube.max[i] - value)) * last;
+    const low = Math.floor(at);
+    return { low, high: Math.min(last, low + 1), fraction: at - low };
+  }));
+  const result = [0, 0, 0];
+  return (r: number, g: number, b: number) => {
+    const [red, green, blue] = [axis[0][r], axis[1][g], axis[2][b]];
+    result.fill(0);
+    for (let dz = 0; dz <= 1; dz++) for (let dy = 0; dy <= 1; dy++) for (let dx = 0; dx <= 1; dx++) {
+      const index = 3 * ((dx ? red.high : red.low) + cube.size *
+        ((dy ? green.high : green.low) + cube.size * (dz ? blue.high : blue.low)));
+      const weight = (dx ? red.fraction : 1 - red.fraction) * (dy ? green.fraction : 1 - green.fraction) *
+        (dz ? blue.fraction : 1 - blue.fraction) * 255;
+      for (let i = 0; i < 3; i++) result[i] += cube.data[index + i] * weight;
+    }
+    return result;
+  };
 }
 
 type Context = CanvasRenderingContext2D | OffscreenCanvasRenderingContext2D;
@@ -155,11 +178,18 @@ export function paintFrameEffects(ctx: Context, effects: string[], inputs: Recor
     }
     return memory.previous[0]?.pixels;
   };
-  for (const id of effects) {
+  const ordered = effects.includes("input-lut") || effects.includes("output-lut")
+    ? [...effects.filter((id) => id === "input-lut"), ...effects.filter((id) => id !== "input-lut" && id !== "output-lut"),
+      ...effects.filter((id) => id === "output-lut")]
+    : effects;
+  for (const id of ordered) {
     const kind=frameType(id);
     if (!kind || ["stutter","drop"].includes(kind)) continue;
+    const start = performance.now();
+    try {
     const settings=inputs?.[id] ?? {};
     const amount=unit(settings.amount ?? .7);
+    const sampleCube = kind === "lut" ? cubeSampler(settings.lut ?? builtIn) : undefined;
     const current = ctx.getImageData(0,0,w,h);
     if(kind==="style") {
       paintEffectStyle(ctx,id,current,settings,maps.get(id),time,fps,history,audio);
@@ -196,6 +226,15 @@ export function paintFrameEffects(ctx: Context, effects: string[], inputs: Recor
     if (frameMap(id)==="asset" && !map) continue;
     const prior=history(kind==="chroma"?4:6)?.data;
     const soften=["depthblur","edgediff","maskblur"].includes(kind) ? blurred(current,Math.max(1,w*.023*amount)) : undefined;
+    const grade = kind === "hslgrade" ? {
+      hue: clamp(Number(settings.options?.hue ?? 0), 0, 360),
+      width: clamp(Number(settings.options?.width ?? 35), 1, 180),
+      minSat: unit(Number(settings.options?.minSat ?? .12)),
+      low: unit(Number(settings.options?.lightLow ?? 0)),
+      high: unit(Number(settings.options?.lightHigh ?? 1)),
+      saturation: clamp(Number(settings.options?.saturation ?? .25), -1, 1),
+      exposure: clamp(Number(settings.options?.exposure ?? 0), -2, 2),
+    } : undefined;
     const motion=kind==="mosh" && memory.previous.length ? alignedPrior(current,memory.previous.at(-1)!.pixels) : undefined;
     const left = (x:number,y:number)=>4*(clamp(y,0,h-1)*w+clamp(x,0,w-1));
     const luminance=(i:number)=>luma(a[i],a[i+1],a[i+2]);
@@ -245,7 +284,7 @@ export function paintFrameEffects(ctx: Context, effects: string[], inputs: Recor
           break;
         }
         case "lut": {
-          const [nr,ng,nb]=cubeColor(settings.lut ?? builtIn,[r,g,blue]);
+          const [nr,ng,nb] = sampleCube!(r, g, blue);
           r+=(nr-r)*gain;g+=(ng-g)*gain;blue+=(nb-blue)*gain;
           break;
         }
@@ -380,9 +419,43 @@ export function paintFrameEffects(ctx: Context, effects: string[], inputs: Recor
           }
           break;
         }
+        case "recipegrain": {
+          const seed = Math.imul(i + Math.floor(time * fps) * 4099, 16807) >>> 0;
+          const noise = (seed % 1021 / 1020 - .5) * amount * 36;
+          r += noise; g += noise; blue += noise;
+          break;
+        }
         case "premul": r*=alpha; g*=alpha; blue*=alpha;break;
         case "unpremul": if (alpha>0) {r/=alpha;g/=alpha;blue/=alpha;}break;
         case "setmatte": opacity=255*alpha*(settings.reverse?1-matte(i):matte(i));break;
+        case "trackmatte": {
+          if (!settings.matteClip) break;
+          const value = map ? (settings.channel === "alpha" ? map[i + 3] / 255
+            : luma(map[i], map[i + 1], map[i + 2]) * map[i + 3] / 65025) : 0;
+          opacity = 255 * alpha * (settings.reverse ? 1 - value : value);
+          break;
+        }
+        case "hslgrade": {
+          if (!grade) break;
+          const weight = amount * qualifier(r, g, blue, grade.hue, grade.width, grade.minSat, grade.low, grade.high) *
+            (settings.mask ? maskAlphaAt([settings.mask], time, u, v, w, h) : 1);
+          const boost = 1 + weight * grade.saturation;
+          const brightness = 2 ** (grade.exposure * weight);
+          r = (gray + (r - gray) * boost) * brightness;
+          g = (gray + (g - gray) * boost) * brightness;
+          blue = (gray + (blue - gray) * boost) * brightness;
+          break;
+        }
+        case "lumakey":
+        case "differencekey": {
+          const softness = Math.max(.002, unit(Number(settings.options?.softness ?? .08)));
+          const score = kind === "lumakey" ? (settings.mode === "white" ? 1 - gray / 255 : gray / 255)
+            : map ? Math.hypot(r - map[i], g - map[i + 1], blue - map[i + 2]) / 441.673 : 1;
+          const threshold = unit(settings.amount ?? .16);
+          const edge = unit((score - threshold) / softness);
+          opacity = 255 * alpha * edge * edge * (3 - 2 * edge);
+          break;
+        }
         case "merge": {
           if (!map) break;
           const mix=map[i+3]/255*amount;
@@ -415,10 +488,14 @@ export function paintFrameEffects(ctx: Context, effects: string[], inputs: Recor
     }
     ctx.putImageData(out,0,0);
     if (kind==="feedback" || kind==="mosh") memory.feedback=out;
+    } finally {
+      recordEffectTime(id, performance.now() - start);
+    }
   }
   if (original && memory.at !== time) {
     memory.previous.push({ at:time,pixels:original });
-    if (memory.previous.length>24) memory.previous.shift();
+    if (memory.previous.length > 24) memory.previous.splice(0, memory.previous.length - 24);
   }
   memory.at=time;
+  recordFrameHistory(memory);
 }

@@ -24,6 +24,7 @@ export function Select({
   menuMinWidth = 132,
   disabled,
   onOptionContext,
+  id: buttonId,
   "aria-label": label,
 }: {
   value: string | number;
@@ -32,6 +33,7 @@ export function Select({
   menuMinWidth?: number;
   disabled?: boolean;
   onOptionContext?: (value: string) => void;
+  id?: string;
   "aria-label"?: string;
 }) {
   const options = Children.toArray(children)
@@ -181,6 +183,7 @@ export function Select({
   return (
     <>
       <button
+        id={buttonId}
         type="button"
         className="select-trigger"
         ref={trigger}

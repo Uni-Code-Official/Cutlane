@@ -1,4 +1,17 @@
+import { compatibilityPreview, mayNeedPreviewCopy } from "./preview-compatibility";
 import { backgroundModes } from "./animated-background";
+import { addBrandTitle, brandCaptions, brandTitleNames, defaultBrand, readReusableBrand, saveReusableBrand, type BrandTitle } from "./brand-titles";
+import { vectorOverlay, vectorPresets, type VectorPreset } from "./vector-shapes";
+import { loadArtwork, sanitizeArtwork } from "./svg-artwork";
+import { loadLottie, lottieDuration, parseLottie } from "./lottie-graphic";
+import { gifPath, OverlayLibrary, stockGifs, type Sticker } from "./overlay-library";
+import { RichTitleTools } from "./rich-title-tools";
+import { TransformTools } from "./transform-tools";
+import { CornerPinTools } from "./corner-pin-tools";
+import { customFont, loadProjectFont, ProjectFonts, type ProjectFont } from "./project-fonts";
+import { type CornerKey, type Quad } from "./corner-pin";
+import { interfaceText, readInterfaceLanguage, setInterfaceLanguage, type InterfaceLanguage } from "./interface-language";
+import { applyFinishingRecipe, finishingRecipes, recipeTargets, type FinishingRecipe } from "./finishing-recipes";
 import { applyQuickMotion, hitDelay, projectHitPoints, quickMotions, type QuickMotion } from "./quick-motion";
 import { refitFormats, refitLayout } from "./layout-refit";
 import { localOnlyEnabled, setLocalOnlyPreference } from "./local-mode";
@@ -7,7 +20,7 @@ import { ClipMotionControls } from "./clip-motion-controls";
 import { clipMotionProfile } from "./clip-motion";
 import { SceneCutControls } from "./scene-cut-controls";
 import { FrameControls } from "./frame-controls";
-import { frameType } from "./frame-effects";
+import { frameType, readCube } from "./frame-effects";
 import {
   Dashboard,
   projectCover,
@@ -16,19 +29,27 @@ import {
   type HomeTool,
   type Recent,
 } from "./dashboard";
-import { ColorWorkspace } from "./grade";
+import { ColorWorkspace, freshGrade } from "./grade";
+import { ColorLuts } from "./color-luts";
+import { GradeGallery } from "./grade-gallery";
 import { EditorRecovery } from "./recovery";
 import { VersionsPanel } from "./project-versions";
-import { exportFormats, exportResolutions, exportVariants, readExportProfiles, storeExportProfiles, type DeliveryExtras, type ExportFormat, type ExportResolution, type ExportVariant } from "./export-variants";
+import { exportFormats, exportResolutions, exportVariants, readExportProfiles, storeExportProfiles, resolveExportSize, estimatedExportBytes, approximateVideoBitrate, type DeliveryExtras, type ExportFormat, type ExportResolution, type ExportVariant } from "./export-variants";
+import { socialPlatformNames } from "./safe-zones";
+import { checkSocialExport, socialLoudnessTarget, socialUploadSpecs, type SocialExportTarget } from "./social-export";
 import { recordEdit, redoEdit, restoreHistory, saveHistory, undoEdit,
   type HistoryState, type SavedHistory } from "./project-history";
+import { appendProjectActivity, describeProjectEdit, mergeProjectRevisions, readEditorName } from "./project-collaboration";
 import {
   ShortcutEditor,
   readKeys,
   shortcutFor,
+  shortcutIds,
+  shortcutNames,
   type KeyMap,
 } from "./shortcuts";
 import {
+  canLinkSequence,
   changeTimeline,
   clipboardMedia,
   clearVacatedTracks,
@@ -37,6 +58,7 @@ import {
   listCompounds,
   mainTimeline,
   resolveClipboardMedia,
+  synchronizeSequenceInstances,
   timelineKey,
   timelineView,
   type ClipBundle,
@@ -52,11 +74,20 @@ import { SubtitleEditor } from "./subtitle-editor";
 import { CaptionFormatting, ReviewMarkers, SubtitleCheck } from "./review-tools";
 import { BeatMarkers } from "./beat-markers";
 import { WaveformSync } from "./waveform-sync";
+import { buildMulticam, MulticamMonitor, MulticamSetup } from "./multicam";
+import { arrangeSplitLayout, splitLayouts, type SplitLayout } from "./layout-templates";
+import { Spectrogram } from "./spectrogram";
+import { audioSampleEdit, SampleAudioTools } from "./audio-samples";
+import { configureCacheBudget, PerformancePanel, ProjectCachePanel } from "./performance-panel";
+import { interchangeFormats, linkInterchange, readInterchange, writeInterchange, type InterchangeFormat } from "./interchange";
+import { panelWidths, persistWorkspaceLayout, readWorkspaceLayout, WorkspaceLayouts } from "./workspace-layout";
 import { StockAudioPanel } from "./stock-audio-panel";
 import { stockSounds, type Sound } from "./stock-sounds";
 import { VoiceOver, type CaptureKind, type CapturePlacement } from "./voice-over";
 import { loadFavorites, loadPresetUsage, presetKey, recordPresetUse, type PresetReference } from "./preset-favorites";
 import { ExportProfiles, ReviewExport, plainDelivery } from "./export-options";
+import { TimelineBatch, type BatchTimeline } from "./timeline-batch";
+import { ThumbnailMaker, thumbnailProjects, type ThumbnailOptions } from "./thumbnail-maker";
 import { fileSizeLimit } from "./export-variants";
 import { ClipPresetPanel } from "./clip-preset-panel";
 import { splitDetectedShots, VisualAnalysis, type ScanMode, type VisualDraft } from "./visual-analysis";
@@ -67,6 +98,12 @@ import { previewPeaks, resumePreviewAudio, roleTools, suggestedAudioRole, type A
 import { applyClipPreset, loadClipPresets, storeClipPresets, type ClipPreset, type Macro, type StyleKind } from "./clip-presets";
 import { KeyframeCleanup } from "./keyframe-cleanup";
 import { KeyframeGraph } from "./keyframe-graph";
+import { AutomationCurves } from "./automation-curves";
+import { applyMotionRecipe, motionRecipes, MotionRecipes, type MotionRecipeOptions } from "./motion-recipes";
+import { applyRetimeCurve, canEditRetime, rampSelectedClips, speedRamps, type SpeedRamp } from "./speed-ramps";
+import { RetimeCurve } from "./retime-curve";
+import { RenderCachePreview } from "./render-cache-preview";
+import { ReviewSharePanel } from "./review-share-panel";
 import { KeyframeTransfer, TrimControls } from "./trim-controls";
 import { audioAt } from "./timeline-signal";
 import { MediaHoverPreview, AssetOrganizationControls, LibraryControls, ManageBins } from "./library-controls";
@@ -74,17 +111,18 @@ import { addMediaBin, defaultLibraryFilter, libraryMatches, mediaLabels, removeM
 import { addSourceWordTimes, SpeechSearch } from "./speech-search";
 import { SpeechPanel, type SpeechScan } from "./speech-panel";
 import { reorderSpeech, trimSpeech } from "./speech-edit";
-import { advancedTrim, attributeGroups, splitAudioDuration, deleteClips, fourPointEdit, styleSelectedCuts, timelineGaps, transferKeyframes, type BatchCutStyle, chaptersFromMarkers, editMarkedRange, matchCanvas, mediaMetadata, pasteClipAttributes,
-  cutTime, dissolveCuts, linkedSelection, setClipLinks, sourcePatchClips, nudgeClips, placeSourceOnTrack, selectedExport, sourceReplace, splitAt, tidyTimeline, type AttributeGroup, type NudgeMode } from "./editor-tools";
+import { advancedTrim, attributeGroups, deleteClips, fourPointEdit, styleSelectedCuts, timelineGaps, transferKeyframes, type BatchCutStyle, chaptersFromMarkers, editMarkedRange, matchCanvas, mediaMetadata, pasteClipAttributes,
+  batchClipSpeed, retimedLength, cutTime, dissolveCuts, linkedSelection, setClipLinks, sourcePatchClips, nudgeClips, placeSourceOnTrack, selectedExport, sourceReplace, splitAt, tidyTimeline, type AttributeGroup, type NudgeMode } from "./editor-tools";
 import { captionClips, parseSubtitles, subtitleImportLimit, writeSubtitles, type SubtitleFormat } from "./subtitles";
 import { linkTitleStyle, SharedTextStyles, updateSharedTextStyle, type SharedTextStyle } from "./shared-text-styles";
 import { TitleAppearance } from "./title-appearance";
 import { TitleMotionControls } from "./title-motion-controls";
 import { titleAnimation } from "./title-motion";
-import { trackPoint } from "./point-tracking";
+import { followCornerPin, trackMaskPlane, trackPoint } from "./point-tracking";
 import { reframeClip, reframeSourcePoint } from "./reframe";
 import { hasWhoosh, isEditorialCut, cutScene, cutEdit, cutVisual } from "./preset-cut-preview";
-import { TransitionMatteControls, initialMatte } from "./transition-matte-controls";
+import { TransitionMatteControls } from "./transition-matte-controls";
+import { applyCutPreset, applyCutPresets } from "./cut-application";
 import {
   AudioLines,
   ChevronDown,
@@ -156,6 +194,7 @@ import {
   type Marker,
   cutPairs,
   keyChannels,
+  layerBlendModes,
   transitionAt,
   effects,
   emptyProject,
@@ -172,6 +211,7 @@ import {
   audioRoles,
   type AudioRole,
   type Asset,
+  type BrandKit,
   type AssetOrganization,
   type EditRange,
   type Clip,
@@ -189,10 +229,12 @@ import { CanvasMenu } from "./canvas-menu";
 import { Timeline, Wave } from "./timeline";
 import { MaskPanel } from "./mask-panel";
 import {
+  createMask,
   editGeometry,
   toggleMaskKey,
   type Geometry,
   type MaskPoint,
+  maxMaskPoints,
   type Interpolation,
   maskAt,
 } from "./mask";
@@ -201,13 +243,14 @@ import { PhotoEditor } from "./photo-editor";
 import { CutoutPanel } from "./cutout-panel";
 import { PluginManager, PluginPanel, loadPlugins, savePlugins, type OpenPluginPanel } from "./plugins";
 import type { Caption, PluginAction } from "./plugin-schema";
-import { usePresetDownloads, type PresetKind, type PresetLibrary } from "./preset-downloads";
+import { usePresetDownloads, type Preset, type PresetKind, type PresetLibrary } from "./preset-downloads";
 import { callToAction, callToActionTitles, emphasizeCaptions, readTitleCsv, tutorialProject } from "./title-workflows";
 import "./styles.css";
 
 const tabs = [
   { label: "Media" as const, icon: Film },
   { label: "Text" as const, icon: Type },
+  { label: "Stickers" as const, icon: Star },
   { label: "Audio" as const, icon: Music2 },
   { label: "Transitions" as const, icon: Workflow },
   { label: "Animations" as const, icon: Play },
@@ -241,6 +284,12 @@ type Dialog =
   | "delete-track"
   | "preferences"
   | "export"
+  | "delivery-qc"
+  | "stabilization"
+  | "svg-artwork"
+  | "lottie-artwork"
+  | "rich-title"
+  | "finishing-recipes"
   | "jobs"
   | "plugins"
   | "canvas"
@@ -255,8 +304,13 @@ type Dialog =
   | "chapter-draft"
   | "subtitle-editor"
   | "title-workflows"
+  | "thumbnail-maker"
   | "caption-format"
   | "review-comments"
+  | "review-share"
+  | "shared-media"
+  | "phone-import"
+  | "export-playback"
   | "timecode"
   | "paste-attributes"
   | "clip-presets"
@@ -264,16 +318,33 @@ type Dialog =
   | "speech-search"
   | "speech"
   | "edit-log"
+  | "project-activity"
+  | "project-merge"
+  | "project-fonts"
+  | "camera-lut"
   | "media-bins"
   | "versions"
   | "batch-transitions"
   | "trim-tools"
   | "keyframe-graph"
+  | "transform-tools"
+  | "corner-pin"
+  | "motion-recipes"
+  | "speed-ramps"
+  | "retime-curve"
   | "keyframe-cleanup"
   | "keyframe-transfer"
   | "beat-markers"
   | "waveform-sync"
+  | "multicam-setup"
+  | "multicam-monitor"
+  | "spectrogram"
+  | "room-reduction"
+  | "performance"
+  | "interchange"
+  | "workspace-layout"
   | "voice-over"
+  | "grade-gallery"
   | "audio-mixer"
   | "batch-silence"
   | null;
@@ -296,25 +367,53 @@ const dialogNames: Record<Exclude<Dialog, null>, string> = {
   "chapter-draft": "Generate chapters from speech",
   "subtitle-editor": "Subtitle track editor",
   "title-workflows": "Title and caption tools",
+  "thumbnail-maker": "Thumbnail maker",
   "caption-format": "Format captions",
   "review-comments": "Review comments",
+  "review-share": "Review links",
+  "shared-media": "Shared media library",
+  "phone-import": "Import from phone",
+  "export-playback": "Export playback",
   timecode: "Go to timecode",
   "paste-attributes": "Paste clip attributes",
   "clip-presets": "My clip presets",
   "visual-analysis": "Analyze footage",
+  "grade-gallery": "Grade gallery",
   "audio-mixer": "Audio mixer",
   "batch-silence": "Batch trim silent edges",
   "speech-search": "Search source speech",
   speech: "Speech editing",
   "edit-log": "Edit log",
+  "project-activity": "Project activity",
+  "project-merge": "Merge saved project changes",
+  "project-fonts": "Project fonts",
+  "camera-lut": "Camera log conversion",
   "media-bins": "Media bins",
   versions: "Project versions",
   "beat-markers": "Detect beats and mark bars",
   "waveform-sync": "Sync clips by waveform",
+  "multicam-setup": "Create multicam",
+  "multicam-monitor": "Multicam live cut",
+  spectrogram: "Audio spectrogram",
+  "room-reduction": "Reduce room reverb",
+  performance: "Performance",
+  interchange: "Timeline interchange",
+  "workspace-layout": "Workspace layout",
+  "delivery-qc": "Delivery quality check",
+  stabilization: "Stabilize video",
+  "svg-artwork": "Import SVG artwork",
+  "lottie-artwork": "Import Lottie animation",
+  "rich-title": "Rich title formatting",
+  "finishing-recipes": "Finishing recipes",
   "voice-over": "Record media",
   "trim-tools": "Advanced trim",
   "batch-transitions": "Transitions across selected cuts",
   "keyframe-graph": "Keyframe graph",
+  "transform-tools": "Layer parenting and expressions",
+  "corner-pin": "Corner pin and perspective tracking",
+  "motion-recipes": "Animation presets and easing",
+  "speed-ramps": "Speed-ramp presets",
+  "retime-curve": "Bézier retime curve",
   "keyframe-cleanup": "Smooth and simplify keyframes",
   "keyframe-transfer": "Copy and retime keyframes",
   compound: "Compound clips",
@@ -331,7 +430,12 @@ type QueuedExport = {
   bitrate?: number;
   range?: EditRange;
   extras: DeliveryExtras;
+  readyAt?: number;
 };
+type QueuedWork = { id: string; name: string; readyAt?: number; epoch: number; local?: boolean;
+  run: () => Promise<unknown>; cleanup?: (reason: string) => void };
+type QueueEntry = QueuedExport | QueuedWork;
+type RenderCache = { id: string; timeline: Project; range: EditRange; url?: string; error?: string };
 
 function dragPreview(item: Payload, project: Project, library: PresetLibrary) {
   const asset = item.kind === "media"
@@ -339,7 +443,7 @@ function dragPreview(item: Payload, project: Project, library: PresetLibrary) {
     : undefined;
   const kind = item.kind === "effect" && item.look ? "filter"
     : item.kind === "transition" && !item.cut ? "animation" : item.kind;
-  const entry = kind === "media" || kind === "sound" ? undefined : library.find(kind, item.id);
+  const entry = kind === "media" || kind === "sound" || kind === "sticker" ? undefined : library.find(kind, item.id);
   return (
     <>
       <div className="drag-art">
@@ -416,12 +520,14 @@ function homeCover(p: Project) {
 function IconButton({
   children,
   label,
+  shortcut,
   onClick,
   active,
   disabled,
 }: {
   children: ReactNode;
   label: string;
+  shortcut?: string;
   onClick: () => void;
   active?: boolean;
   disabled?: boolean;
@@ -430,7 +536,7 @@ function IconButton({
     <button
       type="button"
       className={`icon-button ${active ? "on" : ""}`}
-      title={label}
+      title={shortcut ? `${label} (${shortcut})` : label}
       aria-label={label}
       disabled={disabled}
       onClick={onClick}
@@ -449,6 +555,10 @@ function Inspector({
   time,
   toggleKey,
   openKeyframeGraph,
+  openMotionRecipes,
+  openTransformTools,
+  openCornerPin,
+  openRetimeCurve,
   maskTools,
   cutoutTools,
   filterReady,
@@ -457,6 +567,9 @@ function Inspector({
   onTextCommit,
   openSettings,
   openMixer,
+  openRoomReduction,
+  reversePlayback,
+  editAudioSamples,
   seek,
   onTrackPoint,
   onTrackEffect,
@@ -469,6 +582,10 @@ function Inspector({
   time: number;
   toggleKey: (channel?: KeyChannel) => void;
   openKeyframeGraph?: () => void;
+  openMotionRecipes?: () => void;
+  openTransformTools?: () => void;
+  openCornerPin?: () => void;
+  openRetimeCurve?: () => void;
   maskTools?: ReactNode;
   cutoutTools?: ReactNode;
   filterReady: (id: string) => boolean;
@@ -477,6 +594,9 @@ function Inspector({
   onTextCommit: (value: string) => void;
   openSettings: () => void;
   openMixer: () => void;
+  openRoomReduction?: () => void;
+  reversePlayback?: () => void;
+  editAudioSamples: (first: number, last: number, split: boolean) => void;
   seek: (time: number) => void;
   onTrackPoint: () => void;
   onTrackEffect: (id: string) => void;
@@ -669,7 +789,7 @@ function Inspector({
                 <RotateCcw />
               </IconButton>
             </div>
-            {isText ? (
+            {clip.textVisual?.svg ? null : isText ? (
               <>
                 <label className="field title-field">
                   <span>Title text</span>
@@ -686,7 +806,7 @@ function Inspector({
                   />
                 </label>
                 {numeric("Size", "fontSize", 1, 30, 1)}
-                <TitleAppearance clip={clip} change={patch} />
+                <TitleAppearance clip={clip} change={patch} projectFonts={project.fonts ?? []} />
                 <label className="field">
                   <span>Color</span>
                   <input
@@ -714,7 +834,7 @@ function Inspector({
             {numeric("X position (%)", "x", -150, 150)}
             {numeric("Y position (%)", "y", -150, 150)}
             {numeric("Scale (%)", "scale", 5, 400)}
-            {!isText && numeric("Rotation (°)", "rotation", -360, 360)}
+            {(!isText || !!clip.textVisual?.svg) && numeric("Rotation (°)", "rotation", -360, 360)}
             {!isText && (
               <>
                 <div className="property-tools">
@@ -735,6 +855,32 @@ function Inspector({
               </>
             )}
             {numeric("Opacity (%)", "opacity", 0, 100)}
+            {asset && asset.kind !== "audio" && <details className="export-options"><summary>Anchor and pivot</summary>
+              {(["x", "y"] as const).map((axis) => <label className="field" key={axis}>
+                <span>Anchor {axis.toUpperCase()} (%)</span><input type="number" min={-50} max={50}
+                  aria-label={`Anchor ${axis.toUpperCase()} (%)`} value={clip.anchor?.[axis] ?? 0}
+                  onChange={(event) => patch({ anchor: { ...(clip.anchor ?? { x: 0, y: 0 }),
+                    [axis]: clamp(Number(event.target.value), -50, 50) } })} />
+              </label>)}
+              <button type="button" onClick={() => patch({ anchor: undefined })}>Center anchor</button>
+            </details>}
+            {openCornerPin && <button type="button" className="wide" onClick={openCornerPin}>Corner pin and perspective tracking</button>}
+            {asset && asset.kind !== "audio" && <details className="export-options"><summary>3D transform</summary>
+              {([ ["pitch", "X rotation (°)", -60, 60], ["yaw", "Y rotation (°)", -60, 60],
+                ["depth", "Depth (% of frame height)", -60, 35], ["perspective", "Perspective (% of frame height)", 80, 400],
+              ] as const).map(([axis, label, min, max]) => <label className="field" key={axis}><span>{label}</span>
+                <input type="range" aria-label={label} min={min} max={max} value={clip.plane?.[axis] ?? (axis === "perspective" ? 200 : 0)}
+                  onChange={(event) => patch({ plane: { pitch: 0, yaw: 0, depth: 0, perspective: 200,
+                    ...clip.plane, [axis]: event.currentTarget.valueAsNumber } })} />
+              </label>)}
+              <button type="button" onClick={() => patch({ plane: undefined })}>Reset 3D transform</button>
+            </details>}
+            {(isText || (asset && asset.kind !== "audio")) && <label className="field"><span>Blend mode</span>
+              <Select aria-label="Blend mode" value={clip.blendMode ?? "normal"} onChange={(value) =>
+                patch({ blendMode: value as Clip["blendMode"] })}>
+                {Object.entries(layerBlendModes).map(([id, label]) => <option key={id} value={id}>{label}</option>)}
+              </Select>
+            </label>}
             <div className="section-label">Position presets</div>
             <div className="property-tools">
               <button onClick={() => patch({ x: -25 })}>Left quarter</button>
@@ -837,16 +983,36 @@ function Inspector({
                   </IconButton>
                 </div>
               </div>
-              <FrameControls id={id} clip={clip} assets={project.assets} trackPoint={onTrackEffect} change={(value)=>
+              <FrameControls id={id} clip={clip} assets={project.assets} clips={project.clips} trackPoint={onTrackEffect} change={(value)=>
                 patch({frameInputs:{ ...clip.frameInputs,[id]:value }})} />
               </div>
             ))}
+            {asset && asset.kind !== "audio" && <div className="property-tools">
+              {(["luma-key", "difference-key", "track-matte", "secondary-grade"] as const).map((effect) =>
+                <button key={effect} type="button" disabled={clip.effects.includes(effect)}
+                  onClick={() => patch({ effects: [...clip.effects, effect] })}>
+                  {effect === "luma-key" ? "Add luma key" : effect === "difference-key" ? "Add difference key" :
+                    effect === "track-matte" ? "Add track matte" : "Add secondary HSL grade"}
+                </button>)}
+            </div>}
             {numeric("Fade in (s)", "fadeIn", 0, clip.length, 0.1)}
             {numeric("Fade out (s)", "fadeOut", 0, clip.length, 0.1)}
           </>
         )}
         {tab === "Motion" && (
           <>
+            {asset && asset.kind !== "audio" && <label className="field"><span>Motion blur shutter ({clip.shutterAngle ?? 0}°)</span>
+              <input type="range" aria-label="Motion blur shutter angle" min={0} max={360} step={15} value={clip.shutterAngle ?? 0}
+                onChange={(event) => patch({ shutterAngle: event.currentTarget.valueAsNumber || undefined })} />
+            </label>}
+            {openMotionRecipes && <button type="button" className="wide" onClick={openMotionRecipes}>Animation presets and easing</button>}
+            {openTransformTools && <button type="button" className="wide" onClick={openTransformTools}>Layer parenting and expressions</button>}
+            <button type="button" className="wide" onClick={onTrackPoint}>Track position from first frame</button>
+            {clip.textVisual?.svg && <label className="field"><span>Draw-on duration (s)</span>
+              <input aria-label="Draw-on duration" type="number" min={0} max={Math.min(8, clip.length)} step={0.1}
+                value={clip.textVisual.svgDraw ?? 0} onChange={(event) => patch({ textVisual: { ...clip.textVisual,
+                  svgDraw: clamp(event.currentTarget.valueAsNumber || 0, 0, Math.min(8, clip.length)),
+                } })} /></label>}
             {isText && clip.textVisual?.animation && <>
               {clip.textVisual.animation.id === "x115" && <>
                 <p className="quiet">Place the title over a distinct point on the first video frame.</p>
@@ -940,10 +1106,16 @@ function Inspector({
               ))}
             </div>
             <p className="quiet">Clip duration follows playback speed.</p>
+            {openRetimeCurve && <button type="button" className="wide" onClick={openRetimeCurve}>Bézier retime curve</button>}
+            {reversePlayback && <button type="button" className="wide" onClick={reversePlayback}>
+              {asset?.reversedFrom ? "Restore forward playback" : "Reverse playback"}
+            </button>}
           </>
         )}
         {tab === "Audio" && (
           <>
+            {asset?.audio && <SampleAudioTools key={`${clip.id}/${clip.length}`} clip={clip} asset={asset} audioOnly={track?.kind === "audio"}
+              edit={editAudioSamples} patch={patch} />}
             <button type="button" onClick={openMixer}>Open audio mixer</button>
             <label className="field"><span>Audio role</span>
               <Select aria-label="Clip audio role" value={clip.audioRole ?? ""} onChange={(value) => patch({ audioRole: value as AudioRole || undefined })}>
@@ -993,6 +1165,19 @@ function Inspector({
             {numeric("Fade in (s)", "fadeIn", 0, clip.length, 0.1)}
             {numeric("Fade out (s)", "fadeOut", 0, clip.length, 0.1)}
             <StripControls strip={clip.audioStrip} change={(audioStrip) => patch({ audioStrip })} channels />
+            {openRoomReduction && <button className="wide" type="button" onClick={openRoomReduction}>Reduce room reverb</button>}
+            {asset?.audio && <details className="export-options"><summary>Reflection removal on export</summary>
+              <label className="field-check"><input type="checkbox" checked={clip.audioStrip?.fx?.reflectionMs !== undefined}
+                onChange={(event) => patch({ audioStrip: { ...clip.audioStrip, fx: { ...clip.audioStrip?.fx,
+                  reflectionMs: event.currentTarget.checked ? 65 : undefined,
+                } } })} /> Reduce a delayed reflection</label>
+              {clip.audioStrip?.fx?.reflectionMs !== undefined && ([ ["reflectionMs", "Reflection delay (ms)", 5, 350, 65],
+                ["reflectionDepth", "Reflection cancellation (%)", 0, 75, 35], ] as const).map(([field, label, min, max, fallback]) =>
+                <label className="field" key={field}><span>{label}</span><input type="number" min={min} max={max}
+                  value={clip.audioStrip?.fx?.[field] ?? fallback} onChange={(event) => patch({ audioStrip: { ...clip.audioStrip,
+                    fx: { ...clip.audioStrip?.fx, [field]: clamp(event.currentTarget.valueAsNumber || min, min, max) },
+                  } })} /></label>)}
+            </details>}
           </>
         )}
       </fieldset>
@@ -1008,6 +1193,10 @@ function App() {
   }));
   const rootProject = history.current;
   const [home, setHome] = useState(true);
+  const [language, setLanguage] = useState(readInterfaceLanguage);
+  const t = (label: string) => interfaceText(language, label);
+  useEffect(() => setInterfaceLanguage(language), [language]);
+  const [alignRampToBeat, setAlignRampToBeat] = useState(true);
   const [recent, setRecent] = useState<Recent[]>(recentProjects);
   const [bypassGrade, setBypassGrade] = useState(false);
   const backupQueue = useRef(Promise.resolve());
@@ -1035,6 +1224,21 @@ function App() {
     () => timelineView(rootProject, activeAddress),
     [rootProject, activeAddress],
   );
+  const applyingPreset = useRef(false);
+  const [beforePreset, setBeforePreset] = useState<{ address: string; project: Project }>();
+  const [showBeforePreset, setShowBeforePreset] = useState(false);
+  const priorPreset = beforePreset?.address === timelineKey(activeAddress) ? beforePreset : undefined;
+  const previewingBeforePreset = !!priorPreset && showBeforePreset;
+  const [hoveredLook, setHoveredLook] = useState<{ id: string; change: Partial<Clip>; baseline: Project }>();
+  const [hoveredPreset, setHoveredPreset] = useState<{ preview: Project; at: number; baseline: Project }>();
+  const presetSample = hoveredPreset?.baseline === project && !previewingBeforePreset ? hoveredPreset : undefined;
+  const previewProject = useMemo(() => {
+    if (previewingBeforePreset) return priorPreset!.project;
+    if (presetSample) return presetSample.preview;
+    if (!hoveredLook || hoveredLook.baseline !== project) return project;
+    return { ...project, clips: project.clips.map((clip) =>
+      clip.id === hoveredLook.id ? { ...clip, ...hoveredLook.change } : clip) };
+  }, [previewingBeforePreset, priorPreset, project, hoveredLook, presetSample]);
   const clipboard = useRef<ClipBundle | undefined>(
     undefined,
   );
@@ -1085,8 +1289,12 @@ function App() {
   const [tab, setTab] = useState<Tab>("Media");
   const [query, setQuery] = useState("");
   const [sort, setSort] = useState("added");
-  const [sampleLook, setSampleLook] = useState<string>();
   const [projectPath, setProjectPath] = useState<string | null>(null);
+  const [projectRevision, setProjectRevision] = useState<string>();
+  const [editorName, setEditorName] = useState(readEditorName);
+  const [mergeConflicts, setMergeConflicts] = useState<string[]>([]);
+  const [fontFailures, setFontFailures] = useState<ReadonlySet<string>>(() => new Set());
+  const fontRead = useRef({});
   const [saved, setSaved] = useState<Project>();
   const [time, setTime] = useState(0);
   const position = useRef(0);
@@ -1131,9 +1339,43 @@ function App() {
   const [viewerColor, setViewerColor] = useState("#383838");
   const [nudgeMode, setNudgeMode] = useState<NudgeMode>("move");
   const [dialog, setDialog] = useState<Dialog>(null);
+  const modal = useRef<HTMLElement>(null);
+  const focusBeforeDialog = useRef<HTMLElement | null>(null);
+  const dialogWasOpen = useRef(false);
+  const [mediaCacheFolder, setMediaCacheFolder] = useState("");
+  useEffect(() => {
+    function rememberFocus(event: FocusEvent) {
+      if (event.target instanceof HTMLElement && !modal.current?.contains(event.target)) focusBeforeDialog.current = event.target;
+    }
+    document.addEventListener("focusin", rememberFocus);
+    return () => document.removeEventListener("focusin", rememberFocus);
+  }, []);
+  useEffect(() => {
+    if (dialog) {
+      dialogWasOpen.current = true;
+      if (modal.current && !modal.current.contains(document.activeElement)) modal.current.focus();
+    } else if (dialogWasOpen.current) {
+      dialogWasOpen.current = false;
+      if (focusBeforeDialog.current?.isConnected) focusBeforeDialog.current.focus();
+    }
+    if (dialog !== "preferences" || !io.desktop) return;
+    let canceled = false;
+    void io.mediaCacheLocation().then((folder) => { if (!canceled) setMediaCacheFolder(folder); }).catch(() => {});
+    return () => { canceled = true; };
+  }, [dialog]);
   const [jobs, setJobs] = useState<Job[]>([]);
-  const [exportQueue, setExportQueue] = useState<QueuedExport[]>([]);
+  const [reviewExport, setReviewExport] = useState<string>();
+  const [reviewLinks, setReviewLinks] = useState<io.ReviewLinks>();
+  const [sharedFolder, setSharedFolder] = useState(() => localStorage.getItem("cutlane.shared-media-folder") ?? "");
+  const [phones, setPhones] = useState<{ id: string; name: string }[]>([]);
+  const [exportPlayback, setExportPlayback] = useState<Asset>();
+  const [qcProof, setQcProof] = useState<{ id: string; start: number; fps: number; report?: io.DeliveryQc; error?: string }>();
+  const [renderCache, setRenderCache] = useState<RenderCache>();
+  const qcAnalyzed = useRef<string>(undefined);
+  const [exportQueue, setExportQueue] = useState<QueueEntry[]>([]);
   const [queuedRunning, setQueuedRunning] = useState<string>();
+  const [queuePaused, setQueuePaused] = useState(false);
+  const [queueClock, wakeQueue] = useState(0);
   const [plugins, setPlugins] = useState(loadPlugins);
   const [pluginPanel, setPluginPanel] = useState<OpenPluginPanel>();
   const pluginJobs = useRef(new Map<string, PluginJob>());
@@ -1174,21 +1416,29 @@ function App() {
     else document.documentElement.style.zoom = String(interfaceScale / 100);
   }, [interfaceScale]);
   const [autoProxy, setAutoProxy] = useState(() => localStorage.getItem("cutlane.auto-proxy") === "true");
+  const [previewBudget, setPreviewBudget] = useState(() => savedPreference("cutlane.preview-budget", 0, 0, 512));
+  useEffect(() => {
+    configureCacheBudget(previewBudget);
+    localStorage.setItem("cutlane.preview-budget", String(previewBudget));
+  }, [previewBudget]);
   const [stillLength, setStillLength] = useState(() => savedPreference("cutlane.still-length", 4, 1, 60));
   const [titleLength, setTitleLength] = useState(() => savedPreference("cutlane.title-length", 4, 1, 60));
   const [backupDelay, setBackupDelay] = useState(() => savedPreference("cutlane.backup-delay", 0.35, 0.35, 60));
   const proxyRequests = useRef(new Set<string>());
+  const [compatibilitySources, setCompatibilitySources] = useState<ReadonlySet<string>>(() => new Set());
   const [proxyBuilding, setProxyBuilding] = useState("");
   const [notice, setNotice] = useState("");
   const [recover, setRecover] = useState<HistoryState | null>(null);
   const [exportProfiles, setExportProfiles] = useState(readExportProfiles);
   const [exportExtras, setExportExtras] = useState(plainDelivery);
-  const [loudness, setLoudness] = useState<{ project: Project; report?: LoudnessReport; error?: string }>();
+  const [loudness, setLoudness] = useState<{ project: Project; range?: EditRange; report?: LoudnessReport; error?: string }>();
   const [measuringLoudness, setMeasuringLoudness] = useState(false);
   const [audioEnvelope, setAudioEnvelope] = useState<AudioEnvelope>();
   const [exportQuality, setExportQuality] = useState("balanced");
   const [exportScale, setExportScale] = useState(1);
   const [exportMode, setExportMode] = useState("single");
+  const [batchTimelines, setBatchTimelines] = useState<BatchTimeline[]>([]);
+  const [socialTarget, setSocialTarget] = useState<SocialExportTarget | "">("");
   const [stemRoleMode, setStemRoleMode] = useState(true);
   const [exportFormat, setExportFormat] = useState<ExportFormat>("h264");
   const [exportFps, setExportFps] = useState("");
@@ -1204,12 +1454,15 @@ function App() {
   const advancedBitrate = exportBitrate && bitrateAvailable && maxSizeBytes === undefined ? Number(exportBitrate) : undefined;
   const invalidBitrate = advancedBitrate !== undefined &&
     (!Number.isInteger(advancedBitrate) || advancedBitrate < 100 || advancedBitrate > 100000);
-  const customSize = exportMode === "single" && exportKind !== "audio" && exportSize === "custom";
+  const customSize = (exportMode === "single" || exportMode === "timelines") && exportKind !== "audio" && exportSize === "custom";
   const validSize = (dimension: number) => dimension >= 240 && dimension <= 3840 && dimension % 2 === 0;
   const invalidExportSize = customSize && (!validSize(Number(exportWidth)) || !validSize(Number(exportHeight)));
   const [variants, setVariants] = useState<ExportVariant[]>(["landscape", "portrait", "square"]);
   const batchProjects = useRef(new Map<string, Project>());
-  const [timelineHeight, setTimelineHeight] = useState(41);
+  const [workspaceLayout, setWorkspaceLayout] = useState(readWorkspaceLayout);
+  const timelineHeight = workspaceLayout.timeline;
+  const setTimelineHeight = (value: number) => setWorkspaceLayout((layout) => ({ ...layout, timeline: value }));
+  useEffect(() => { persistWorkspaceLayout(workspaceLayout); }, [workspaceLayout]);
   const [fileMenu, setFileMenu] = useState(false);
   const [trackMenu, setTrackMenu] = useState(false);
   const fileInput = useRef<HTMLInputElement>(null);
@@ -1220,7 +1473,50 @@ function App() {
   const meterLayers = useMemo(() => renderClips(project), [project]);
   const sourceAsset = project.assets.find(({ id }) => id === source?.asset);
   const timelineCaptions = useMemo(() => captionClips(project), [project]);
-  const exportSelection = exportScope === "selected" ? selectedExport(project, selectedIds) : undefined;
+  const exportSelection = useMemo(() => exportScope === "selected" ? selectedExport(project, selectedIds) : undefined,
+    [exportScope, project, selectedIds]);
+  const exportSource = exportSelection ?? project;
+  const markedExportRange = exportScope === "marked" ? range : undefined;
+  const exportSeconds = exportSelection ? durationOf(exportSelection)
+    : markedExportRange ? markedExportRange.end - markedExportRange.start : duration;
+  const qcMissing = useMemo(() => {
+    if (dialog !== "delivery-qc") return [];
+    const ids = new Set(renderClips(exportSource).filter(({ track, from, to }) =>
+      !(track.hidden && track.muted) && (!markedExportRange || from < markedExportRange.end && to > markedExportRange.start))
+      .map(({ clip }) => clip.assetId));
+    return exportSource.assets.filter((asset) => ids.has(asset.id) && (missingMedia.has(asset.path) || asset.path.startsWith("offline-interchange:")));
+  }, [dialog, exportSource, markedExportRange, missingMedia]);
+  const exactSizeEstimate = estimatedExportBytes(exportSeconds, exportFormat, exportQuality, advancedBitrate, exportExtras.surround);
+  const outputSizes = exportMode === "batch" ? variants.map((key) => ({
+    width: exportVariants[key].width * exportScale, height: exportVariants[key].height * exportScale,
+  })) : [resolveExportSize(exportSize, project, exportWidth, exportHeight)];
+  const automaticEstimate = outputSizes.reduce((bytes, { width, height }) => {
+    const rate = approximateVideoBitrate(exportFormat, exportQuality, width * height, Number(exportFps) || project.fps);
+    return bytes + (estimatedExportBytes(exportSeconds, exportFormat, exportQuality, rate, exportExtras.surround) ?? 0);
+  }, 0);
+  const displayedEstimate = invalidBitrate || invalidSizeLimit || invalidExportSize ? undefined
+    : exactSizeEstimate !== undefined ? exactSizeEstimate * outputSizes.length
+    : maxSizeBytes !== undefined ? undefined : automaticEstimate || undefined;
+  const measuredExport = loudness?.project === exportSource && loudness.range === markedExportRange ? loudness : undefined;
+  const qcJob = qcProof && jobs.find(({ id }) => id === qcProof.id);
+  const cacheJob = renderCache && jobs.find(({ id }) => id === renderCache.id);
+  const activeCache = renderCache?.timeline === project ? renderCache : undefined;
+  useEffect(() => {
+    if (!activeCache || activeCache.url || activeCache.error || cacheJob?.state !== "done") return;
+    const { id } = activeCache;
+    void io.renderCacheFile(id).then((path) => {
+      setRenderCache((item) => item?.id === id ? { ...item, url: io.mediaUrl(path) } : item);
+    }, (error) => setRenderCache((item) => item?.id === id ? { ...item, error: errorMessage(error) } : item));
+  }, [activeCache, cacheJob?.state]);
+  useEffect(() => {
+    if (qcJob?.state !== "done" || qcAnalyzed.current === qcJob.id) return;
+    const id = qcJob.id;
+    qcAnalyzed.current = id;
+    void io.inspectQcProof(id).then(
+      (report) => setQcProof((proof) => proof?.id === id ? { ...proof, report } : proof),
+      (error) => setQcProof((proof) => proof?.id === id ? { ...proof, error: errorMessage(error) } : proof),
+    );
+  }, [qcJob]);
   const selectionRange = useMemo(() => {
     let start = Infinity, end = 0;
     for (const item of project.clips) {
@@ -1321,10 +1617,34 @@ function App() {
   }, [home, activeJob, rootProject.assets.length]);
 
   useEffect(() => {
-    if (!io.desktop || activeJob || busy || queuedRunning || !exportQueue.length) return;
-    const item = exportQueue[0];
+    if (!io.desktop || activeJob || busy || queuedRunning || queuePaused || !exportQueue.length) return;
+    const available = exportQueue.filter((item) => !("run" in item && previewBudget > 0 && playing));
+    const now = Date.now();
+    const item = available.find((item) => !item.readyAt || item.readyAt <= now);
+    if (!item) {
+      const next = available.reduce((min, item) => Math.min(min, item.readyAt ?? now), Infinity);
+      if (Number.isFinite(next)) {
+        const timer = window.setTimeout(() => wakeQueue((value) => value + 1), Math.max(20, next - now));
+        return () => window.clearTimeout(timer);
+      }
+      return;
+    }
     setQueuedRunning(item.id);
     setExportQueue((items) => items.filter((entry) => entry.id !== item.id));
+    if ("run" in item) {
+      const finish = (state: "done" | "canceled" | "failed", detail?: string) => {
+        if (state !== "done") item.cleanup?.(detail ?? "Task canceled.");
+        setJobs((jobs) => [{ id: item.id, name: item.name, state, progress: state === "done" ? 1 : 0, detail },
+          ...jobs.filter(({ id }) => id !== item.id)].slice(0, 15));
+        setQueuedRunning(undefined);
+      };
+      if (item.epoch !== projectEpoch.current) finish("canceled", "Project closed before the task started.");
+      else {
+        if (item.local) setJobs((jobs) => [{ id: item.id, name: item.name, state: "running" as const, progress: 0, canCancel: false }, ...jobs].slice(0, 15));
+        void Promise.resolve().then(item.run).then(() => { if (item.local) finish("done"); }, (error) => finish("failed", errorMessage(error)));
+      }
+      return;
+    }
     void io.startExport(item.project, item.quality, item.range, item.format, item.bitrate, item.extras, item.id).then((job) => {
       if (!job) {
         setQueuedRunning(undefined);
@@ -1336,18 +1656,29 @@ function App() {
       setJobs((items) => [{ id: item.id, name: item.name, state: "failed" as const, progress: 0, detail: errorMessage(error) }, ...items]);
       setQueuedRunning(undefined);
     });
-  }, [activeJob, busy, queuedRunning, exportQueue]);
+  }, [activeJob, busy, queuedRunning, exportQueue, queuePaused, queueClock, previewBudget, playing]);
   useEffect(() => {
-    if (!io.desktop || home || activeJob || busy || playing || proxyBuilding) return;
-    const next = rootProject.assets.find((asset) => asset.kind === "video" && !asset.proxy &&
+    if (!io.desktop || home || activeJob || busy || proxyBuilding || queuePaused || (previewBudget > 0 && playing)) return;
+    const next = rootProject.assets.find((asset) => !asset.proxy && asset.kind !== "image" &&
       !missingMedia.has(asset.path) && !proxyRequests.current.has(asset.path) &&
-      (asset.videoCodec === "gif" || autoProxy && (Math.max(asset.width, asset.height) >= 1920 ||
-        (asset.fps ?? 0) >= 50 || !!asset.alphaVideo && asset.videoCodec === "prores")));
+      (compatibilitySources.has(asset.path) || !playing && (mayNeedPreviewCopy(asset) ||
+        asset.kind === "video" && (asset.videoCodec === "gif" || autoProxy &&
+          (Math.max(asset.width, asset.height) >= 1920 || (asset.fps ?? 0) >= 50 ||
+            !!asset.alphaVideo && asset.videoCodec === "prores")))));
     if (!next) return;
-    const timer = window.setTimeout(() => void buildProxy(next, true), 500);
+    const timer = window.setTimeout(() => queueProxy(next, true), 500);
     return () => window.clearTimeout(timer);
-  }, [autoProxy, home, activeJob, busy, playing, proxyBuilding, rootProject.assets, missingMedia]);
+  }, [autoProxy, home, activeJob, busy, playing, proxyBuilding, previewBudget, rootProject.assets, missingMedia, compatibilitySources, queuePaused]);
+
+  function useCompatiblePreview(asset: Asset, path: string) {
+    if (!io.desktop || asset.kind === "image" || path === asset.proxy) return;
+    setCompatibilitySources((current) => current.has(asset.path) ? current : new Set([...current, asset.path]));
+  }
+
   const pluginAsset = project.assets.find((asset) => asset.id === clip?.assetId);
+  const canPin = !!clip && !isLocked && !!pluginAsset && pluginAsset.kind !== "audio" && !clip.layoutCell && !clip.compound;
+  const canReduceRoom = io.desktop && !!pluginAsset?.audio && !!clip && !isLocked &&
+    project.tracks.some(({ id, kind }) => id === clip.trackId && kind === "audio");
   const canScanVideo = !!(io.desktop && pluginAsset?.kind === "video" && !isLocked && clip &&
     clip.length * clip.rate >= 0.2 && clip.length * clip.rate <= 1800 && !missingMedia.has(pluginAsset.path));
   const canTranscribe = !!(io.desktop && pluginAsset?.audio && clip && !isLocked &&
@@ -1360,16 +1691,68 @@ function App() {
     /> : null;
 
   const commitRoot = useCallback((update: (current: Project) => Project) => {
-    setHistory((old) => recordEdit(old, update));
-  }, []);
+    const event = { id: uid(), at: new Date().toISOString(), actor: editorName.trim() || "Local editor" };
+    setHistory((old) => recordEdit(old, (root) => {
+      const next = synchronizeSequenceInstances(update(root));
+      if (next === root) return root;
+      return appendProjectActivity(next, root.activity ?? [], { ...event, summary: describeProjectEdit(root, next) });
+    }));
+  }, [editorName]);
   const commit = useCallback(
     (update: (current: Project) => Project) => {
+      setBeforePreset(applyingPreset.current ? { address: timelineKey(activeAddress), project } : undefined);
+      setShowBeforePreset(false);
       commitRoot((root) => changeTimeline(root, activeAddress, update));
     },
-    [activeAddress, commitRoot],
+    [activeAddress, commitRoot, project],
   );
-  const undo = () => setHistory(undoEdit);
-  const redo = () => setHistory(redoEdit);
+  useEffect(() => {
+    const token = {};
+    fontRead.current = token;
+    void Promise.all((rootProject.fonts ?? []).map((font) => loadProjectFont(font).then(() => null, () => font.id)))
+      .then((failures) => {
+        if (fontRead.current === token) setFontFailures(new Set(failures.filter((id): id is string => typeof id === "string")));
+      });
+  }, [rootProject.fonts]);
+
+  function addProjectFont(font: ProjectFont) {
+    if (rootProject.fonts?.some(({ id }) => id === font.id)) return;
+    if ((rootProject.fonts?.length ?? 0) >= 8) throw new Error("This project already has eight bundled fonts.");
+    commitRoot((root) => ({ ...root, fonts: [...(root.fonts ?? []), font] }));
+  }
+
+  function removeProjectFont(id: string) {
+    const used = (clips: Clip[]): boolean => clips.some((item) => customFont(item.textVisual?.font) === id ||
+      !!item.compound && used(item.compound.clips));
+    if (used(rootProject.clips) || rootProject.sequences?.some((sequence) => used(sequence.clips)) || customFont(rootProject.brandKit?.font) === id) {
+      setNotice("This font is in use. Change the matching titles or brand style before removing it.");
+      return;
+    }
+    setNotice("");
+    commitRoot((root) => ({ ...root, fonts: root.fonts?.filter((font) => font.id !== id) }));
+  }
+  function traverseEdit(direction: "undo" | "redo") {
+    setBeforePreset(undefined); setShowBeforePreset(false);
+    const event = { id: uid(), at: new Date().toISOString(), actor: editorName.trim() || "Local editor" };
+    setHistory((old) => {
+      const next = (direction === "undo" ? undoEdit : redoEdit)(old);
+      if (next === old) return old;
+      const summary = `${direction === "undo" ? "Undid" : "Redid"} edit · ${describeProjectEdit(old.current, next.current)}`;
+      return { ...next, current: appendProjectActivity(next.current, old.current.activity ?? [], { ...event, summary }) };
+    });
+  }
+  const undo = () => traverseEdit("undo");
+  const redo = () => traverseEdit("redo");
+  function comparePresetEdit(apply: () => void) {
+    const prior = applyingPreset.current;
+    applyingPreset.current = true;
+    try { apply(); } finally { applyingPreset.current = prior; }
+  }
+  function togglePresetPreview() {
+    setPlaying(false);
+    setHoveredPreset(undefined);
+    setShowBeforePreset((value) => !value);
+  }
   const compoundItems = useMemo(
     () => listCompounds(rootProject),
     [rootProject],
@@ -1431,9 +1814,32 @@ function App() {
     switchTimeline({ sequence: id, path: [] });
   }
   function openCompound(id: string) {
-    if (project.clips.some((clip) => clip.id === id && clip.compound)) {
+    const item = project.clips.find((clip) => clip.id === id);
+    if (item?.multicam) {
+      setClipSelection(id);
+      seek(item.start);
+      setDialog("multicam-monitor");
+    } else if (item?.sequenceId && rootProject.sequences?.some((sequence) => sequence.id === item.sequenceId)) {
+      switchTimeline({ sequence: item.sequenceId, path: [] });
+    } else if (item?.compound) {
       switchTimeline({ ...activeAddress, path: [...activeAddress.path, id] });
     }
+  }
+  function insertLinkedSequence(id: string) {
+    const source = rootProject.sequences?.find((sequence) => sequence.id === id);
+    if (!source || !source.clips.length || !canLinkSequence(rootProject, id, activeAddress.sequence)) {
+      setNotice("Choose a nonempty timeline that does not depend on this one.");
+      return;
+    }
+    const at = roundTime(position.current, project.fps);
+    const length = Math.max(1 / project.fps, durationOf(source));
+    const { layer, tracks } = newLayer(project, "video", project.tracks.find((track) => track.kind === "video")?.id ?? "bottom");
+    layer.name = source.name;
+    const instance = { ...newClip(layer, at), label: source.name, length, sequenceId: source.id,
+      compound: { tracks: source.tracks, clips: source.clips, markers: source.markers,
+        rangeIn: source.rangeIn, rangeOut: source.rangeOut, duration: length } };
+    commit((current) => ({ ...current, tracks, clips: [...current.clips, instance] }));
+    setClipSelection(instance.id);
   }
   function timelineName(target: TimelineAddress) {
     return (
@@ -1669,6 +2075,8 @@ function App() {
     scrubTimer.current = window.setTimeout(() => setScrubbing(false), 110);
   }
   function setClipSelection(id: string | null, extend = false) {
+    setHoveredLook(undefined);
+    setHoveredPreset(undefined);
     setGapSelection(false);
     setTransitionSelected(null);
     setMaskDraft(null);
@@ -1720,6 +2128,7 @@ function App() {
                 ...clip,
                 text: value,
                 label: value.trim().split("\n")[0].slice(0, 45) || item.label,
+                ...(clip.textVisual?.rich && { textVisual: { ...clip.textVisual, rich: { ...clip.textVisual.rich, spans: [] } } }),
               }
             : clip,
         ),
@@ -2076,8 +2485,15 @@ function App() {
     }
   }
 
-  function load(p: Project, path: string | null, didSave: boolean, edits?: SavedHistory | null) {
+  function load(p: Project, path: string | null, didSave: boolean, edits?: SavedHistory | null, revision?: string) {
+    p = synchronizeSequenceInstances(p);
+    setBatchTimelines([]);
+    setRenderCache(undefined);
     projectEpoch.current++;
+    setBeforePreset(undefined);
+    setShowBeforePreset(false);
+    proxyRequests.current.clear();
+    setCompatibilitySources(new Set());
     setCutoutForClip({});
     setSpeech(undefined);
     setVisualDraft(undefined);
@@ -2092,6 +2508,8 @@ function App() {
     setWorkspaceTabs([mainTimeline, ...(p.sequences ?? []).map(({ id }) => ({ sequence: id, path: [] }))]);
     attributesClipboard.current = undefined;
     setProjectPath(path);
+    setProjectRevision(revision);
+    setMergeConflicts([]);
     setSaved(didSave ? p : undefined);
     setLoopRange(false);
     setExportScope("full");
@@ -2126,7 +2544,7 @@ function App() {
     void withBusy("Opening project", async () => {
       if (dirty) await queueBackup(history);
       const result = await io.openProject(path);
-      if (result) load(result.project, result.path, true, result.history);
+      if (result) load(result.project, result.path, true, result.history, result.revision);
     });
   }
   function save(as = false, copy = false) {
@@ -2135,17 +2553,46 @@ function App() {
       return;
     }
     void withBusy("Saving project", async () => {
-      const result = await io.saveProject(
-        rootProject,
-        as || copy ? null : projectPath,
-        saveHistory(history),
-      );
+      const target = as || copy ? null : projectPath;
+      const result = await io.saveProject(rootProject, target, saveHistory(history), target ? projectRevision : undefined)
+        .catch((error) => {
+          if (errorMessage(error) !== "Project changed on disk.") throw error;
+          setMergeConflicts([]);
+          setDialog("project-merge");
+          return null;
+        });
       if (result && copy) setNotice("Project copy saved.");
       else if (result) {
-        setProjectPath(result);
+        setProjectPath(result.path);
+        setProjectRevision(result.revision);
         setSaved(rootProject);
-        remember(result, rootProject);
+        remember(result.path, rootProject);
       }
+    });
+  }
+
+  async function mergeAndSaveProject() {
+    if (!saved || !projectPath || busy || !projectRevision) return;
+    const local = latestProject.current;
+    const target = projectPath;
+    await withBusy("Checking saved project changes", async () => {
+      const remote = await io.openProject(target);
+      if (!remote || local !== latestProject.current) throw new Error("The local project changed during comparison. Check again.");
+      const result = mergeProjectRevisions(saved, local, synchronizeSequenceInstances(remote.project));
+      setMergeConflicts(result.conflicts);
+      if (result.conflicts.length) return;
+      const joined = appendProjectActivity(synchronizeSequenceInstances(result.project), result.project.activity ?? [], {
+        id: uid(), at: new Date().toISOString(), actor: editorName.trim() || "Local editor", summary: "Merged changes from the saved project",
+      });
+      const nextHistory = recordEdit(history, () => joined);
+      const output = await io.saveProject(joined, target, saveHistory(nextHistory), remote.revision);
+      if (!output) return;
+      setHistory((old) => old.current === local ? nextHistory : old);
+      setProjectRevision(output.revision);
+      setSaved(joined);
+      remember(output.path, joined);
+      setDialog(null);
+      setNotice("Saved the merged project.");
     });
   }
   function addAssets(assets: Asset[]) {
@@ -2293,18 +2740,19 @@ function App() {
     before?: string,
     magnet = false,
     sourceRange?: EditRange,
+    artwork?: Asset,
   ) {
-    const asset = project.assets.find((item) => item.id === id);
+    const asset = artwork ?? project.assets.find((item) => item.id === id);
     if (!asset) return;
     const kind = asset.kind === "audio" ? "audio" : "video";
     let lane =
       track ??
       project.tracks.find((item) => item.kind === kind && !item.locked);
-    const canvas = project.matchFirstClip && asset.kind !== "audio" ? matchCanvas(asset, project.fps) : undefined;
+    const canvas = !artwork && project.matchFirstClip && asset.kind !== "audio" ? matchCanvas(asset, project.fps) : undefined;
     const fps = canvas?.fps ?? project.fps;
     sourceRange ??= asset.initialRange;
     const sourceStart = sourceRange ? clamp(sourceRange.start, 0, asset.duration) : 0;
-    const length = sourceRange ? Math.min(sourceRange.end, asset.duration) - sourceStart
+    const length = artwork ? asset.duration : sourceRange ? Math.min(sourceRange.end, asset.duration) - sourceStart
       : asset.kind === "image" ? stillLength : asset.duration || 4;
     if (!Number.isFinite(length) || length <= 0) return;
     let tracks = project.tracks;
@@ -2349,8 +2797,9 @@ function App() {
       setNotice("This track is locked.");
       return;
     }
-    const item = { ...newClip(lane, at, asset), source: sourceStart, length };
-    commit((p) => ({ ...p, ...canvas, tracks, clips: [...p.clips, item] }));
+    const item = { ...newClip(lane, at, asset), source: sourceStart, length, ...(artwork ? { scale: 35 } : {}) };
+    commit((p) => ({ ...p, ...canvas, assets: p.assets.some((item) => item.id === asset.id) ? p.assets : [...p.assets, asset],
+      tracks, clips: [...p.clips, item] }));
     setClipSelection(item.id);
     setPlaying(false);
     position.current = at;
@@ -2510,8 +2959,8 @@ function App() {
   }
 
   function applyStylePreset(preset: ClipPreset, overrides?: Partial<Record<Macro, number>>) {
-    commit((timeline) => ({ ...timeline, clips: timeline.clips.map((item) =>
-      selectedIds.has(item.id) && styleKind(item, timeline) === preset.kind ? applyClipPreset(item, preset, overrides) : item) }));
+    comparePresetEdit(() => commit((timeline) => ({ ...timeline, clips: timeline.clips.map((item) =>
+      selectedIds.has(item.id) && styleKind(item, timeline) === preset.kind ? applyClipPreset(item, preset, overrides) : item) })));
     setDialog(null);
   }
 
@@ -2520,12 +2969,20 @@ function App() {
     const add = (id: string, label: string, category: string, run: () => void, detail?: string, keywords?: string, timeline?: string) => {
       entries.push({ id, label, category, detail, keywords, timeline, run: () => { setDialog(null); run(); } });
     };
-    const action = (id: string, label: string, run: () => void, shortcut?: keyof KeyMap, keywords?: string) =>
+    const listedShortcuts = new Set<keyof KeyMap>();
+    const action = (id: string, label: string, run: () => void, shortcut?: keyof KeyMap, keywords?: string) => {
+      if (shortcut) listedShortcuts.add(shortcut);
       add(id, label, "Command", run, shortcut && shortcuts[shortcut], keywords);
+    };
     const effectName = (id: string) => effectStyle(id)?.name
       ?? effects.find((item) => item.id === id)?.name ?? looks.find((item) => item.id === id)?.name ?? id;
     if (commands) {
-      action("new", "New project", newProject);
+      action("new", "New project", newProject, "newProject");
+      for (const sequence of rootProject.sequences ?? []) {
+        if (sequence.clips.length && canLinkSequence(rootProject, sequence.id, activeAddress.sequence))
+          action(`link-sequence/${sequence.id}`, `Insert linked timeline · ${sequence.name}`,
+            () => insertLinkedSequence(sequence.id), undefined, "nested sequence compound instance");
+      }
       action("open", "Open project", open, "open");
       action("save", "Save project", () => save(), "save");
       action("save-as", "Save project as", () => save(true), "saveAs");
@@ -2535,7 +2992,19 @@ function App() {
         action("folder", "Import media folder", importFolder);
         if (missingMedia.size) action("relink-folder", "Relink missing media from folder", relinkMediaFolder);
       }
-      action("import", "Import media", importMedia);
+      action("import", "Import media", importMedia, "importMedia");
+      action("jobs", "Open background jobs", () => setDialog("jobs"), undefined, "queue proxy analysis transcribe export");
+      action("plugins", "Manage plugins", () => setDialog("plugins"), undefined, "extensions install enable remove");
+      for (const { label } of tabs) action(`library/${label}`, `Open ${label.toLowerCase()} library`, () => {
+        setMode("Edit"); setQuery(""); setTab(label);
+      });
+      if (clip) for (const panel of ["Video", "Color", "Motion", "Audio", "Speed", "Mask", "Cutout"] as const)
+        action(`inspector/${panel}`, `Open ${panel.toLowerCase()} properties`, () => setInspectorPanel(panel));
+      action("compound-browser", "Browse compound clips", () => setDialog("compound"), undefined, "nested edit");
+      action("canvas", "Change canvas aspect ratio", () => setDialog("canvas"), undefined, "resolution portrait landscape square");
+      action("overlay-library", "Browse stickers, emoji and GIFs", () => { setMode("Edit"); setQuery(""); setTab("Stickers"); });
+      action("svg-artwork", "Import SVG artwork", () => { setNotice(""); setDialog("svg-artwork"); }, undefined, "vector logos artwork");
+      action("lottie-artwork", "Import Lottie animation", () => { setNotice(""); setDialog("lottie-artwork"); }, undefined, "transparent graphics animation JSON overlay");
       action("index", "Open timeline index", () => setDialog("timeline-index"), "timelineIndex");
       action("captions", "Import or export caption files", () => { setNotice(""); setDialog("captions"); }, undefined, "srt webvtt subtitles");
       action("timecode", "Go to timecode", () => setDialog("timecode"), "goToTimecode");
@@ -2546,6 +3015,8 @@ function App() {
           if (files.length) setNotice(`${files.length} verified media ${files.length === 1 ? "copy" : "copies"} imported.`);
         }), undefined, "checksum duplicate card phone");
       action("fit", "Fit timeline", fitTimeline, "fit");
+      if (canEditRetime(project, clip)) action("retime-curve", "Open Bézier retime curve", () => setDialog("retime-curve"), undefined,
+        "speed ramp optical flow frame blend slow motion variable rate");
       action("shared-title-styles", "Manage shared text styles", () => setDialog("shared-title-styles"),
         undefined, "title caption font style link");
       if (duration) {
@@ -2558,6 +3029,17 @@ function App() {
         }, undefined, "letterbox widescreen frame");
       }
       action("title-workflows", "Open title and caption tools", () => setDialog("title-workflows"), undefined, "subscribe follow like link bio keywords CSV lower thirds");
+      if (io.desktop && duration) action("thumbnail-maker", "Make thumbnails from the playhead", () => {
+        setPlaying(false);
+        setDialog("thumbnail-maker");
+      }, undefined, "YouTube thumbnail still options png stickers");
+      for (const [type, name] of Object.entries(brandTitleNames)) {
+        action(`brand-title/${type}`, `Add ${name.toLowerCase()}`, () => addBrandedTitle(type as BrandTitle),
+          undefined, "brand kit font logo template");
+      }
+      for (const shape of Object.keys(vectorPresets) as VectorPreset[]) {
+        action(`shape/${shape}`, `Add ${shape.toLowerCase()}`, () => addVector(shape), undefined, "shape callout annotation frame");
+      }
       for (const mode of backgroundModes) action(`background/${mode}`, `Add ${mode.toLowerCase()} background`, () => addAnimatedBackground(mode), undefined, "loop procedural");
       action("blank-title", "Add plain title", () => placeOverlay("text", position.current, { label: "Title", text: "Title" }));
       if (io.desktop && duration) action("draft-export", "Export a quick draft", () => void exportDraft());
@@ -2565,29 +3047,73 @@ function App() {
       if (timelineCaptions.length) action("subtitle-editor", "Open subtitle track editor", () => setDialog("subtitle-editor"),
         undefined, "caption subtitles search replace nudge");
       if (timelineCaptions.length) action("caption-format", "Format captions", () => setDialog("caption-format"), undefined, "wrap caption lines reading speed");
+      if (priorPreset) action("compare-preset", previewingBeforePreset ? "Show applied preset" : "Show before preset", togglePresetPreview);
       action("clip-presets", "My clip presets", () => setDialog("clip-presets"), undefined, "save animation effect stack recipe import export");
+      action("grade-gallery", "Open grade gallery", openGradeGallery, undefined, "still reference shot match compare wipe");
+      if (duration) action("timeline-grade", "Add full-timeline grade", addTimelineGrade, undefined, "color adjustment layer");
       action("audio-mixer", "Open audio mixer", () => setDialog("audio-mixer"), undefined, "sound volume pan fader dialogue music loudness ducking");
       if (io.desktop) action("batch-silence", "Batch trim silent edges", () => setDialog("batch-silence"), undefined, "dead air pause audio silence");
       if (canScanVideo) {
         action("find-shots", "Detect scene cuts", () => openVisualScan("shots"), undefined, "scene shots split video");
         action("crop-borders", "Detect black borders", () => openVisualScan("borders"), undefined, "letterbox pillarbox crop bars");
       }
+      if (io.desktop && selectedAsset?.kind === "video" && !selectedAsset.proxy)
+        action("create-proxy", "Create a preview proxy", proxy, undefined, "low resolution editing copy");
+      if (io.desktop && selectedAsset?.kind === "video" && !selectedAsset.alphaVideo)
+        action("optimize-media", "Create optimized media", optimizeMedia, undefined, "transcode full resolution editing copy");
+      if (io.desktop && selectedAsset) action("relink-media", "Relink selected media", relink);
+      if (clip?.chromaKey && !isLocked) action("color-pick", "Pick a chroma key color from the viewer", () => {
+        setPanel("Cutout");
+        if (time < clip.start || time >= endOf(clip)) seek(clip.start);
+        setColorPickClip(clip.id);
+      });
+      if (clip && mask && pluginAsset?.kind === "video" && !isLocked)
+        action("track-mask", "Track selected mask plane", followSelectedMask, undefined, "motion track geometry from playhead");
+      if (canPin) action("corner-pin", "Corner pin and perspective tracking", openCornerPin, undefined, "replace screen sign planar four corners");
+      if (clip && pluginAsset?.kind === "video" && !isLocked) action("camera-lut", "Apply camera log conversion LUT", () => {
+        setNotice(""); setDialog("camera-lut");
+      }, undefined, `${pluginAsset.inputColor?.cameraLog ?? ""} s-log v-log c-log logc d-log apple log input color space`);
+      action("media-bins", "Manage media bins", () => { setEditBinId(undefined); setDialog("media-bins"); });
       const selectedStyle = clip && styleKind(clip);
+      if (io.desktop && recipeTargets(project, selectedIds).length) action("finishing-recipes", "Apply a finishing recipe",
+        () => { setNotice(""); setDialog("finishing-recipes"); }, undefined, "look bars grain whoosh cinematic multilayer presets");
+      if (clip?.text && !clip.textVisual?.svg && !isLocked) action("rich-title", "Format characters and text paths", () => setDialog("rich-title"),
+        undefined, "rich title stroke shadow glow gradient RTL script shaping");
       for (const preset of clipPresets.filter((item) => item.kind === selectedStyle)) {
         add(`clip-preset/${preset.id}`, `Apply ${preset.name}`, "My presets", () => applyStylePreset(preset), preset.category, preset.tags.join(" "));
       }
       action("review-comments", "Review timeline comments", () => setDialog("review-comments"), undefined, "feedback markers approval status");
+      if (io.desktop) action("review-share", "Manage video review links", () => setDialog("review-share"), undefined, "viewer reviewer editor guest feedback link");
+      if (io.desktop) action("shared-media", "Open shared media library", () => { setNotice(""); setDialog("shared-media"); }, undefined,
+        "sync cloud shared folder media publish import restore");
+      if (io.desktop) action("phone-import", "Import verified media from USB phone", () => {
+        setPhones([]); setDialog("phone-import"); void withBusy("Finding connected phones", async () => setPhones(await io.listImportPhones()));
+      }, undefined, "MTP WPD phone camera Android USB storage checksum");
       if (selectedIds.size) {
+        action("speed-ramps", "Open speed-ramp presets", () => { setNotice(""); setDialog("speed-ramps"); },
+          undefined, "hero moment bullet time montage pulse flash in out beat align video speed");
+        action("motion-recipes", "Animation presets and easing", () => setDialog("motion-recipes"),
+          undefined, "bounce spring elastic ping pong loop reverse keyframes");
+        for (const recipe of motionRecipes) action(`motion-keyframes/${recipe}`, `Apply ${recipe.toLowerCase()} animation`,
+          () => applyEditorMotion({ recipe, mode: "In", easing: "Ease out", strength: 100, speed: 1 }),
+          undefined, "animated intro keyframe preset");
+        if (io.desktop && clip && !isLocked && pluginAsset && pluginAsset.kind !== "image")
+          action("reverse-playback", pluginAsset.reversedFrom ? "Restore forward playback" : "Reverse clip playback",
+            () => void reverseClipPlayback(clip), undefined, "reverse backwards speed");
         for (const [id, preset] of Object.entries(quickMotions)) action(`quick-motion/${id}`, preset.name,
           () => applyMotion(id as QuickMotion), id === "snap" ? "snapZoom" : undefined, "animation preset motion");
         action("trim-tools", "Advanced trim", () => setDialog("trim-tools"), undefined, "ripple roll slip slide trim");
         if (clip && !isLocked && !clip.compound && styleKind(clip) && styleKind(clip) !== "effect")
           action("keyframe-graph", "Open keyframe graph", () => setDialog("keyframe-graph"), undefined, "Bézier animation easing curve transform");
+        if (clip && !isLocked && !clip.compound && (styleKind(clip) === "video" || clip.text !== undefined))
+          action("transform-tools", "Layer parenting and expressions", () => setDialog("transform-tools"), undefined, "follow parent child wiggle loop link motion formula");
         action("keyframe-transfer", "Copy and retime keyframes", () => setDialog("keyframe-transfer"));
         if (project.clips.some((clip) => selectedIds.has(clip.id) && clip.keys.length))
           action("keyframe-cleanup", "Smooth and simplify keyframes", () => setDialog("keyframe-cleanup"), undefined, "reduce curve jitter");
       }
       action("tidy", "Remove empty tracks and close timeline gaps", () => commit(tidyTimeline), undefined, "tidy timeline");
+      if (io.desktop && selectedIds.size >= 2) action("tidy-sync", "Tidy timeline and sync selected audio",
+        () => void tidyAndSync(), undefined, "align picture audio waveform remove empty tracks close gaps");
       if (availableGaps.length) action("select-gaps", "Select all timeline gaps", () => {
         setClipSelection(null);
         setGapSelection(true);
@@ -2603,6 +3129,19 @@ function App() {
       action("j-cut", "Apply J-cut (incoming audio starts early)", () => quickAudioSplit("j"), "jCut");
       action("l-cut", "Apply L-cut (outgoing audio continues)", () => quickAudioSplit("l"), "lCut");
       if (selectedIds.size > 1) {
+        for (const [name, cells] of Object.entries(splitLayouts)) {
+          if (selectedIds.size !== cells.length) continue;
+          action(`layout/${name}`, `Apply ${name} layout`, () => {
+            try {
+              const next = arrangeSplitLayout(project, selectedIds, name as SplitLayout);
+              comparePresetEdit(() => commit(() => next));
+              seek(Math.min(...next.clips.filter(({ id }) => selectedIds.has(id)).map(({ start }) => start)));
+            } catch (error) { setNotice(errorMessage(error)); }
+          }, undefined, "split screen picture in picture grid camera reaction");
+        }
+        if (cameraInputs().length > 1)
+          action("multicam-setup", "Create multicam from selected cameras", () => setDialog("multicam-setup"),
+            undefined, "angles synchronized cameras live cut");
         action("dissolve-selected", "Cross dissolve all selected cuts", dissolveSelected);
         action("batch-transitions", "Transitions across selected cuts", () => setDialog("batch-transitions"));
       }
@@ -2646,6 +3185,12 @@ function App() {
       }
       if (io.desktop && projectPath) action("versions", "Project versions", () => setDialog("versions"));
       if (rootProject.automationEdits?.length) action("edit-log", "Open edit log", () => setDialog("edit-log"));
+      action("project-activity", "Open project activity", () => setDialog("project-activity"), undefined, "activity history author timestamp log");
+      action("project-fonts", "Manage project fonts", () => { setNotice(""); setDialog("project-fonts"); }, undefined,
+        "import font typeface TTF OTF missing Google bundled");
+      if (io.desktop && projectPath) action("project-merge", "Merge saved project changes", () => {
+        setMergeConflicts([]); setNotice(""); setDialog("project-merge");
+      }, undefined, "collaboration sync compare revision conflicts");
       if (history.past.length) action("undo", "Undo", undo, "undo");
       if (history.future.length) action("redo", "Redo", redo, "redo");
       if (range) {
@@ -2655,13 +3200,59 @@ function App() {
       if (timelineCaptions.length || project.assets.some((asset) => asset.transcript?.length))
         action("chapter-draft", "Generate chapters from speech", () => setDialog("chapter-draft"), undefined, "transcript markers topics");
       if (project.markers?.length) action("chapters", "Copy chapters from markers", copyChapters, undefined, "youtube timestamp");
-      if (duration) action("export", "Export", () => setDialog("export"));
+      if (duration) action("export", "Export", openExportDialog, "exportProject");
+      if (duration) action("delivery-qc", "Check delivery quality", () => {
+        setExportMode("single"); setNotice(""); setDialog("delivery-qc");
+      }, undefined, "preflight loudness resolution black frames safe levels");
+      if (io.desktop && duration) action("render-preview", "Render preview cache", () => void renderPreviewRange(), undefined, "prerender marked section performance playback");
+      action("snap", "Toggle timeline snapping", () => setSnap((value) => !value), "snap");
+      action("ripple", "Toggle ripple edits", () => setRipple((value) => !value), "toggleRipple");
+      if (playbackRange) action("loop", "Toggle loop playback", () => setLoopRange((value) => !value), "loopRange");
+      if (project.rangeIn != null || project.rangeOut != null) action("clear-range", "Clear marked range", clearRange, "clearRange");
       action("settings", "Project settings", () => setDialog("settings"), undefined, "canvas resolution frame rate");
       action("preferences", "Editor preferences", () => setDialog("preferences"));
+      action("performance", "Open performance panel", () => setDialog("performance"),
+        undefined, "RAM budget GPU CPU disk dropped frames cache effect cost");
+      action("interchange", "Import or export timeline edit list", () => setDialog("interchange"),
+        undefined, "EDL Final Cut Pro FCPXML OpenTimelineIO OTIO interchange");
+      action("workspace-layout", "Arrange and save workspace panels", () => setDialog("workspace-layout"),
+        undefined, "dock resize panels layout workspace");
+      if (clip?.multicam) {
+        action("multicam-monitor", "Open multicam live cut", () => openCompound(clip.id), undefined, "switch camera angle");
+        if (!isLocked) action("multicam-flatten", "Flatten multicam angles", () => ungroup(clip), undefined, "convert cameras to ordinary clips");
+      }
+      if (io.desktop && clip && !isLocked && pluginAsset?.audio)
+        action("spectrogram", "Edit audio in spectrogram", () => { setPlaying(false); setDialog("spectrogram"); },
+          undefined, "frequency noise hum band remove");
+      if (canReduceRoom) action("room-reduction", "Reduce room reverb", openRoomReduction, undefined,
+        "dereverb echo reflections audio restoration dialogue");
+      if (io.desktop && clip && !isLocked && project.tracks.some((track) => track.id === clip.trackId && track.kind === "video") &&
+          pluginAsset?.kind === "video" && !pluginAsset.alphaVideo)
+        action("stabilization", "Stabilize selected video", () => { setPlaying(false); setNotice(""); setDialog("stabilization"); },
+          undefined, "deshake handheld motion remove shake crop edges");
+      for (const [id, label, terms] of [
+        ["editor-language", "Interface language", "English Hindi Arabic localization भाषा हिंदी العربية"],
+        ["editor-contrast", "High contrast", "accessibility color contrast"],
+        ["editor-scale", "Interface scale", "zoom text accessibility"],
+        ["editor-autosave", "Autosave delay", "recovery draft saved interval"],
+        ["editor-still-duration", "Default still duration", "images photo clip"],
+        ["editor-title-duration", "Default title duration", "text overlay title"],
+        ["editor-proxy", "Create preview proxies", "high resolution low performance compatibility"],
+        ...(io.desktop ? [["editor-cache", "Media cache location", "disk storage scratch drive folder"]] : []),
+      ]) {
+        action(id, label, () => {
+          setDialog("preferences");
+          window.requestAnimationFrame(() => document.getElementById(id)?.focus());
+        }, undefined, terms);
+      }
       action("shortcuts", "Keyboard shortcuts", () => setDialog("shortcuts"));
+      const bindings = shortcutActions();
+      for (const id of shortcutIds) {
+        if (id !== "commands" && !listedShortcuts.has(id)) action(`shortcut/${id}`, shortcutNames[id], bindings[id], id);
+      }
     }
 
-    const targets = commands ? [activeAddress] : [activeAddress, mainTimeline,
+    const targets = [activeAddress, mainTimeline,
       ...(rootProject.sequences ?? []).map(({ id }) => ({ sequence: id, path: [] })),
       ...compoundItems.map(({ address }) => address)];
     const seen = new Set<string>();
@@ -2674,7 +3265,8 @@ function App() {
       const view = active ? project : timelineView(rootProject, target);
       const captionIds = new Set(captionClips(view).map(({ id }) => id));
       const tracks = new Map(view.tracks.map(({ id, name }) => [id, name]));
-      const location = commands ? undefined : timelineName(target);
+      const location = commands && active ? undefined : timelineName(target);
+      if (commands && !active) action(`open-timeline/${key}`, `Open ${location}`, () => switchTimeline(target), undefined, "switch timeline");
       const stamp = (at: number) => timecode(at, view.fps);
       const jump = (at: number, id?: string) => {
         if (active) {
@@ -2707,7 +3299,6 @@ function App() {
     }
 
     if (commands) for (const entry of presets.catalog?.entries ?? []) {
-      if (!entry.package) continue;
       const { id, kind } = entry;
       add(`${kind}/${id}`, entry.name, "Preset", () => choosePreset(kind, id, () => {
         if (kind === "text") addText(id);
@@ -2738,6 +3329,12 @@ function App() {
   }
 
   function dropLibrary(item: Payload, target: DropTarget) {
+    if (item.kind === "text" || item.kind === "effect" || item.kind === "transition") {
+      comparePresetEdit(() => placeLibraryItem(item, target));
+    } else placeLibraryItem(item, target);
+  }
+
+  function placeLibraryItem(item: Payload, target: DropTarget) {
     if (item.kind === "transition") {
       if (!target.clip) return;
       transition(item.id, item.cut ? "transition" : "animation", target.clip);
@@ -2789,6 +3386,7 @@ function App() {
       const start = cut ? cut.transition?.centered && outgoing ? endOf(outgoing) : cut.start : at;
       if (sound) addStockAudio(sound, start, lane?.kind === "audio" ? lane.id : "", undefined, !!cut);
     }
+    else if (item.kind === "sticker") addSticker(item, at, lane, target.before);
     else if (item.kind === "text") addText(item.id, at, lane, target.before);
     else if (item.kind === "effect") {
       const recipe = presets.recipe("effect", item.id);
@@ -2858,6 +3456,18 @@ function App() {
     return item;
   }
 
+  function openGradeGallery() {
+    setPlaying(false);
+    setDialog("grade-gallery");
+  }
+
+  function addTimelineGrade() {
+    if (!duration) return;
+    placeOverlay("effect", 0, { label: "Timeline grade", effects: [], grades: [freshGrade()], length: duration },
+      undefined, project.tracks[0]?.id);
+    setMode("Color");
+  }
+
   function addAnimatedBackground(mode: (typeof backgroundModes)[number]) {
     const track = { ...createTrack("text"), name: "Animated background" };
     const start = roundTime(position.current, project.fps);
@@ -2870,6 +3480,150 @@ function App() {
     });
     setClipSelection(item.id);
     setPanel("Motion");
+    setDialog(null);
+  }
+
+  function addVector(shape: VectorPreset) {
+    comparePresetEdit(() => placeOverlay("text", roundTime(position.current, project.fps), vectorOverlay(shape)));
+    setDialog(null);
+    setPanel("Motion");
+  }
+
+  function addSticker(item: Sticker, at: number, lane?: Track, before?: string) {
+    if (lane?.locked) { setNotice("This track is locked."); return; }
+    if (item.source === "shape" && Object.hasOwn(vectorPresets, item.id)) {
+      placeOverlay("text", at, vectorOverlay(item.id as VectorPreset), lane, before);
+    } else if (item.source === "emoji") {
+      placeOverlay("text", at, { text: item.id, label: item.label, y: 0, fontSize: 18,
+        textVisual: { autoFit: { width: 60, height: 35 }, align: "center" }, scale: 70,
+        keys: [{ at: .12, scale: 108 }, { at: .26, scale: 100 }], interpolation: "smooth" }, lane, before);
+    } else if (item.source === "media") {
+      const asset = project.assets.find(({ id }) => id === item.id);
+      if (asset) addAsset(asset.id, lane, at, before, false, undefined, asset);
+    } else if (item.source === "gif" && stockGifs.some(({ id }) => id === item.id) && !busy) {
+      const root = latestProject.current;
+      const existing = root.assets.find((asset) => !missingMedia.has(asset.path) &&
+        (asset.path === gifPath(item.id) || asset.path.endsWith(`Cutlane-${item.id}.gif`)));
+      const target = before ?? (!lane ? project.tracks.find(({ kind }) => kind === "video")?.id : undefined);
+      void withBusy("Preparing animated sticker", async () => {
+        const asset: Asset = existing ?? (io.desktop ? await io.importBundledGif(item.id) : {
+          id: uid(), path: gifPath(item.id), name: `${item.label}.gif`, kind: "image", videoCodec: "gif",
+          width: 112, height: 112, duration: 1.92, audio: false,
+        });
+        if (latestProject.current === root) addAsset(asset.id, lane, at, target, false, undefined, asset);
+      });
+    }
+  }
+
+  function applyFinish(name: FinishingRecipe) {
+    if (busy || !recipeTargets(project, selectedIds).length) return;
+    const starting = latestProject.current;
+    void withBusy("Preparing finishing recipe", async () => {
+      const sound = project.assets.find((asset) => asset.stockSound === "finishing-recipe-whoosh" && !missingMedia.has(asset.path))
+        ?? await io.loadRecipeSound();
+      if (latestProject.current !== starting) { setNotice("The project changed. Select the clips and apply the recipe again."); return; }
+      const next = applyFinishingRecipe(project, selectedIds, name, sound);
+      comparePresetEdit(() => commit(() => next));
+      setDialog(null);
+    });
+  }
+
+  async function importSvgArtwork(file: File) {
+    const epoch = projectEpoch.current;
+    await withBusy("Reading vector artwork", async () => {
+      if (file.size > 450_000) throw new Error("Choose a static SVG under 450 KB.");
+      const svg = sanitizeArtwork(await file.text());
+      await loadArtwork(svg);
+      if (projectEpoch.current !== epoch) return;
+      const label = file.name.replace(/\.svg$/i, "").trim().slice(0, 120) || "SVG artwork";
+      placeOverlay("text", roundTime(position.current, project.fps), { label, text: label, y: 0, textVisual: { svg } });
+      setDialog(null);
+      setPanel("Motion");
+    });
+  }
+
+  async function importLottieArtwork(file: File) {
+    const epoch = projectEpoch.current;
+    await withBusy("Reading animation", async () => {
+      if (file.size > 3_000_000) throw new Error("Choose a Lottie JSON file under 3 MB.");
+      const data = parseLottie(await file.text());
+      (await loadLottie(data, 480)).dispose();
+      if (projectEpoch.current !== epoch) return;
+      const label = file.name.replace(/\.json$/i, "").trim().slice(0, 120) || "Lottie animation";
+      placeOverlay("text", roundTime(position.current, project.fps), { label, text: label, y: 0,
+        length: Math.max(1 / project.fps, roundTime(lottieDuration(data), project.fps)), textVisual: { lottie: data } });
+      setDialog(null);
+      setPanel("Motion");
+    });
+  }
+
+  function changeBrandKit(patch: Partial<BrandKit>) {
+    commitRoot((root) => ({ ...root, brandKit: { ...(root.brandKit ?? defaultBrand), ...patch } }));
+  }
+
+  function rememberBrand() {
+    const kit = rootProject.brandKit ?? defaultBrand;
+    const logo = rootProject.assets.find((asset) => asset.id === kit.logo);
+    saveReusableBrand(kit, io.desktop ? logo?.path : undefined);
+    setNotice("Brand kit saved for other projects.");
+  }
+
+  async function reuseBrand() {
+    const saved = readReusableBrand();
+    if (!saved) { setNotice("Save a reusable brand kit first."); return; }
+    const epoch = projectEpoch.current;
+    await withBusy("Applying saved brand kit", async () => {
+      const cached = rootProject.assets.find((asset) => asset.path === saved.logoPath && asset.kind === "image");
+      const logo = cached ?? (io.desktop && saved.logoPath ? (await io.importPaths([saved.logoPath])).find((asset) => asset.kind === "image") : undefined);
+      if (epoch !== projectEpoch.current) return;
+      commitRoot((root) => ({ ...root, assets: logo && !root.assets.some((asset) => asset.id === logo.id) ? [...root.assets, logo] : root.assets,
+        brandKit: { ...saved.kit, logo: logo?.id } }));
+      setNotice("Saved brand kit applied.");
+    });
+  }
+
+  async function importEditList(input: HTMLInputElement) {
+    const file = input.files?.[0];
+    input.value = "";
+    if (!file || busy) return;
+    await withBusy("Reading the timeline edit list", async () => {
+      if (file.size > 8_000_000) throw new Error("Choose an edit list under 8 MB.");
+      const extension = file.name.split(".").at(-1)?.toLowerCase() ?? "";
+      if (!Object.hasOwn(interchangeFormats, extension)) throw new Error("Choose an EDL, FCPXML or OTIO file.");
+      const { sequence, assets } = linkInterchange(readInterchange(await file.text(), extension, project.fps), rootProject);
+      commitRoot((root) => ({ ...root, assets: [...root.assets, ...assets], sequences: [...(root.sequences ?? []), sequence] }));
+      switchTimeline({ sequence: sequence.id, path: [] });
+      if (assets.length) setNotice(`Relink ${assets.length} offline source files in the imported timeline.`);
+    });
+  }
+
+  function exportEditList(format: InterchangeFormat) {
+    try {
+      const url = URL.createObjectURL(new Blob([writeInterchange(project, format)], { type: "text/plain" }));
+      const element = document.createElement("a");
+      element.href = url;
+      element.download = `${project.name.replace(/[^\p{L}\p{N} _-]/gu, "_") || "Cutlane"}.${format}`;
+      element.click();
+      window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+    } catch (error) { setNotice(errorMessage(error)); }
+  }
+
+  function clearProjectCacheReferences(paths: string[]) {
+    const removed = new Set(paths);
+    if (!removed.size) return;
+    commitRoot((current) => ({ ...current, assets: current.assets.map((asset) => ({
+      ...asset, poster: asset.poster && removed.has(asset.poster) ? undefined : asset.poster,
+      optimized: asset.optimized && removed.has(asset.optimized) ? undefined : asset.optimized,
+      proxy: asset.proxy && removed.has(asset.proxy) ? undefined : asset.proxy,
+    })) }));
+  }
+
+  function addBrandedTitle(type: BrandTitle) {
+    const at = roundTime(type === "outro" ? duration : position.current, project.fps);
+    const result = addBrandTitle(project, at, type);
+    comparePresetEdit(() => commit(() => result.project));
+    setClipSelection(result.title.id);
+    jumpToTimeline(at);
     setDialog(null);
   }
 
@@ -2886,12 +3640,10 @@ function App() {
         setNotice("Unlock the text track to change its animation.");
         return;
       }
-      patchClip(active.id, { textVisual: {
-        ...active.textVisual,
-        reveal: undefined, mask: undefined, axis: undefined, blurIn: undefined,
-        font: recipe.visual?.font ?? active.textVisual?.font,
-        animation: titleMotion,
-      } }, false);
+      const editable = new Set(project.tracks.filter((track) => track.kind === "text" && !track.locked).map(({ id }) => id));
+      commit((current) => ({ ...current, clips: current.clips.map((title) => selectedIds.has(title.id) && editable.has(title.trackId)
+        ? { ...title, textVisual: { ...title.textVisual, reveal: undefined, mask: undefined, axis: undefined, blurIn: undefined,
+          rich: undefined, svg: undefined, font: recipe.visual?.font ?? title.textVisual?.font, animation: titleMotion } } : title) }));
       setPanel("Motion");
       setPlaying(false);
       const frame = profile.phase === "exit"
@@ -2918,12 +3670,34 @@ function App() {
             : motion === "roll"
               ? { y: 75, keys: [{ at: recipe.duration, y: -75 }] }
               : {};
-    placeOverlay("text", at, {
+    const properties: Partial<Clip> = {
       label: entry.name, text: recipe.sample, color: recipe.color, fontSize: recipe.size,
       x, y, length: recipe.duration, textBox: recipe.box, textOutline: recipe.outline, textVisual: recipe.visual,
       interpolation: motion === "crawl" || motion === "roll" ? "linear" : "smooth",
       ...entrance,
-    }, target, before);
+    };
+    if (!target && before === undefined && selectedIds.size > 1) {
+      const members = recipeTargets(project, selectedIds);
+      const titles = new Set(project.tracks.filter(({ kind, locked }) => kind === "text" && !locked).map(({ id }) => id));
+      const textTargets = project.clips.filter((item) => selectedIds.has(item.id) && titles.has(item.trackId));
+      if (members.length || textTargets.length) {
+        const lanes: { track: Track; end: number }[] = [];
+        const added = [...members].sort((a, b) => a.start - b.start).map((item) => {
+          let lane = lanes.find((lane) => lane.end <= item.start);
+          if (!lane) { lane = { track: createTrack("text"), end: 0 }; lanes.push(lane); }
+          const length = Math.min(item.length, recipe.duration);
+          lane.end = item.start + length;
+          return { ...newClip(lane.track, item.start), ...properties, length,
+            keys: properties.keys?.filter(({ at }) => at <= length) ?? [] };
+        });
+        const ids = new Set(textTargets.map(({ id }) => id));
+        commit((current) => ({ ...current, tracks: [...lanes.map(({ track }) => track), ...current.tracks],
+          clips: [...current.clips.map((title) => ids.has(title.id) ? { ...title, ...properties, text: title.text,
+            label: title.label, length: title.length, keys: properties.keys?.filter(({ at }) => at <= title.length) ?? [] } : title), ...added] }));
+        return;
+      }
+    }
+    placeOverlay("text", at, properties, target, before);
     const opening = recipe.visual?.revealTime;
     if (motion || opening !== undefined || profile) {
       const preview = profile
@@ -2936,53 +3710,64 @@ function App() {
   }
 
   function patchSelected(delta: Partial<Clip>) {
-    if (selected) patchClip(selected, delta);
+    if (delta.rate !== undefined && Object.keys(delta).length === 1 && selectedIds.size > 1) {
+      const next = batchClipSpeed(project, selectedIds, delta.rate);
+      if (next !== project) commit(() => next);
+    } else if (selected) patchClip(selected, delta);
   }
 
   async function followTitlePoint() {
-    if (!clip || clip.textVisual?.animation?.id !== "x115" || busy || isLocked) return;
-    const title = clip;
+    if (!clip || busy || isLocked) return;
+    const follower = clip;
     const asset = (item: Clip) => project.assets.find((entry) => entry.id === item.assetId);
-    const plate = project.tracks.filter((track) => track.kind === "video" && !track.hidden)
+    const followerTrack = project.tracks.findIndex((track) => track.id === follower.trackId);
+    const plate = project.tracks.slice(followerTrack + 1).filter((track) => track.kind === "video" && !track.hidden)
       .map((track) => project.clips.find((item) => item.trackId === track.id &&
-        item.start <= title.start && endOf(item) > title.start && asset(item)?.kind === "video"))
+        item.start <= follower.start && endOf(item) > follower.start && asset(item)?.kind === "video"))
       .find((item) => item !== undefined);
-    const url = plate && io.mediaUrl(asset(plate)?.path);
+    const footage = plate && asset(plate);
+    const url = footage && io.mediaUrl(compatibilityPreview(footage, compatibilitySources.has(footage.path)) ?? footage.path);
     if (!plate || !url) {
-      setNotice("Place the title over a video clip before tracking.");
+      setNotice("Place the element on a track above visible video before tracking.");
       return;
     }
     const epoch = projectEpoch.current;
     setPlaying(false);
-    seek(title.start);
+    seek(follower.start);
     await withBusy("Tracking the point in your video", async () => {
-      const result = await trackPoint(url, title, plate, project.width, project.height, project.fps);
+      const result = await trackPoint(url, follower, plate, project.width, project.height, project.fps);
       if (projectEpoch.current !== epoch) return;
-      const keys = new Map<number, Key>(title.keys.map((key) => [key.at, { at:key.at, rotation:key.rotation, opacity:key.opacity }]));
+      const keys = new Map<number, Key>(follower.keys.filter((key) => key.rotation !== undefined || key.opacity !== undefined)
+        .map((key) => [key.at, { at: key.at, rotation: key.rotation, opacity: key.opacity, curves: key.curves }]));
       for (const key of result.keys) keys.set(key.at,{ ...keys.get(key.at), ...key });
-      patchClip(title.id,{ keys:[...keys.values()].sort((a,b)=>a.at-b.at), interpolation:"linear" },false);
-      if (!result.covered) setNotice("The title holds its position after the last tracked frame.");
+      patchClip(follower.id,{ keys:[...keys.values()].sort((a,b)=>a.at-b.at), interpolation:"linear" },false);
+      if (!result.covered) setNotice("The element holds its position after the last tracked frame.");
     });
   }
 
   async function followEffectPoint(id: string) {
-    if (!clip || isLocked || busy || !clip.effects.includes(id) || (frameType(id) !== "reticle" && !effectStyle(id)?.track)) return;
+    const trackedBlur = frameType(id) === "maskblur" || frameType(id) === "hslgrade";
+    if (!clip || isLocked || busy || !clip.effects.includes(id) ||
+        (!trackedBlur && frameType(id) !== "reticle" && !effectStyle(id)?.track)) return;
     const owner = clip;
     const footage = project.assets.find(({id})=>id===owner.assetId);
-    const url = footage?.kind === "video" && io.mediaUrl(footage.path);
+    const url = footage?.kind === "video" && io.mediaUrl(compatibilityPreview(footage, compatibilitySources.has(footage.path)) ?? footage.path);
     if (!url) { setNotice("Choose a video clip to track a reticle."); return; }
     const settings = owner.frameInputs?.[id];
+    const mask = trackedBlur ? settings?.mask ?? { ...createMask("circle"), width: 30, height: 30 } : undefined;
     const plate = { ...owner, x:0,y:0,scale:100,rotation:0,keys:[], flipX:false,flipY:false,zoomIn:undefined,zoomOut:undefined };
-    const target = { ...plate,x:(settings?.x ?? Number(settings?.options?.x ?? 50)/100)*100-50,
-      y:(settings?.y ?? Number(settings?.options?.y ?? 50)/100)*100-50 };
+    const target = { ...plate, x: (mask?.x ?? (settings?.x ?? Number(settings?.options?.x ?? 50) / 100) * 100) - 50,
+      y: (mask?.y ?? (settings?.y ?? Number(settings?.options?.y ?? 50) / 100) * 100) - 50 };
     const epoch = projectEpoch.current;
     setPlaying(false);
     seek(owner.start);
-    await withBusy("Tracking reticle", async ()=>{
+    await withBusy(trackedBlur ? "Tracking the effect window" : "Tracking reticle", async ()=>{
       const result=await trackPoint(url,target,plate,project.width,project.height,project.fps);
       if (projectEpoch.current !== epoch) return;
-      patchClip(owner.id,{frameInputs:{ ...owner.frameInputs,[id]:{ ...settings,track:result.keys } }},false);
-      if (!result.covered) setNotice("The reticle holds its position after the last tracked frame.");
+      const tracked = mask ? { mask: { ...mask, keys: result.keys.map(({ at, x, y }) =>
+        ({ ...maskAt(mask, at), at, x: clamp((x ?? 0) + 50, 0, 100), y: clamp((y ?? 0) + 50, 0, 100) })) } } : { track: result.keys };
+      patchClip(owner.id, { frameInputs: { ...owner.frameInputs, [id]: { ...settings, ...tracked } } }, false);
+      if (!result.covered) setNotice("The effect holds its position after the last tracked frame.");
     });
   }
 
@@ -3024,13 +3809,7 @@ function App() {
     if (delta.rate && clip.assetId && delta.rate !== clip.rate) {
       const a = project.assets.find((a) => a.id === clip.assetId);
       if (a && a.kind !== "image")
-        delta.length = Math.max(
-          1 / project.fps,
-          Math.min(
-            (clip.length * clip.rate) / delta.rate,
-            (a.duration - clip.source) / delta.rate,
-          ),
-        );
+        delta.length = retimedLength(clip, a, delta.rate, project.fps);
     }
     commit((p) => ({
       ...p,
@@ -3113,6 +3892,135 @@ function App() {
       }));
       setClipSelection(hold.id);
       setNotice("Freeze frame added. Drag its end to adjust the hold.");
+    });
+  }
+
+  async function reverseClipPlayback(item: Clip) {
+    if (!io.desktop || busy || activeJob) return;
+    const asset = project.assets.find(({ id }) => id === item.assetId);
+    if (!asset || asset.kind === "image" || missingMedia.has(asset.path)) return;
+    const ids = linkedSelection(project, new Set([item.id]));
+    const candidates = project.clips.filter((clip) => ids.has(clip.id));
+    const span = item.length * item.rate;
+    const locked = new Set(project.tracks.filter((track) => track.locked).map((track) => track.id));
+    if (candidates.some((clip) => locked.has(clip.trackId) || clip.assetId !== asset.id ||
+        Math.abs(clip.source - item.source) > 0.00001 || Math.abs(clip.length * clip.rate - span) > 0.00001)) {
+      setNotice("Unlock the linked tracks and use matching source ranges, or unlink the clips before reversing.");
+      return;
+    }
+    const epoch = projectEpoch.current;
+    const reversed = asset.reversedFrom;
+    const original = project.assets.find(({ id }) => id === reversed?.assetId);
+    if (reversed && (!original || missingMedia.has(original.path))) {
+      setNotice("Relink the original source to restore forward playback.");
+      return;
+    }
+    const originalStart = reversed ? reversed.start + Math.max(0, reversed.duration - item.source - span) : 0;
+    setPlaying(false);
+    const replace = (derived: Asset) => commit((current) => {
+      const stillEditable = candidates.every((previous) => current.clips.some((clip) =>
+        clip.id === previous.id && clip.assetId === previous.assetId && clip.source === previous.source &&
+        clip.length === previous.length && clip.rate === previous.rate && clip.trackId === previous.trackId &&
+        !current.tracks.find((track) => track.id === clip.trackId)?.locked));
+      if (!stillEditable) return current;
+      return {
+        ...current,
+        assets: current.assets.some(({ id }) => id === derived.id) ? current.assets : [...current.assets, derived],
+        clips: current.clips.map((clip) => ids.has(clip.id) ? { ...clip, assetId: derived.id, source: originalStart } : clip),
+      };
+    });
+    if (original) {
+      replace(original);
+      return;
+    }
+    await withBusy("Reversing source range", async () => {
+      const derived = await io.reverseMediaRange(asset, item.source, Math.min(span, asset.duration - item.source));
+      if (projectEpoch.current === epoch) replace(derived);
+    });
+  }
+
+  async function stabilizeSelected(item: Clip, asset: Asset, radius: number, crop: number, skew: number) {
+    if (busy || activeJob) return;
+    const epoch = projectEpoch.current;
+    const span = Math.min(item.length * item.rate, asset.duration - item.source);
+    await withBusy("Stabilizing selected video", async () => {
+      const derived = await io.stabilizeClip(asset, item.source, span, radius, crop, skew);
+      if (projectEpoch.current !== epoch) return;
+      commitRoot((root) => changeTimeline(root, activeAddress, (current) => {
+        if (!current.clips.some((clip) => clip.id === item.id && clip.assetId === item.assetId && clip.source === item.source &&
+            clip.rate === item.rate && clip.length === item.length) || current.tracks.find(({ id }) => id === item.trackId)?.locked) return current;
+        return { ...current, assets: [...current.assets, derived],
+          clips: current.clips.map((clip) => clip.id === item.id ? { ...clip, source: 0, assetId: derived.id } : clip) };
+      }));
+      setDialog(null);
+      setNotice("Stabilized video added to the timeline and media bin.");
+    });
+  }
+
+  function openRoomReduction() {
+    setPlaying(false);
+    setNotice("");
+    setDialog("room-reduction");
+  }
+
+  async function reduceSelectedRoom(item: Clip, asset: Asset, strength: number, decay: number) {
+    if (busy || activeJob) return;
+    const epoch = projectEpoch.current;
+    const span = Math.min(item.length * item.rate, asset.duration - item.source);
+    await withBusy("Reducing room reverb", async () => {
+      const derived = await io.reduceRoomAudio(asset, item.source, span, strength, decay);
+      if (projectEpoch.current !== epoch) return;
+      const current = timelineView(latestProject.current, activeAddress);
+      const target = current.clips.find(({ id }) => id === item.id);
+      if (!target || target.source !== item.source || target.assetId !== item.assetId || target.length !== item.length
+          || target.rate !== item.rate || !current.tracks.some(({ id, kind, locked }) => id === target.trackId && kind === "audio" && !locked)) {
+        setNotice("The selected audio changed during processing. Select the clip again to apply room reduction.");
+        return;
+      }
+      commitRoot((root) => changeTimeline(root, activeAddress, (view) => ({ ...view, assets: [...view.assets, derived],
+        clips: view.clips.map((clip) => clip.id === item.id ? { ...clip, source: 0, assetId: derived.id } : clip) })));
+      setDialog(null);
+      setNotice("Room-reduced audio added to the timeline and media bin.");
+    });
+  }
+
+  async function tidyAndSync() {
+    if (!io.desktop || busy || activeJob) return;
+    const asset = (item: Clip) => project.assets.find(({ id }) => id === item.assetId);
+    const selected = project.clips.filter(({ id }) => selectedIds.has(id));
+    const picture = selected.find((item) => item.rate === 1 && asset(item)?.audio &&
+      project.tracks.find(({ id }) => id === item.trackId)?.kind === "video");
+    const takes = selected.filter((item) => item.rate === 1 && !item.linkId && !item.transition && asset(item)?.audio &&
+      project.tracks.some(({ id, kind, locked }) => id === item.trackId && kind === "audio" && !locked));
+    if (!picture || !takes.length) {
+      setNotice("Select a video with reference audio and one or more unlocked audio takes.");
+      return;
+    }
+    const source = (item: Clip) => ({ path: asset(item)!.path, start: item.source, duration: item.length });
+    const stamp = projectEpoch.current;
+    setPlaying(false);
+    await withBusy("Aligning selected sound to picture", async () => {
+      const positions = new Map<string, number>();
+      for (const take of takes) {
+        try {
+          const aligned = await io.alignAudio(source(picture), source(take));
+          const start = roundTime(picture.start + aligned.offset, project.fps);
+          const occupied = project.clips.some((other) => other.id !== take.id && other.trackId === take.trackId &&
+            (positions.get(other.id) ?? other.start) < start + take.length - 0.00001 &&
+            (positions.get(other.id) ?? other.start) + other.length > start + 0.00001);
+          if (start >= 0 && !occupied) positions.set(take.id, start);
+        } catch {
+          // A take can be unrelated to the reference. Leave it in place.
+        }
+      }
+      if (projectEpoch.current !== stamp) return;
+      commit((timeline) => {
+        if (!timeline.clips.includes(picture) || takes.some((take) => !timeline.clips.includes(take))) return timeline;
+        return tidyTimeline({ ...timeline, clips: timeline.clips.map((item) =>
+          positions.has(item.id) ? { ...item, start: positions.get(item.id)! } : item) });
+      });
+      setNotice(positions.size ? `Aligned ${positions.size} of ${takes.length} takes and tidied the timeline.`
+        : "Tidied the timeline. No selected audio takes could be safely aligned.");
     });
   }
 
@@ -3311,7 +4219,7 @@ function App() {
     setDialog(null);
   }
   function addEffect(presetId: string, look = false, target?: string) {
-    setSampleLook(undefined);
+    setHoveredPreset(undefined);
     const kind = look ? "filter" : "effect";
     const recipe = presets.recipe(kind, presetId);
     const id = presetId === "none" && look ? "none" : recipe?.operation;
@@ -3320,12 +4228,12 @@ function App() {
     const raster = frameType(id);
     const ids = target ? new Set([target]) : selectedIds;
     if (id === "e252") {
-      const text = project.clips.find((clip)=>ids.has(clip.id) &&
-        project.tracks.some((track)=>track.id===clip.trackId && track.kind==="text" && !track.locked));
+      const titleTracks = new Set(project.tracks.filter((track) => track.kind === "text" && !track.locked).map((track) => track.id));
+      const titles = new Set(project.clips.filter((clip) => ids.has(clip.id) && titleTracks.has(clip.trackId)).map((clip) => clip.id));
       const animation = { id:"x116", options:{ depth:43 } };
-      if (text) {
-        patchClip(text.id,{textVisual:{...text.textVisual,animation}},false);
-        setClipSelection(text.id);
+      if (titles.size) {
+        commit((p) => ({ ...p, clips: p.clips.map((clip) =>
+          titles.has(clip.id) ? { ...clip, textVisual: { ...clip.textVisual, animation } } : clip) }));
       } else {
         const at = project.clips.find((item)=>ids.has(item.id))?.start ?? time;
         placeOverlay("text",at,{label:"3D Text",text:"3D TEXT",color:"#f3cb91",fontSize:11,textVisual:{animation}});
@@ -3429,6 +4337,27 @@ function App() {
       return autoTracks ? clearVacatedTracks(p, next) : next;
     });
     setClipSelection(grouped.id);
+  }
+
+  function cameraInputs() {
+    return project.clips.filter((item) => selectedIds.has(item.id) && !item.compound &&
+      project.tracks.some((track) => track.id === item.trackId && track.kind === "video" && !track.locked) &&
+      project.assets.some((asset) => asset.id === item.assetId && asset.kind === "video"));
+  }
+
+  function createMulticam(inputs: Clip[], offsets: number[]) {
+    const { layer, tracks } = newLayer(project, "video", project.tracks.find(({ kind }) => kind === "video")?.id ?? "bottom");
+    layer.name = "Multicam";
+    const item = buildMulticam(inputs, offsets, layer, project.fps);
+    const used = new Set(inputs.map(({ id }) => id));
+    commit((current) => ({ ...current, tracks, clips: [...current.clips.filter(({ id }) => !used.has(id)), item] }));
+    openMulticamItem(item);
+  }
+
+  function openMulticamItem(item: Clip) {
+    setClipSelection(item.id);
+    seek(item.start);
+    setDialog("multicam-monitor");
   }
 
   function ungroup(item: Clip) {
@@ -3584,11 +4513,11 @@ function App() {
   }
 
   function applyBatchTransitions(styles: BatchCutStyle[]) {
-    const result = styleSelectedCuts(project, selectedIds, styles);
+    const result = applyCutPresets(project, selectedIds, styles);
     if (!result.count) { setNotice("Select adjacent clips on unlocked video tracks for batch transitions."); return; }
-    commit(() => result.project);
+    comparePresetEdit(() => commit(() => result.project));
     setDialog(null);
-    setNotice(`Updated ${result.count} ${result.count === 1 ? "cut" : "cuts"}.`);
+    setNotice(`Updated ${result.count} ${result.count === 1 ? "cut" : "cuts"}.${result.skipped ? ` ${result.skipped} cuts lacked usable source handles or beats.` : ""}`);
   }
 
   function dissolveSelected() {
@@ -3597,123 +4526,22 @@ function App() {
       setNotice("Select adjacent clips on unlocked video tracks with enough room for a cross dissolve.");
       return;
     }
-    commit(() => result.project);
+    comparePresetEdit(() => commit(() => result.project));
     setNotice(`Cross dissolve applied to ${result.count} ${result.count === 1 ? "cut" : "cuts"}.`);
   }
 
-  function applyTransition(
-    id: string,
-    kind: CutTransition["kind"] | "remove",
-    duration?: number,
-  ) {
-    const incoming = project.clips.find((item) => item.id === id);
-    const outgoingId = cutPairs(project).get(id);
-    const outgoing = project.clips.find((item) => item.id === outgoingId);
-    if (!incoming || !outgoing) {
-      setNotice(
-        "Drop the transition on the cut between two adjacent visual clips.",
-      );
-      return;
-    }
-    const previous = transitionAt(incoming, outgoing);
-    const edit = kind === "remove" ? undefined : cutEdit(kind);
-    const mediaIn = project.assets.find((asset) => asset.id === incoming.assetId);
-    const mediaOut = project.assets.find((asset) => asset.id === outgoing.assetId);
-    const headroom = mediaIn?.audio && incoming.volume > 0 ? incoming.source / incoming.rate : 0;
-    const tailroom = mediaOut?.audio && outgoing.volume > 0 ? (mediaOut.duration - outgoing.source) / outgoing.rate - outgoing.length : 0;
-    const splitDuration = edit === "lead" || edit === "tail" || edit === "bridge"
-      ? splitAudioDuration(edit, headroom, tailroom, project.fps, outgoing, incoming,
-        duration ?? (previous?.kind === kind ? previous.duration : undefined) ?? (edit === "bridge" ? .72 : .44))
-      : undefined;
-    if (splitDuration === 0) {
-      setNotice("Trim the source footage to leave an audio handle at this cut.");
-      return;
-    }
-    if (edit === "jump" && (mediaIn?.kind !== "video" || incoming.assetId !== outgoing.assetId)) {
-      setNotice("Place two segments of the same video together for a jump cut.");
-      return;
-    }
-    const legacy = !!previous && !previous.centered;
-    const editorial = isEditorialCut(kind);
-    const step = editorial || legacy ? 1 / project.fps : 2 / project.fps;
-    const max = Math.floor(
-      Math.min(incoming.length / 2, outgoing.length / 2, 5) / step,
-    ) * step;
-    if (kind !== "remove" && !editorial && max < step) {
-      setNotice("These clips are too short for a transition.");
-      return;
-    }
-    const length = kind === "remove"
-      ? 0
-      : splitDuration ?? (editorial ? step
-        : clamp(Math.round((duration ?? previous?.duration ?? 0.6) / step) * step, step, max));
-    if (previous?.kind === kind && Math.abs(previous.duration - length) < 0.0001) return;
-    const shift = legacy ? endOf(outgoing) - (edit ? 0 : length) - incoming.start : 0;
-    const cutAt = endOf(outgoing);
-    let adjust = 0;
-    let sourceJump = 0;
-    if (edit === "beat") {
-      const tracks = renderClips(project);
-      const frame = 1 / project.fps;
-      const allowed = tracks.flatMap(({ clip, track, from, to }) => {
-        const asset = project.assets.find((item) => clip.assetId === item.id);
-        if (!asset?.audio || track.muted || clip.volume <= 0) return [];
-        return (asset.beats ?? []).map((beat) => roundTime(clip.start + (beat - clip.source)/clip.rate,project.fps))
-          .filter((beat) => beat >= from && beat < to && Math.abs(beat-cutAt) <= (duration ?? .46));
-      }).filter((beat) => {
-        const delta = beat - cutAt;
-        const need = incoming.source + delta * incoming.rate;
-        return outgoing.length + delta >= frame && incoming.length - delta >= frame
-          && (!mediaOut || mediaOut.kind === "image" || outgoing.source+(outgoing.length+delta)*outgoing.rate <= mediaOut.duration)
-          && (mediaIn?.kind === "image" || need >= 0);
-      });
-      const beat = allowed.sort((a,b) => Math.abs(a-cutAt)-Math.abs(b-cutAt))[0];
-      if (beat === undefined) { setNotice("No detected beat with enough source footage near this cut."); return; }
-      adjust = beat - cutAt;
-    }
-    if (edit === "jump" && mediaIn) {
-      sourceJump = Math.max(0,outgoing.source + outgoing.length * outgoing.rate - incoming.source + length * incoming.rate);
-      if (mediaIn.duration - incoming.source - sourceJump < incoming.rate/project.fps) {
-        setNotice("The incoming clip needs unused source frames for the jump.");
-        return;
-      }
-    }
-    commit((p) => ({
-      ...p,
-      clips: p.clips.map((clip) => {
-        if (adjust && clip.id === outgoing.id) {
-          return adjust < 0 ? sliceClip(clip,0,clip.length+adjust) : { ...clip, length:clip.length+adjust };
-        }
-        if (clip.id === incoming.id) {
-          const adjusted = adjust > 0 ? sliceClip(clip,adjust,clip.length-adjust) : adjust < 0 ? {
-            ...clip, length:clip.length-adjust, source:mediaIn?.kind === "image" ? clip.source : clip.source + adjust*clip.rate,
-            keys:clip.keys.map((key)=>({ ...key,at:key.at-adjust })),
-          } : clip;
-          const source = adjusted.source + sourceJump;
-          return {
-            ...adjusted,
-            start: clip.start + shift + adjust,
-            source,
-            length: sourceJump > 0 && mediaIn ? Math.min(adjusted.length,(mediaIn.duration-source)/clip.rate) : adjusted.length,
-            transition: kind === "remove"
-              ? undefined
-              : { ...initialMatte(kind,outgoing,clip), ...(previous?.kind === kind ? previous : {}),
-                  from: outgoing.id, kind, duration: length, centered: !!edit || !legacy,
-                  whoosh: previous?.kind === kind ? previous.whoosh : hasWhoosh(kind) || undefined },
-          };
-        }
-        if (shift && clip.trackId === incoming.trackId && clip.start > incoming.start)
-          return { ...clip, start: clip.start + shift };
-        return clip;
-      }),
-    }));
-    setClipSelection(incoming.id);
-    setTransitionSelected(kind === "remove" ? null : id);
-    setPlaying(false);
-    transitionPreviewEnd.current = null;
-    const nextTime = Math.max(0, cutAt + adjust - (legacy && !edit ? length / 2 : 0));
-    position.current = nextTime;
-    setTime(nextTime);
+  function applyTransition(id: string, kind: CutTransition["kind"] | "remove", duration?: number) {
+    try {
+      const result = applyCutPreset(project, id, kind, duration);
+      if (result.project === project) return;
+      commit(() => result.project);
+      setClipSelection(id);
+      setTransitionSelected(kind === "remove" ? null : id);
+      setPlaying(false);
+      transitionPreviewEnd.current = null;
+      position.current = result.at;
+      setTime(result.at);
+    } catch (error) { setNotice(errorMessage(error)); }
   }
 
   function applyMotion(id: QuickMotion) {
@@ -3722,61 +4550,83 @@ function App() {
       setNotice(id === "kenBurns" ? "Select unlocked still images for Ken Burns." : "Select unlocked video or image clips for this preset.");
       return;
     }
-    commit(() => next);
+    comparePresetEdit(() => commit(() => next));
+    setPanel("Motion");
+  }
+
+  function applyEditorMotion(options: MotionRecipeOptions) {
+    const eligible = new Set(project.tracks.filter((lane) => !lane.locked &&
+      (lane.kind === "video" || lane.kind === "text")).map((lane) => lane.id));
+    if (!project.clips.some((clip) => selectedIds.has(clip.id) && eligible.has(clip.trackId))) {
+      setNotice("Select at least one unlocked picture, title or shape.");
+      return;
+    }
+    comparePresetEdit(() => commit((current) => ({ ...current, clips: current.clips.map((clip) =>
+      selectedIds.has(clip.id) && eligible.has(clip.trackId) ? applyMotionRecipe(clip, options) : clip) })));
+    setDialog(null);
     setPanel("Motion");
   }
 
   function transition(preset: string, kind: "animation" | "transition", target?: string) {
     const recipe = presets.recipe(kind, preset);
     if (!recipe) return;
+    if (kind === "animation") {
+      const tracks = new Set(project.tracks.filter((lane) => lane.kind === "video" && !lane.locked).map((lane) => lane.id));
+      const items = project.clips.filter((clip) => !!clip.assetId && tracks.has(clip.trackId) &&
+        (target ? clip.id === target : selectedIds.has(clip.id)));
+      const item = items.find((clip) => clip.id === selected) ?? items[0];
+      if (!item) {
+        setNotice("Select an unlocked video or image clip, or drag the animation onto it.");
+        return;
+      }
+      const profile = clipMotionProfile(recipe.operation);
+      const points = profile?.phase === "hit" && snap ? projectHitPoints(project) : [];
+      const delayFor = (clip: Clip) => profile?.phase === "hit"
+        ? hitDelay(clip, profile.duration, position.current, project.fps, points) : 0;
+      const changes = new Map(items.map((clip) => {
+        const length = Math.min(recipe.duration, clip.length / 2);
+        const zoom = recipe.style === "zoom";
+        if (!profile || !recipe.operation) return [clip.id, {
+          ...(recipe.enter && { visualFadeIn: zoom ? undefined : length, zoomIn: zoom ? length : undefined }),
+          ...(recipe.exit && { visualFadeOut: zoom ? undefined : length, zoomOut: zoom ? length : undefined }),
+        }] as const;
+        const id = recipe.operation;
+        const stack = clip.motions ?? [];
+        const existing = stack.find((motion) => motion.id === id);
+        const slot = profile.phase;
+        const delay = delayFor(clip);
+        const others = stack.filter((motion) => motion.id !== id &&
+          (slot === "hit" || clipMotionProfile(motion.id)?.phase !== slot));
+        return [clip.id, {
+          motions: [...others, slot === "hit" ? { ...existing, id, delay } : existing ?? { id, delay }],
+          ...(slot === "enter" ? { visualFadeIn: undefined, zoomIn: undefined } : {}),
+          ...(slot === "exit" ? { visualFadeOut: undefined, zoomOut: undefined } : {}),
+        }] as const;
+      }));
+      const delay = delayFor(item);
+      commit((p) => ({ ...p, clips: p.clips.map((clip) =>
+        changes.has(clip.id) ? { ...clip, ...changes.get(clip.id) } : clip) }));
+      if (target || items.length === 1) setClipSelection(item.id);
+      setPanel("Motion");
+      seek(profile ? item.start + (profile.phase === "exit" ? Math.max(0, item.length - profile.duration * .65)
+        : delay + Math.min(profile.duration * .42, item.length * .5))
+        : recipe.enter ? item.start : endOf(item) - Math.min(recipe.duration, item.length / 2));
+      return;
+    }
+    if (!target && !transitionSelected && selectedIds.size > 1 && recipe.operation && recipe.operation !== "remove") {
+      applyBatchTransitions([{ kind: recipe.operation as CutTransition["kind"], duration: recipe.duration }]);
+      return;
+    }
     const item = project.clips.find((clip) => clip.id === (target ?? selected));
     const track = project.tracks.find((lane) => lane.id === item?.trackId);
     if (!item || track?.locked || !item.assetId || track?.kind !== "video") {
-      setNotice(kind === "transition"
-        ? "Click the plus at a shared cut or drag a transition onto it."
-        : "Select a video or image clip, or drag the animation onto it.");
+      setNotice("Click the plus at a shared cut or drag a transition onto it.");
       return;
     }
-    if (kind === "transition") {
-      const pairs = cutPairs(project);
-      const next = [...pairs].find(([, from]) => from === item.id)?.[0];
-      applyTransition(
-        target ?? transitionSelected ?? (pairs.has(item.id) ? item.id : next ?? item.id),
-        recipe.operation as CutTransition["kind"] | "remove",
-        recipe.duration,
-      );
-      return;
-    }
-    const profile = clipMotionProfile(recipe.operation);
-    if (profile && recipe.operation) {
-      const id = recipe.operation;
-      const stack = item.motions ?? [];
-      const existing = stack.find((motion)=>motion.id===id);
-      const slot = profile.phase;
-      const delay = slot === "hit"
-        ? hitDelay(item, profile.duration, position.current, project.fps, snap ? projectHitPoints(project) : []) : 0;
-      const others=stack.filter((motion)=>motion.id!==id &&
-        (slot==="hit" || clipMotionProfile(motion.id)?.phase!==slot));
-      patchClip(item.id,{motions:[...others,slot === "hit" ? { ...existing, id, delay } : existing ?? {id,delay}],
-        ...(slot==="enter" ? {visualFadeIn:undefined,zoomIn:undefined} : {}),
-        ...(slot==="exit" ? {visualFadeOut:undefined,zoomOut:undefined} : {}),
-      },false);
-      setClipSelection(item.id);
-      setPanel("Motion");
-      seek(item.start+(slot==="exit" ? Math.max(0,item.length-profile.duration*.65) : delay+Math.min(profile.duration*.42,item.length*.5)));
-      return;
-    }
-    const length = Math.min(recipe.duration, item.length / 2);
-    const zoom = recipe.style === "zoom";
-    const hasIn = recipe.enter;
-    const hasOut = recipe.exit;
-    patchClip(item.id, {
-      ...(hasIn && { visualFadeIn: zoom ? undefined : length, zoomIn: zoom ? length : undefined }),
-      ...(hasOut && { visualFadeOut: zoom ? undefined : length, zoomOut: zoom ? length : undefined }),
-    });
-    setClipSelection(item.id);
-    setPanel("Motion");
-    seek(hasIn ? item.start : endOf(item) - length);
+    const pairs = cutPairs(project);
+    const next = [...pairs].find(([, from]) => from === item.id)?.[0];
+    applyTransition(target ?? transitionSelected ?? (pairs.has(item.id) ? item.id : next ?? item.id),
+      recipe.operation as CutTransition["kind"] | "remove", recipe.duration);
   }
 
   function toggleKey(channel?: KeyChannel) {
@@ -3847,7 +4697,7 @@ function App() {
   }
 
   async function buildProxy(request: Asset, automatic = false) {
-    if (!io.desktop || request.kind !== "video" || proxyBuilding) return;
+    if (!io.desktop || request.kind === "image" || proxyBuilding) return;
     const epoch = projectEpoch.current;
     proxyRequests.current.add(request.path);
     setProxyBuilding(request.name);
@@ -3862,9 +4712,21 @@ function App() {
       if (!automatic) setNotice(`Proxy ready for ${request.name}`);
     } catch (error) {
       if (epoch === projectEpoch.current) setNotice(`Could not create a proxy for ${request.name}. ${errorMessage(error)}`);
+      throw error;
     } finally {
       setProxyBuilding("");
     }
+  }
+
+  function queueProxy(request: Asset, automatic = false) {
+    if (!io.desktop || request.kind === "image" || request.proxy) return;
+    const id = `proxy/${request.id}`;
+    if (queuedRunning === id) return;
+    proxyRequests.current.add(request.path);
+    setExportQueue((queue) => queue.some((item) => item.id === id) ? queue : [...queue, {
+      id, name: `Preview proxy · ${request.name}`, epoch: projectEpoch.current, local: true,
+      run: () => buildProxy(request, automatic),
+    }]);
   }
 
   function optimizeMedia() {
@@ -3882,7 +4744,7 @@ function App() {
   }
 
   function proxy() {
-    if (selectedAsset) void buildProxy(selectedAsset);
+    if (selectedAsset) queueProxy(selectedAsset);
   }
   function minimumSourceDuration(assetId: string) {
     return Math.max(requiredSourceDuration(rootProject.clips, assetId),
@@ -4032,30 +4894,74 @@ function App() {
     setDialog("visual-analysis");
   }
 
+  function followSelectedMask() {
+    if (!clip || !mask || pluginAsset?.kind !== "video" || isLocked || busy) return;
+    const url = io.mediaUrl(pluginAsset.proxy ?? pluginAsset.optimized ?? pluginAsset.path);
+    if (!url) { setNotice("The mask source is unavailable."); return; }
+    const epoch = projectEpoch.current;
+    const current = latestProject.current;
+    const from = clamp(roundTime(position.current - clip.start, project.fps), 0, Math.max(0, clip.length - 2 / project.fps));
+    const cell = clip.layoutCell;
+    setPlaying(false);
+    void withBusy("Following the mask plane", async () => {
+      const tracked = await trackMaskPlane(url, clip, mask, project.width * (cell?.width ?? 100) / 100,
+        project.height * (cell?.height ?? 100) / 100, project.fps, from);
+      if (epoch !== projectEpoch.current || current !== latestProject.current) throw new Error("The project changed. Track the selected mask again.");
+      patchClip(clip.id, { masks: clip.masks?.map((item) => item.id === mask.id ? tracked : item) }, false);
+      setPanel("Mask");
+      setNotice("Mask tracking keyframes added. Edit mask handles at any frame to correct the track.");
+    });
+  }
+
+  function openCornerPin() {
+    setPlaying(false);
+    setNotice("");
+    if (clip && (time < clip.start || time >= endOf(clip))) seek(clip.start);
+    setDialog("corner-pin");
+  }
+
+  async function trackPinnedClip(item: Clip, plate: Clip, corners: Quad, at: number) {
+    const source = project.assets.find(({ id }) => id === plate.assetId);
+    const url = io.mediaUrl(source?.proxy || source?.optimized || source?.path);
+    if (!url || busy) return;
+    const snapshot = latestProject.current;
+    await withBusy("Tracking screen corners", async () => {
+      const keys = await followCornerPin(url, item, plate, corners, project.width, project.height, project.fps, at);
+      if (latestProject.current !== snapshot) throw new Error("The timeline changed during tracking. Set the corners again.");
+      patchClip(item.id, { cornerPin: [...(item.cornerPin ?? []).filter((key) => key.at < at), ...keys],
+        fit: "stretch", plane: undefined }, false);
+      setNotice(`Added ${keys.length} corner pin keyframes. Scrub the timeline to inspect the result.`);
+    });
+  }
+
   function scanVisuals(threshold: number) {
-    if (!visualDraft || !pluginAsset || !canScanVideo || activeJob || visualDraft.running || visualDraft.clip !== clip) return;
+    if (!visualDraft || !pluginAsset || !canScanVideo || visualDraft.running || visualDraft.clip !== clip) return;
     const id = uid();
     const { source, length, rate } = visualDraft.clip;
     setVisualDraft({ ...visualDraft, id, running: true, error: undefined, result: undefined });
     const seconds = Math.min(length * rate, pluginAsset.duration - source);
-    void io.startVisualScan(id, pluginAsset, source, seconds, threshold, visualDraft.mode).catch((error) =>
-      setVisualDraft((draft) => draft?.id === id ? { ...draft, running: false, error: errorMessage(error) } : draft));
+    setExportQueue((items) => [...items, { id, name: `Analyze ${pluginAsset.name}`, epoch: projectEpoch.current,
+      run: () => io.startVisualScan(id, pluginAsset, source, seconds, threshold, visualDraft.mode),
+      cleanup: (error) => setVisualDraft((draft) => draft?.id === id ? { ...draft, running: false, error } : draft),
+    }]);
   }
 
   function indexSourceSpeech(assets: Asset[]) {
-    if (!io.desktop || speechIndex.current || activeJob || !assets.length) return;
+    if (!io.desktop || speechIndex.current || !assets.length) return;
     const id = uid();
     speechIndex.current = { id, epoch: projectEpoch.current, paths: new Map(assets.map((asset) => [asset.id, asset.path])), results: new Map() };
     setIndexNotice("");
     setSpeechIndexId(id);
-    void io.startSpeechIndex(id, assets.map((asset) => ({
-      ...asset, transcript: undefined, transcriptWords: undefined, peaks: undefined, beats: undefined, signal: undefined,
-    }))).catch((error) => {
-      if (speechIndex.current?.id !== id) return;
-      speechIndex.current = undefined;
-      setSpeechIndexId(undefined);
-      setIndexNotice(errorMessage(error));
-    });
+    setExportQueue((items) => [...items, { id, name: `Index speech in ${assets.length} media files`, epoch: projectEpoch.current,
+      run: () => io.startSpeechIndex(id, assets.map((asset) => ({
+        ...asset, transcript: undefined, transcriptWords: undefined, peaks: undefined, beats: undefined, signal: undefined,
+      }))), cleanup: (error) => {
+        if (speechIndex.current?.id !== id) return;
+        speechIndex.current = undefined;
+        setSpeechIndexId(undefined);
+        setIndexNotice(error);
+      },
+    }]);
   }
 
   function openSpeech() {
@@ -4070,7 +4976,7 @@ function App() {
   }
 
   function scanSpeech(mode: SpeechScan, threshold: number, minimum: number) {
-    if (!speech || speech.running || activeJob || speech.clip !== clip || !canTranscribe || !pluginAsset) return;
+    if (!speech || speech.running || speech.clip !== clip || !canTranscribe || !pluginAsset) return;
     const id = uid();
     const seconds = Math.min(speech.clip.length * speech.clip.rate, pluginAsset.duration - speech.clip.source);
     const total = mode === "pauses" ? minimum * speech.clip.rate : minimum;
@@ -4079,13 +4985,16 @@ function App() {
       transcriptJobs.current.set(id, { epoch: projectEpoch.current, asset: pluginAsset, start: speech.clip.source, length: seconds });
     setSpeech({ ...speech, id, running: mode, error: undefined,
       pauses: mode === "pauses" ? undefined : speech.pauses, captions: mode === "transcript" ? undefined : speech.captions });
-    const task = mode === "pauses" ? io.startPauseScan(id, pluginAsset, speech.clip.source, seconds, threshold, total)
-      : io.startCaptions(id, pluginAsset, speech.clip.source, seconds, true);
-    void task.catch((error) => {
-      speechJobs.current.delete(id);
-      transcriptJobs.current.delete(id);
-      setSpeech((draft) => draft?.id === id ? { ...draft, running: undefined, error: errorMessage(error) } : draft);
-    });
+    setExportQueue((items) => [...items, { id, name: `${mode === "pauses" ? "Scan pauses in" : "Transcribe"} ${pluginAsset.name}`,
+      epoch: projectEpoch.current,
+      run: () => mode === "pauses" ? io.startPauseScan(id, pluginAsset, speech.clip.source, seconds, threshold, total)
+        : io.startCaptions(id, pluginAsset, speech.clip.source, seconds, true),
+      cleanup: (error) => {
+        speechJobs.current.delete(id);
+        transcriptJobs.current.delete(id);
+        setSpeech((draft) => draft?.id === id ? { ...draft, running: undefined, error } : draft);
+      },
+    }]);
   }
 
   function previewSpeech(range: EditRange) {
@@ -4161,6 +5070,13 @@ function App() {
   }
 
   function stopJob(id: string) {
+    const queued = exportQueue.find((item) => item.id === id);
+    if (queued) {
+      setExportQueue((items) => items.filter((entry) => entry.id !== id));
+      if ("run" in queued) queued.cleanup?.("Task removed from the queue.");
+      else void io.releaseExportDestination(id).catch((error) => setNotice(errorMessage(error)));
+      return;
+    }
     const job = pluginJobs.current.get(id);
     pluginJobs.current.delete(id);
     if (job?.worker) {
@@ -4223,6 +5139,7 @@ function App() {
   }
 
   function choosePreset(kind: PresetKind, id: string, apply: () => void) {
+    setHoveredPreset(undefined);
     if (drag.preventDragClick()) return;
     if (presets.recipe(kind, id) || (id === "none" && kind === "filter")) {
       if (id !== "none") setPresetUsage((usage) => {
@@ -4230,12 +5147,68 @@ function App() {
         localStorage.setItem("cutlane.preset-usage", JSON.stringify(next));
         return next;
       });
-      apply();
+      comparePresetEdit(apply);
       return;
     }
     void presets.download(kind, id).then(() => {
       setNotice("Preset downloaded and ready to use.");
     }).catch((error) => setNotice(`Could not download the preset. ${errorMessage(error)}`));
+  }
+
+  function samplePreset(entry?: Preset) {
+    if (!entry || playing) { setHoveredPreset(undefined); return; }
+    const recipe = presets.recipe(entry.kind, entry.id);
+    if (!recipe) return;
+    const item = clip && !clip.compound ? clip : undefined;
+    const layer = project.tracks.find((track) => track.id === item?.trackId);
+    let at = item ? clamp(time, item.start, Math.max(item.start, endOf(item) - 1 / project.fps)) : time;
+    let preview = project;
+    let change: Partial<Clip> | undefined;
+    if (entry.kind === "text") {
+      const profile = titleAnimation(recipe.visual?.animation?.id);
+      const local = profile ? profile.seconds * .5 : recipe.duration * .45;
+      if (item && layer?.kind === "text" && recipe.visual?.animation) {
+        change = { textVisual: { ...item.textVisual, ...recipe.visual } };
+        at = item.start + Math.min(item.length * .98, local);
+      } else {
+        const track = { ...createTrack("text"), id: "preview-title-track" };
+        const title = { ...newClip(track, at), id: "preview-title", text: recipe.sample, label: entry.name,
+          fontSize: recipe.size ?? 8, color: recipe.color ?? "#ffffff", x: recipe.x ?? 0, y: recipe.y ?? 0,
+          length: recipe.duration, textVisual: recipe.visual, textOutline: recipe.outline, textBox: recipe.box };
+        preview = { ...project, tracks: [track, ...project.tracks], clips: [...project.clips, title] };
+        at += Math.min(local, recipe.duration * .98);
+      }
+    } else if (item && entry.kind === "transition" && recipe.operation && recipe.operation !== "remove" && !isEditorialCut(recipe.operation)) {
+      const pairs = cutPairs(project);
+      const into = pairs.has(item.id) ? item.id : [...pairs].find(([, from]) => from === item.id)?.[0];
+      const from = into && pairs.get(into);
+      const incoming = project.clips.find(({ id }) => id === into);
+      if (into && from && incoming) {
+        preview = styleSelectedCuts(project, new Set([into, from]),
+          [{ kind: recipe.operation as CutTransition["kind"], duration: recipe.duration }]).project;
+        at = incoming.start;
+      }
+    } else if (item && layer?.kind === "video") {
+      const id = recipe.operation;
+      if (entry.kind === "filter" && id) change = { look: id };
+      if (entry.kind === "effect" && id && !item.effects.includes(id)) change = { effects: [...item.effects, id] };
+      if (entry.kind === "animation") {
+        const profile = clipMotionProfile(id);
+        if (id && profile) {
+          change = { motions: [...(item.motions ?? []).filter((motion) => motion.id !== id &&
+            (profile.phase === "hit" || clipMotionProfile(motion.id)?.phase !== profile.phase)), { id }] };
+          at = item.start + (profile.phase === "exit" ? Math.max(0, item.length - profile.duration * .6)
+            : Math.min(item.length * .9, profile.duration * .45));
+        } else if (recipe.enter || recipe.exit) {
+          const span = Math.min(recipe.duration, item.length / 2);
+          change = recipe.style === "zoom" ? { zoomIn: recipe.enter ? span : undefined, zoomOut: recipe.exit ? span : undefined }
+            : { visualFadeIn: recipe.enter ? span : undefined, visualFadeOut: recipe.exit ? span : undefined };
+          at = item.start + (recipe.enter ? span / 2 : item.length - span / 2);
+        }
+      }
+    }
+    if (item && change) preview = { ...project, clips: project.clips.map((clip) => clip.id === item.id ? { ...clip, ...change } : clip) };
+    setHoveredPreset(preview === project ? undefined : { preview, at, baseline: project });
   }
 
   async function prepareFrames(snapshot: Project, frames: import("./title-export").ExportStart, job = frames.id) {
@@ -4260,18 +5233,124 @@ function App() {
     });
   }
 
+  async function renderPreviewRange() {
+    if (!io.desktop || busy || !duration) return;
+    const first = range?.start ?? clamp(roundTime(position.current, project.fps), 0, Math.max(0, duration - 1 / project.fps));
+    const span = { start: first, end: range?.end ?? Math.min(duration, first + 15) };
+    if (span.end - span.start > 60 || span.end <= span.start) { setNotice("Mark a range of up to one minute to render a preview."); return; }
+    const current = project;
+    const epoch = projectEpoch.current;
+    const scale = Math.max(240 / Math.min(project.width, project.height), Math.min(1, 640 / Math.max(project.width, project.height)));
+    const size = (input: number) => Math.max(240, Math.round(input * scale / 2) * 2);
+    await withBusy("Queuing preview render", async () => {
+      const id = await io.reserveRenderCache();
+      if (projectEpoch.current !== epoch) { await io.releaseExportDestination(id); return; }
+      setRenderCache({ id, timeline: current, range: span });
+      setExportQueue((queue) => [...queue, { id, name: "Render preview", epoch,
+        run: async () => {
+          const snapshot = { ...current, width: size(current.width), height: size(current.height) };
+          const job = await io.startExport(snapshot, "fast", span, "h264", undefined, plainDelivery, id);
+          if (!job) throw new Error("The preview render did not start.");
+          if (job.titles.length) void prepareFrames(snapshot, job);
+        },
+        cleanup: (reason) => {
+          void io.releaseExportDestination(id).catch(() => {});
+          setRenderCache((item) => item?.id === id ? { ...item, error: reason } : item);
+        },
+      }]);
+    });
+  }
+
+  function openExportDialog() {
+    if (!duration) return;
+    setNotice("");
+    if ((exportScope === "selected" && !selectedIds.size) || (exportScope === "marked" && !range)) setExportScope("full");
+    setDialog("export");
+  }
+
+  async function runDeliveryQc() {
+    if (!io.desktop || activeJob || !exportSeconds || busy || invalidExportSize || qcMissing.length) return;
+    await withBusy("Starting delivery proof", async () => {
+      const source = exportSource;
+      const { width, height } = outputSizes[0];
+      const factor = Math.max(240 / Math.min(width, height), Math.min(1, 640 / Math.max(width, height)));
+      const dimension = (value: number) => Math.max(240, Math.round(value * factor / 2) * 2);
+      const snapshot = { ...source, width: dimension(width), height: dimension(height), fps: Number(exportFps) || source.fps };
+      const id = await io.reserveQcProof();
+      try {
+        const job = await io.startExport(snapshot, "fast", markedExportRange, "h264", undefined,
+          { ...plainDelivery, loudnessLufs: exportExtras.loudnessLufs, surround: exportExtras.surround }, id);
+        if (!job) throw new Error("Could not start the delivery proof.");
+        setQcProof({ id, start: markedExportRange?.start ?? 0, fps: snapshot.fps });
+        if (job.titles.length) void prepareFrames(snapshot, job);
+      } catch (error) {
+        await io.releaseExportDestination(id).catch(() => {});
+        throw error;
+      }
+    });
+  }
+
+  function thumbnailSource() {
+    const at = position.current;
+    const source = [...meterLayers].reverse().find(({ clip, track, from, to }) =>
+      at >= from && at < to && !track.hidden && track.kind === "video" && project.assets.some((asset) =>
+        asset.id === clip.assetId && asset.kind !== "audio" && !missingMedia.has(asset.path)));
+    const asset = source && project.assets.find(({ id }) => id === source.clip.assetId);
+    return asset && source ? { asset, clip: source.clip, at } : undefined;
+  }
+
+  async function makeThumbnails(options: ThumbnailOptions) {
+    const source = thumbnailSource();
+    if (!source || !io.desktop || busy) return;
+    await withBusy("Preparing thumbnail options", async () => {
+      const { asset, clip, at } = source;
+      const sample = clamp(clip.source + (at - clip.start) * clip.rate, 0,
+        Math.max(0, asset.duration - 1 / (asset.fps ?? project.fps)));
+      const still = asset.kind === "image" ? asset : await io.freezeSourceFrame(asset, sample);
+      const projects = thumbnailProjects(project, still, options);
+      const reservations = await io.reserveExportList(projects.map((item) => item.name), "png");
+      if (!reservations.length) return;
+      setExportQueue((items) => [...items, ...reservations.map((reservation, index) => ({
+        ...reservation, project: projects[index], format: "png" as const, quality: "high", extras: plainDelivery,
+      }))]);
+      setDialog("jobs");
+    });
+  }
+
   async function exportVideo(queue = false) {
     if (!io.desktop) {
       setNotice("Export from the Cutlane desktop app.");
       return;
     }
-    if (exportKind !== "still" && ((exportScope === "selected" && !exportSelection) || (exportScope === "marked" && !range))) {
+    if (exportMode !== "timelines" && exportKind !== "still" &&
+        ((exportScope === "selected" && !exportSelection) || (exportScope === "marked" && !range))) {
       setNotice("Choose a valid export range.");
       return;
     }
     await withBusy("Starting export", async () => {
       if (invalidBitrate || invalidExportSize || invalidSizeLimit) return;
-      const extras = { ...exportExtras, maxSizeBytes };
+      const extras = { ...exportExtras, maxSizeBytes, broadcastCaptions: exportExtras.broadcastCaptions &&
+        ["prores", "prores4444", "dnxhr"].includes(exportFormat) };
+      if (exportMode === "timelines") {
+        const snapshots: Project[] = [];
+        for (const target of batchTimelines) {
+          const root = target.version && projectPath ? (await io.openProjectVersion(projectPath, target.version)).project : rootProject;
+          if (target.timeline && !root.sequences?.some((sequence) => sequence.id === target.timeline)) continue;
+          const item = timelineView(root, { path: [], sequence: target.timeline || undefined });
+          if (!durationOf(item)) throw new Error(`${target.name} has no clips to export.`);
+          snapshots.push({ ...item, ...resolveExportSize(exportKind === "audio" ? "project" : exportSize, item, exportWidth, exportHeight),
+            name: `${item.name} - ${target.name}`, fps: exportKind === "audio" ? item.fps : Number(exportFps) || item.fps });
+        }
+        if (!snapshots.length) throw new Error("Select one or more timelines or saved versions.");
+        const reservations = await io.reserveExportList(snapshots.map((item) => item.name), exportFormat);
+        if (!reservations.length) return;
+        setExportQueue((items) => [...items, ...reservations.map((reservation, index) => ({
+          ...reservation, project: snapshots[index], format: exportFormat,
+          quality: exportQuality, bitrate: advancedBitrate, extras,
+        }))]);
+        setDialog("jobs");
+        return;
+      }
       const source = exportKind === "still" ? project : exportSelection ?? project;
       const snapshot = { ...source, fps: exportKind === "audio" || exportKind === "still" ? source.fps : Number(exportFps) || source.fps };
       const frame = 1 / snapshot.fps;
@@ -4296,11 +5375,7 @@ function App() {
         }
         return;
       }
-      const half = (size: number) => Math.max(240, Math.round(size / 4) * 2);
-      const resolution = exportKind === "audio" || exportSize === "project" ? snapshot
-        : exportSize === "half" ? { width: half(snapshot.width), height: half(snapshot.height) }
-        : exportSize === "custom" ? { width: Number(exportWidth), height: Number(exportHeight) }
-        : exportResolutions[exportSize];
+      const resolution = resolveExportSize(exportKind === "audio" ? "project" : exportSize, snapshot, exportWidth, exportHeight);
       const exportProject = { ...snapshot, width: resolution.width, height: resolution.height };
       if (queue) {
         const reservation = await io.reserveExportDestination(exportProject.name, exportFormat);
@@ -4318,21 +5393,121 @@ function App() {
     });
   }
 
-  async function measureLoudness() {
-    if (!io.desktop || measuringLoudness || !duration || activeJob) return;
-    const snapshot = project;
+  async function measureLoudness(snapshot: Project, selectedRange?: EditRange) {
+    if (!io.desktop || measuringLoudness || !durationOf(snapshot) || activeJob) return;
     setMeasuringLoudness(true);
     setLoudness(undefined);
     try {
-      const report = await io.measureMixLoudness(snapshot, range);
-      setLoudness({ project: snapshot, report });
+      const report = await io.measureMixLoudness(snapshot, selectedRange);
+      setLoudness({ project: snapshot, range: selectedRange, report });
     } catch (error) {
-      setLoudness({ project: snapshot, error: errorMessage(error) });
+      setLoudness({ project: snapshot, range: selectedRange, error: errorMessage(error) });
     } finally { setMeasuringLoudness(false); }
   }
+  function shortcutActions(): Record<keyof KeyMap, () => void> {
+    return {
+    play: togglePlay,
+    shuttleBack: () => shuttle(-1),
+    shuttleStop: () => setPlaying(false),
+    shuttleForward: () => shuttle(1),
+    sourceInsert: () => editSource("insert"),
+    sourceOverwrite: () => editSource("overwrite"),
+    cut: cutSelection,
+    selectForward: () => selectMatching((item) => item.start >= position.current - 0.00001),
+    copy: copySelection,
+    paste: () => pasteClips(),
+    duplicate,
+    selectAll: () => {
+      setMediaSelected(null);
+      setSelection(project.clips.map((item) => item.id));
+    },
+    compound: () =>
+      canCompound
+        ? makeCompound()
+        : setNotice("Select at least two unlocked video or audio clips."),
+    split: () => split(),
+    splitAll: () => split(true),
+    commands: () => setDialog("commands"),
+    timelineIndex: () => setDialog("timeline-index"),
+    matchFrame,
+    quickDissolve: () => quickDissolve(),
+    jCut: () => quickAudioSplit("j"),
+    lCut: () => quickAudioSplit("l"),
+    cycleTransition: () => quickDissolve(true),
+    goToTimecode: () => setDialog("timecode"),
+    remove: () => remove(),
+    undo,
+    redo,
+    newProject,
+    importMedia,
+    exportProject: openExportDialog,
+    toggleRipple: () => setRipple((value) => !value),
+    loopRange: () => { if (playbackRange) setLoopRange((value) => !value); },
+    clearRange: () => { if (project.rangeIn != null || project.rangeOut != null) clearRange(); },
+    save: () => save(),
+    saveAs: () => save(true),
+    open,
+    previousFrame: () => seek(position.current - 1 / project.fps),
+    nextFrame: () => seek(position.current + 1 / project.fps),
+    previousSecond: () => seek(position.current - 1),
+    nextSecond: () => seek(position.current + 1),
+    previousFiveSeconds: () => seek(position.current - 5),
+    nextFiveSeconds: () => seek(position.current + 5),
+    previousCut: () => seek(cutTime(project, position.current, -1)),
+    nextCut: () => seek(cutTime(project, position.current, 1)),
+    nudgePrevious: () => nudgeSelection(-1),
+    nudgeNext: () => nudgeSelection(1),
+    nudgePreviousTen: () => nudgeSelection(-10),
+    nudgeNextTen: () => nudgeSelection(10),
+    nudgeMode: () => setNudgeMode((mode) => mode === "move" ? "head" : mode === "head" ? "tail" : "move"),
+    previousKey: () => jumpKey(-1),
+    nextKey: () => jumpKey(1),
+    transformKey: () => toggleKey(),
+    snapZoom: () => applyMotion("snap"),
+    maskKey: () => {
+      if (
+        !clip ||
+        !mask ||
+        isLocked ||
+        time < clip.start ||
+        time >= endOf(clip)
+      )
+        return;
+      const at = roundTime(time - clip.start, project.fps);
+      patchSelected({
+        masks: clip.masks?.map((item) =>
+          item.id === mask.id ? toggleMaskKey(item, at) : item,
+        ),
+      });
+    },
+    trimStart: () => trimAtPlayhead(true),
+    trimEnd: () => trimAtPlayhead(false),
+    beginning: () => seek(0),
+    end: () => seek(duration),
+    fit: fitTimeline,
+    marker: addMarker,
+    previousMarker: () => jumpMarker(-1),
+    nextMarker: () => jumpMarker(1),
+    in: () => setRangePoint("rangeIn"),
+    out: () => setRangePoint("rangeOut"),
+    snap: () => setSnap((value) => !value),
+    };
+  }
+
   useEffect(() => {
     function keydown(event: KeyboardEvent) {
       if (event.defaultPrevented) return;
+      if (event.key === "F6" && !event.ctrlKey && !event.metaKey && !event.altKey && !dialog && !home && mode !== "Photo") {
+        const panels = Array.from(document.querySelectorAll<HTMLElement>("[data-editor-pane]"))
+          .filter((panel) => panel.getClientRects().length);
+        if (!panels.length) return;
+        const current = panels.findIndex((panel) => panel.contains(document.activeElement));
+        const next = current < 0 ? event.shiftKey ? panels.length - 1 : 0
+          : (current + (event.shiftKey ? -1 : 1) + panels.length) % panels.length;
+        event.preventDefault();
+        panels[next].focus();
+        return;
+      }
       if (event.key === "Escape" && pickingReframe) {
         event.preventDefault();
         setReframePick(undefined);
@@ -4386,89 +5561,14 @@ function App() {
 
         return;
       }
-      if (dialog || home || mode === "Photo") return;
-      const actions: Record<keyof KeyMap, () => void> = {
-        play: togglePlay,
-        shuttleBack: () => shuttle(-1),
-        shuttleStop: () => setPlaying(false),
-        shuttleForward: () => shuttle(1),
-        sourceInsert: () => editSource("insert"),
-        sourceOverwrite: () => editSource("overwrite"),
-        cut: cutSelection,
-        selectForward: () => selectMatching((item) => item.start >= position.current - 0.00001),
-        copy: copySelection,
-        paste: () => pasteClips(),
-        duplicate,
-        selectAll: () => {
-          setMediaSelected(null);
-          setSelection(project.clips.map((item) => item.id));
-        },
-        compound: () =>
-          canCompound
-            ? makeCompound()
-            : setNotice("Select at least two unlocked video or audio clips."),
-        split: () => split(),
-        splitAll: () => split(true),
-        commands: () => setDialog("commands"),
-        timelineIndex: () => setDialog("timeline-index"),
-        matchFrame,
-        quickDissolve: () => quickDissolve(),
-        jCut: () => quickAudioSplit("j"),
-        lCut: () => quickAudioSplit("l"),
-        cycleTransition: () => quickDissolve(true),
-        goToTimecode: () => setDialog("timecode"),
-        remove: () => remove(),
-        undo,
-        redo,
-        save: () => save(),
-        saveAs: () => save(true),
-        open,
-        previousFrame: () => seek(position.current - 1 / project.fps),
-        nextFrame: () => seek(position.current + 1 / project.fps),
-        previousSecond: () => seek(position.current - 1),
-        nextSecond: () => seek(position.current + 1),
-        previousFiveSeconds: () => seek(position.current - 5),
-        nextFiveSeconds: () => seek(position.current + 5),
-        previousCut: () => seek(cutTime(project, position.current, -1)),
-        nextCut: () => seek(cutTime(project, position.current, 1)),
-        nudgePrevious: () => nudgeSelection(-1),
-        nudgeNext: () => nudgeSelection(1),
-        nudgePreviousTen: () => nudgeSelection(-10),
-        nudgeNextTen: () => nudgeSelection(10),
-        nudgeMode: () => setNudgeMode((mode) => mode === "move" ? "head" : mode === "head" ? "tail" : "move"),
-        previousKey: () => jumpKey(-1),
-        nextKey: () => jumpKey(1),
-        transformKey: () => toggleKey(),
-        snapZoom: () => applyMotion("snap"),
-        maskKey: () => {
-          if (
-            !clip ||
-            !mask ||
-            isLocked ||
-            time < clip.start ||
-            time >= endOf(clip)
-          )
-            return;
-          const at = roundTime(time - clip.start, project.fps);
-          patchSelected({
-            masks: clip.masks?.map((item) =>
-              item.id === mask.id ? toggleMaskKey(item, at) : item,
-            ),
-          });
-        },
-        trimStart: () => trimAtPlayhead(true),
-        trimEnd: () => trimAtPlayhead(false),
-        beginning: () => seek(0),
-        end: () => seek(duration),
-        fit: fitTimeline,
-        marker: addMarker,
-        previousMarker: () => jumpMarker(-1),
-        nextMarker: () => jumpMarker(1),
-        in: () => setRangePoint("rangeIn"),
-        out: () => setRangePoint("rangeOut"),
-        snap: () => setSnap((value) => !value),
-      };
+      if (dialog || mode === "Photo" || event.key === " " && !event.ctrlKey && !event.altKey && !event.metaKey && event.target instanceof Element &&
+          event.target.closest('button, a[href], [role="button"]')) return;
       const combo = shortcutFor(event);
+      if (home) {
+        const start = combo === shortcuts.newProject ? newProject : combo === shortcuts.open ? open : undefined;
+        if (start && !busy && !event.repeat) { event.preventDefault(); start(); }
+        return;
+      }
       const action = (Object.keys(shortcuts) as (keyof KeyMap)[]).find(
         (id) => shortcuts[id] === combo,
       );
@@ -4494,11 +5594,12 @@ function App() {
           action === "nudgePrevious" || action === "nudgeNext" ||
           action === "nudgePreviousTen" || action === "nudgeNextTen"
         )
-          actions[action]();
+          shortcutActions()[action]();
       }
     }
     function playback(event: KeyboardEvent) {
       if (
+        event.defaultPrevented ||
         event.repeat ||
         event.key !== " " ||
         event.ctrlKey ||
@@ -4509,7 +5610,7 @@ function App() {
         mode === "Photo" ||
         (event.target instanceof HTMLElement &&
           event.target.closest(
-            'input:not([type="range"]), textarea, select, [contenteditable="true"]',
+            'input, textarea, select, button, a[href], [role="button"], [contenteditable="true"]',
           ))
       )
         return;
@@ -4592,6 +5693,12 @@ function App() {
     action();
   }
 
+  const cacheState = activeCache?.url ? "ready" : !activeCache || activeCache.error ||
+    cacheJob?.state === "failed" || cacheJob?.state === "canceled" ? "stale" : "queued";
+  const showCachedProgram = activeCache?.url && playing && !scrubbing && !presetSample && !previewingBeforePreset &&
+    mode === "Edit" && viewerGuide === "off" && viewerZoom === "fit" && shuttleRate > 0 && shuttleRate <= 4 &&
+    time >= activeCache.range.start && time < activeCache.range.end - .001 ? activeCache : undefined;
+
   return (
     <main
       className={`app ${home ? "home-mode" : ""} ${mode === "Color" ? "grading-mode" : ""} ${mode === "Photo" && !home ? "photo-mode" : ""}`}
@@ -4659,7 +5766,7 @@ function App() {
               </button>
               {fileMenu && (
                 <div className="menu file-menu">
-                  <button onClick={newProject}>
+                  <button onClick={newProject} title={`New project (${shortcuts.newProject})`}>
                     <SquarePlus /> New project
                   </button>
                   <button
@@ -4718,7 +5825,7 @@ function App() {
                     : "Local"}
               </span>
             </div>
-            <nav className="workspaces" aria-label="Workspaces">
+            <nav className="workspaces" aria-label={t("Workspaces")}>
               <button
                 className={mode === "Edit" ? "current" : ""}
                 onClick={() => {
@@ -4728,10 +5835,10 @@ function App() {
                   setQuery("");
                 }}
               >
-                Edit
+                {t("Edit")}
               </button>
               <button onClick={() => setDialog("compound")}>
-                Compound clips
+                {t("Compound clips")}
               </button>
               <button
                 className={mode === "Color" ? "current" : ""}
@@ -4741,7 +5848,7 @@ function App() {
                   setQuery("");
                 }}
               >
-                Color
+                {t("Color")}
               </button>
               <button
                 className={mode === "Audio" ? "current" : ""}
@@ -4752,50 +5859,50 @@ function App() {
                   setQuery("");
                 }}
               >
-                Audio
+                {t("Audio")}
               </button>
             </nav>
             <div className="project-actions">
-              <IconButton label={`Command palette (${shortcuts.commands})`} onClick={() => setDialog("commands")}><Command /></IconButton>
-              <IconButton label="Plugins" onClick={() => setDialog("plugins")}><Puzzle /></IconButton>
+              <IconButton label={`${t("Command palette")} (${shortcuts.commands})`} onClick={() => setDialog("commands")}><Command /></IconButton>
+              <IconButton label={t("Plugins")} onClick={() => setDialog("plugins")}><Puzzle /></IconButton>
               <IconButton
-                label="Keyboard shortcuts"
+                label={t("Keyboard shortcuts")}
                 onClick={() => setDialog("shortcuts")}
               >
                 <Keyboard />
               </IconButton>
-              <IconButton label="Open project" onClick={() => open()}>
+              <IconButton label={t("Open project")} shortcut={shortcuts.open} onClick={() => open()}>
                 <FolderOpen />
               </IconButton>
-              <IconButton label="Save project" onClick={() => save()}>
+              <IconButton label={t("Save project")} shortcut={shortcuts.save} onClick={() => save()}>
                 <Save />
               </IconButton>
               <button
                 className="jobs-button"
                 onClick={() => setDialog("jobs")}
               >
-                <Layers size={15} /> Jobs {activeJob && (
+                <Layers size={15} /> {t("Jobs")} {activeJob && (
                   <span className="job-progress-badge">{Math.floor((jobs.find((job) => job.state === "running")?.progress ?? 0) * 100)}%</span>
                 )}
               </button>
               <button
                 className="primary export-button"
                 disabled={!duration}
-                onClick={() => {
-                  setNotice("");
-                  if ((exportScope === "selected" && !selectedIds.size) || (exportScope === "marked" && !range)) setExportScope("full");
-                  setDialog("export");
-                }}
+                title={`${t("Export")} (${shortcuts.exportProject})`}
+                onClick={openExportDialog}
               >
-                <Download size={15} /> Export
+                <Download size={15} /> {t("Export")}
               </button>
             </div>
           </header>
-          <div className={`workspace${pluginPanel?.panel.slot === "toolbar" ? " with-plugin-toolbar" : ""}`}>
+          <div className={`workspace${pluginPanel?.panel.slot === "toolbar" ? " with-plugin-toolbar" : ""}`}
+            style={{ gridTemplateColumns: workspaceLayout.order.map((panel) =>
+              `minmax(${panelWidths[panel]}px, ${workspaceLayout.sizes[panel]}fr)`).join(" ") }}>
             {pluginPanel?.panel.slot === "toolbar" && (
-              <div className="plugin-toolbar-dock pane">{renderPlugin("toolbar")}</div>
+              <div className="plugin-toolbar-dock pane" style={{ order: -1 }}>{renderPlugin("toolbar")}</div>
             )}
-            <section className="assets pane" aria-label="Asset library">
+            <section className="assets pane" style={{ order: workspaceLayout.order.indexOf("library") }} aria-label={t("Asset library")}
+              tabIndex={-1} data-editor-pane>
               {pluginPanel?.panel.slot === "library" ? renderPlugin("library") : mode === "Color" ? (
                 <div className="color-sidebar">
                   <h2>Color</h2>
@@ -4870,12 +5977,12 @@ function App() {
                         onClick={() => {
                           setTab(label);
                           setQuery("");
-                          setSampleLook(undefined);
+                          setHoveredPreset(undefined);
                         }}
-                        title={label}
+                        title={t(label)}
                       >
                         <Icon size={18} />
-                        <span>{label}</span>
+                        <span>{t(label)}</span>
                       </button>
                     ))}
                   </nav>
@@ -4905,7 +6012,7 @@ function App() {
                         </Select>}
                         <button
                           className="subtle"
-                          onClick={importMedia}
+                          title={`Import media (${shortcuts.importMedia})`} onClick={importMedia}
                           disabled={!!busy}
                         >
                           <Plus size={15} /> Import
@@ -4937,7 +6044,7 @@ function App() {
                             <button
                               className="primary"
                               disabled={!!busy}
-                              onClick={importMedia}
+                              title={`Import media (${shortcuts.importMedia})`} onClick={importMedia}
                             >
                               <Plus size={16} /> Import media
                             </button>
@@ -5051,6 +6158,12 @@ function App() {
                           </button>
                         )}
                       </>
+                    ) : tab === "Stickers" ? (
+                      <OverlayLibrary assets={project.assets.filter((asset) => !missingMedia.has(asset.path))} query={query}
+                        importMedia={importMedia} drag={(event, item) => drag.begin(event, item)}
+                        choose={(item, pointer) => {
+                          if (!drag.preventDragClick() || !pointer) addSticker(item, roundTime(position.current, project.fps));
+                        }} />
                     ) : (
                       <>
                       {libraryKind === "text" && <button className="subtle" onClick={() => {
@@ -5067,7 +6180,7 @@ function App() {
                         favorites={favorites} usage={presetUsage} toggleFavorite={changeFavorite}
                         selected={chosenEffect} targeted={!!transitionSelected}
                         resetFilter={() => addEffect("none", true)}
-                        sample={(id) => setSampleLook(id ? presets.recipe("filter", id)?.operation : undefined)}
+                        sample={samplePreset}
                         pointer={(event, entry) => {
                           const { id, name: label, kind } = entry;
                           drag.begin(event, kind === "text" ? { kind, id, label }
@@ -5088,10 +6201,14 @@ function App() {
               )}
             </section>
 
-            <section className="preview pane" aria-label="Project viewer">
+            <section className="preview pane" style={{ order: workspaceLayout.order.indexOf("viewer") }} aria-label={t("Project viewer")}
+              tabIndex={-1} data-editor-pane>
               <div className="viewer-bar">
-                <span>Preview</span>
+                <span>{t("Preview")}</span>
                 <div>
+                  {priorPreset && <button type="button" aria-pressed={previewingBeforePreset} onClick={togglePresetPreview}>
+                    {previewingBeforePreset ? "Show applied preset" : "Show before preset"}
+                  </button>}
                   <Select aria-label="Viewer guides" value={viewerGuide} onChange={(value) => setViewerGuide(value as ViewerGuide)}>
                     <option value="off">Guides off</option>
                     <option value="grid">Thirds grid</option>
@@ -5134,7 +6251,10 @@ function App() {
                 </div>
               </div>
               <div className={`viewer-pair${sourceAsset ? " with-source" : ""}`}>
-                {sourceAsset && <SourceViewer key={`${sourceAsset.id}:${sourceAsset.path}`} asset={sourceAsset} fps={project.fps}
+                {sourceAsset && <SourceViewer
+                  key={`${sourceAsset.id}:${compatibilityPreview(sourceAsset, compatibilitySources.has(sourceAsset.path)) || sourceAsset.optimized || sourceAsset.path}`}
+                  previewPath={compatibilityPreview(sourceAsset, compatibilitySources.has(sourceAsset.path)) || sourceAsset.optimized || sourceAsset.path}
+                  onPreviewError={useCompatiblePreview} asset={sourceAsset} fps={project.fps}
                   editRef={sourceEdit} jump={source?.jump} playing={playing} pauseProgram={() => setPlaying(false)} close={() => setSource(undefined)}
                   reveal={source?.clip && project.clips.some(({ id }) => id === source.clip) ? (at) => revealSourceFrame(source.clip!, at) : undefined}
                   add={(range) => addAsset(sourceAsset.id, undefined, undefined, undefined, false, range)}
@@ -5159,39 +6279,44 @@ function App() {
                   drag={(event, range) => drag.begin(event, { kind: "media", id: sourceAsset.id, label: sourceAsset.name, range })}
                   ignoreClick={drag.preventDragClick} />}
               <div className="viewer-body">
-                <Viewer
-                  project={project}
-                  time={time}
+                {showCachedProgram?.url ? <RenderCachePreview key={showCachedProgram.id} url={showCachedProgram.url}
+                  time={time - showCachedProgram.range.start} fps={project.fps} rate={shuttleRate} failed={() =>
+                    setRenderCache((item) => item?.id === showCachedProgram.id ? { ...item, url: undefined, error: "Cached playback unavailable" } : item)} /> : <Viewer
+                  project={previewProject}
+                  motionPath={panel === "Motion" && !previewingBeforePreset && !isLocked ? clip : undefined}
+                  time={presetSample?.at ?? time}
                   playing={playing || scrubbing}
                   playbackRate={shuttleRate}
                   scrubbing={scrubbing}
-                  quality={quality}
+                  quality={previewBudget > 0 && (quality === "Full" || quality === "Optimized" || quality === "Auto") ? "Half" : quality}
+                  compatibilitySources={compatibilitySources}
+                  onPreviewError={useCompatiblePreview}
                   zoom={viewerZoom}
                   guide={viewerGuide}
                   background={viewerBackground}
                   backgroundColor={viewerColor}
-                  sampleLook={sampleLook}
-                  selected={selected}
-                  maskEdit={maskEdit}
+                  selected={previewingBeforePreset ? undefined : selected}
+                  maskEdit={previewingBeforePreset ? undefined : maskEdit}
                   bypassGrade={bypassGrade && mode === "Color"}
-                  textDraft={textDraft}
-                  pointPicker={pickingReframe && clip ? {
+                  textDraft={previewingBeforePreset ? undefined : textDraft}
+                  pointPicker={!previewingBeforePreset && pickingReframe && clip ? {
                     clipId: clip.id, choose: sampleReframe, cancel: () => setReframePick(undefined),
                   } : undefined}
-                  colorPicker={pickingChroma ? {
+                  colorPicker={!previewingBeforePreset && pickingChroma ? {
                     clipId: clip.id,
                     choose: choosePreviewColor,
                     cancel: () => setColorPickClip(null),
                   } : undefined}
                   onSelect={(id) => {
+                    if (previewingBeforePreset) return;
                     setPlaying(false);
                     if (id !== selected || selectedIds.size > 1)
                       setClipSelection(id);
                     if (panel === "Mask" || id !== selected)
                       setPanel("Video");
                   }}
-                  onMove={(id, change) => patchClip(id, change, false)}
-                />
+                  onMove={(id, change) => { if (!previewingBeforePreset) patchClip(id, change, false); }}
+                />}
                 {!project.clips.length && (
                   <div className="viewer-empty">
                     <Clapperboard size={31} />
@@ -5249,20 +6374,20 @@ function App() {
                   </div>
                   <div className="transport-actions">
                     <IconButton
-                      label="Previous frame"
+                      label="Previous frame" shortcut={shortcuts.previousFrame}
                       onClick={() => seek(time - 1 / project.fps)}
                     >
                       <ChevronLeft />
                     </IconButton>
                     <IconButton
-                      label={playing ? "Pause" : "Play"}
+                      label={playing ? "Pause" : "Play"} shortcut={shortcuts.play}
                       disabled={!duration}
                       onClick={togglePlay}
                     >
                       {playing ? <Pause /> : <Play />}
                     </IconButton>
                     <IconButton
-                      label="Next frame"
+                      label="Next frame" shortcut={shortcuts.nextFrame}
                       onClick={() => seek(time + 1 / project.fps)}
                     >
                       <ChevronRight />
@@ -5285,13 +6410,15 @@ function App() {
               </div>
             </section>
 
-            <aside className="inspector pane">
+            <aside className="inspector pane" style={{ order: workspaceLayout.order.indexOf("inspector") }} aria-label={t("Clip inspector")}
+              tabIndex={-1} data-editor-pane>
               {pluginPanel?.panel.slot === "inspector" ? renderPlugin("inspector") : mode === "Color" ? (
-                <ColorWorkspace
+                <>
+                  <ColorWorkspace
                   key={selected ?? "empty"}
                   clip={
                     project.tracks.some(
-                      (t) => t.id === clip?.trackId && t.kind === "video",
+                      (t) => t.id === clip?.trackId && (t.kind === "video" || t.kind === "effect" && !!clip.grades),
                     )
                       ? clip
                       : undefined
@@ -5301,10 +6428,17 @@ function App() {
                   edit={(grades) => patchSelected({ grades })}
                   bypass={bypassGrade}
                   compare={() => setBypassGrade(!bypassGrade)}
+                  gallery={openGradeGallery}
+                  addTimelineGrade={duration ? addTimelineGrade : undefined}
                   toggleFilmEffect={clip?.assetId ? (id) => patchClip(clip.id, {
                     effects: clip.effects.includes(id) ? clip.effects.filter((effect) => effect !== id) : [...clip.effects, id],
                   }, false) : undefined}
-                />
+                  />
+                  {clip && pluginAsset && pluginAsset.kind !== "audio" && <ColorLuts clip={clip} asset={pluginAsset} time={time} fps={project.fps} locked={isLocked}
+                    preview={(change) => setHoveredLook(change ? { id: clip.id, change, baseline: project } : undefined)}
+                    apply={(change, isPreset) => isPreset
+                      ? comparePresetEdit(() => patchClip(clip.id, change, false)) : patchClip(clip.id, change, false)} />}
+                </>
               ) : transitionClip?.transition ? (
                 <>
                   <header className="panel-header">
@@ -5406,6 +6540,12 @@ function App() {
                   toggleKey={toggleKey}
                   openKeyframeGraph={clip && !isLocked && !clip.compound && styleKind(clip) && styleKind(clip) !== "effect"
                     ? () => setDialog("keyframe-graph") : undefined}
+                  openMotionRecipes={!isLocked && clip ? () => setDialog("motion-recipes") : undefined}
+                  openTransformTools={clip && !isLocked && !clip.compound && (styleKind(clip) === "video" || clip.text !== undefined)
+                    ? () => setDialog("transform-tools") : undefined}
+                  openCornerPin={canPin ? openCornerPin : undefined}
+                  openRetimeCurve={canEditRetime(project, clip) ? () => setDialog("retime-curve") : undefined}
+                  openRoomReduction={canReduceRoom ? openRoomReduction : undefined}
                   textValue={
                     clip && clip.id === textDraft?.id
                       ? textDraft.value
@@ -5436,6 +6576,10 @@ function App() {
                   })()}
                   maskTools={
                     clip && (
+                      <>
+                      {mask && pluginAsset?.kind === "video" && <button type="button" disabled={!!busy || isLocked} onClick={followSelectedMask}>
+                        Track mask plane from playhead
+                      </button>}
                       <MaskPanel
                         masks={clip.masks ?? []}
                         active={activeMaskId}
@@ -5454,6 +6598,7 @@ function App() {
                         drawing={maskPath?.length}
                         setDrawing={drawMask}
                         finishDrawing={finishMask}
+                        addPoint={(point) => setMaskPath((path) => path && path.length < maxMaskPoints ? [...path, point] : path)}
                         undoPoint={() =>
                           setMaskPath((points) => points?.slice(0, -1))
                         }
@@ -5463,10 +6608,21 @@ function App() {
                           setMaskGuides((value) => !value);
                         }}
                       />
+                      </>
                     )
                   }
                   openSettings={() => setDialog("settings")}
                   openMixer={() => setDialog("audio-mixer")}
+                  reversePlayback={clip && !isLocked && io.desktop && pluginAsset && pluginAsset.kind !== "image"
+                    ? () => void reverseClipPlayback(clip) : undefined}
+                  editAudioSamples={(first, last, split) => {
+                    if (!clip || isLocked) return;
+                    try {
+                      const pieces = audioSampleEdit(clip, first, last, split);
+                      commit((current) => ({ ...current, clips: current.clips.flatMap((entry) => entry.id === clip.id ? pieces : [entry]) }));
+                      setClipSelection(pieces[0].id);
+                    } catch (error) { setNotice(errorMessage(error)); }
+                  }}
                   seek={seek}
                 />
               )}
@@ -5489,7 +6645,7 @@ function App() {
                 );
             }}
           />
-          <section className="timeline pane" aria-label="Timeline">
+          <section className="timeline pane" aria-label={t("Timeline")} tabIndex={-1} data-editor-pane>
             <div className="sequence-tabs" aria-label="Timeline tabs">
               {openTimelines.map((item) => {
                 const key = timelineKey(item);
@@ -5603,12 +6759,14 @@ function App() {
               <button
                 onClick={() => setSnap((s) => !s)}
                 className={`tool-text ${snap ? "on" : ""}`}
+                title={`Toggle snapping (${shortcuts.snap})`}
               >
                 <Magnet size={15} /> Snap
               </button>
               <button
                 onClick={() => setRipple((r) => !r)}
                 className={`tool-text ${ripple ? "on" : ""}`}
+                title={`Toggle ripple edits (${shortcuts.toggleRipple})`}
               >
                 <AudioLines size={15} /> Ripple
               </button>
@@ -5627,49 +6785,49 @@ function App() {
               {io.desktop && <IconButton label="Record voice-over" disabled={!!busy} onClick={() => openRecorder("microphone")}><Mic size={16} /></IconButton>}
               <div className="separator" />
               <IconButton
-                label="Undo"
+                label="Undo" shortcut={shortcuts.undo}
                 disabled={!history.past.length}
                 onClick={undo}
               >
                 <Undo2 />
               </IconButton>
               <IconButton
-                label="Redo"
+                label="Redo" shortcut={shortcuts.redo}
                 disabled={!history.future.length}
                 onClick={redo}
               >
                 <Redo2 />
               </IconButton>
               <IconButton
-                label="Duplicate clip"
+                label="Duplicate clip" shortcut={shortcuts.duplicate}
                 disabled={!clip || isLocked}
                 onClick={duplicate}
               >
                 <Copy />
               </IconButton>
               <IconButton
-                label="Delete clip"
+                label="Delete clip" shortcut={shortcuts.remove}
                 disabled={!clip || isLocked}
                 onClick={remove}
               >
                 <X />
               </IconButton>
               <IconButton
-                label="Previous keyframe (Alt+Left)"
+                label="Previous keyframe" shortcut={shortcuts.previousKey}
                 onClick={() => jumpKey(-1)}
                 disabled={!clip?.keys.length}
               >
                 <ChevronLeft />
               </IconButton>
               <IconButton
-                label="Toggle transform keyframe (Alt+K)"
+                label="Toggle transform keyframe" shortcut={shortcuts.transformKey}
                 onClick={() => toggleKey()}
                 disabled={!clip || isLocked}
               >
                 <Diamond />
               </IconButton>
               <IconButton
-                label="Next keyframe (Alt+Right)"
+                label="Next keyframe" shortcut={shortcuts.nextKey}
                 onClick={() => jumpKey(1)}
                 disabled={!clip?.keys.length}
               >
@@ -5677,7 +6835,7 @@ function App() {
               </IconButton>
               <div className="range-tools">
                 <IconButton
-                  label="Add marker (M)"
+                  label="Add marker" shortcut={shortcuts.marker}
                   onClick={addMarker}
                   disabled={!duration}
                 >
@@ -5686,7 +6844,7 @@ function App() {
                 <button
                   type="button"
                   className={`tool-text ${project.rangeIn != null ? "on" : ""}`}
-                  title="Set In (I)"
+                  title={`Set In (${shortcuts.in})`}
                   aria-label="Set In"
                   disabled={!duration}
                   onClick={() => setRangePoint("rangeIn")}
@@ -5696,7 +6854,7 @@ function App() {
                 <button
                   type="button"
                   className={`tool-text ${project.rangeOut != null ? "on" : ""}`}
-                  title="Set Out (O)"
+                  title={`Set Out (${shortcuts.out})`}
                   aria-label="Set Out"
                   disabled={!duration}
                   onClick={() => setRangePoint("rangeOut")}
@@ -5704,7 +6862,7 @@ function App() {
                   Out
                 </button>
                 <IconButton
-                  label={range ? "Loop marked range" : "Loop selected clips"}
+                  label={range ? "Loop marked range" : "Loop selected clips"} shortcut={shortcuts.loopRange}
                   active={loopRange && !!playbackRange}
                   disabled={!playbackRange}
                   onClick={() => setLoopRange((v) => !v)}
@@ -5712,7 +6870,7 @@ function App() {
                   <Repeat />
                 </IconButton>
                 <IconButton
-                  label="Clear marked range"
+                  label="Clear marked range" shortcut={shortcuts.clearRange}
                   disabled={
                     project.rangeIn == null && project.rangeOut == null
                   }
@@ -5723,7 +6881,7 @@ function App() {
               </div>
               <div className="spacer" />
               <IconButton label={`Timeline index (${shortcuts.timelineIndex})`} onClick={() => setDialog("timeline-index")}><ListFilter /></IconButton>
-              <IconButton label="Fit timeline (F)" onClick={fitTimeline}>
+              <IconButton label="Fit timeline" shortcut={shortcuts.fit} onClick={fitTimeline}>
                 <PanelTopOpen />
               </IconButton>
               <IconButton
@@ -5739,6 +6897,12 @@ function App() {
                 <Plus />
               </IconButton>
             </div>
+            {io.desktop && duration > 0 && <div className="render-cache-bar" data-state={cacheState}>
+              <button type="button" disabled={!!busy || cacheState === "queued"} onClick={() => void renderPreviewRange()}>Render preview</button>
+              <span role="status">{cacheState === "ready" && activeCache ? `Cached ${timecode(activeCache.range.start, project.fps)} – ${timecode(activeCache.range.end, project.fps)}`
+                : cacheState === "queued" ? cacheJob ? `Rendering preview ${Math.round(cacheJob.progress * 100)}%` : "Preview queued"
+                : activeCache?.error ?? (renderCache ? "Preview cache out of date" : "Live preview")}</span>
+            </div>}
             <Timeline
               key={timelineKey(activeAddress)}
               project={project}
@@ -5959,10 +7123,23 @@ function App() {
           }}
         >
           <section
+            ref={modal}
             className="modal"
+            tabIndex={-1}
             role="dialog"
             aria-modal="true"
             aria-label={dialogNames[dialog]}
+            onKeyDown={(event) => {
+              if (event.key !== "Tab") return;
+              const stops = [...event.currentTarget.querySelectorAll<HTMLElement>(
+                "button, input, select, textarea, a[href], summary, [tabindex]",
+              )].filter((element) => element.tabIndex >= 0 && !element.matches(":disabled") && element.getClientRects().length > 0);
+              const edge = event.shiftKey ? stops[0] : stops.at(-1);
+              if (!stops.includes(document.activeElement as HTMLElement) || document.activeElement === edge) {
+                event.preventDefault();
+                (event.shiftKey ? stops.at(-1) : stops[0])?.focus();
+              }
+            }}
           >
             <header>
               <h2>{dialogNames[dialog]}</h2>
@@ -5992,7 +7169,7 @@ function App() {
                       <option value="dissolve">Cross dissolve</option>
                       {(presets.catalog?.entries ?? []).filter((entry) => entry.kind === "transition").flatMap((entry) => {
                         const recipe = presets.recipe("transition", entry.id);
-                        return recipe?.operation && recipe.operation !== "remove" && !isEditorialCut(recipe.operation)
+                        return recipe?.operation && recipe.operation !== "remove"
                           ? [<option key={entry.id} value={entry.id}>{entry.name}</option>] : [];
                       })}
                       {favoriteTransitionStyles().length > 0 && <option value="random">Mix favorite transitions</option>}
@@ -6008,14 +7185,59 @@ function App() {
                   {notice && <p className="error" role="status">{notice}</p>}
                 </div>
               ) : dialog === "trim-tools" ? (
-                <TrimControls count={selectedIds.size} apply={(mode, frames) => {
+                <TrimControls project={project} selection={selectedIds} apply={(mode, frames) => {
                   const next = advancedTrim(project, selectedIds, mode, frames);
                   commit(() => next);
                   setDialog(null);
                 }} />
+              ) : dialog === "speed-ramps" ? (
+                <div className="editor-form">
+                  <label className="field-check"><input type="checkbox" checked={alignRampToBeat}
+                    onChange={(event) => setAlignRampToBeat(event.target.checked)} /> Align to the nearest beat marker</label>
+                  <p className="minor-copy">Ramps preserve the cut duration. Open the resulting compound clip to edit the speed segments.</p>
+                  <div className="property-tools">{speedRamps.map((preset: SpeedRamp) =>
+                    <button type="button" key={preset} onClick={() => {
+                      try {
+                        const next = rampSelectedClips(project, selectedIds, preset, alignRampToBeat, position.current);
+                        comparePresetEdit(() => commit(() => next));
+                        setDialog(null);
+                      } catch (error) { setNotice(errorMessage(error)); }
+                    }}>{preset}</button>)}</div>
+                  {notice && <p className="error" role="alert">{notice}</p>}
+                </div>
+              ) : dialog === "retime-curve" && canEditRetime(project, clip) ? (
+                <RetimeCurve key={clip.id} clip={clip} apply={(controls, interpolation) => {
+                  try {
+                    const next = applyRetimeCurve(project, clip, controls, interpolation);
+                    comparePresetEdit(() => commit(() => next));
+                    setDialog(null);
+                  } catch (error) { setNotice(errorMessage(error)); }
+                }} />
+              ) : dialog === "motion-recipes" ? (
+                <MotionRecipes disabled={!selectedIds.size} apply={applyEditorMotion} />
+              ) : dialog === "transform-tools" && clip && !isLocked && !clip.compound ? (
+                <TransformTools key={clip.id} clip={clip} project={project} apply={(fields) => {
+                  patchClip(clip.id, fields, false);
+                  setDialog(null);
+                }} />
+              ) : dialog === "corner-pin" && clip && canPin ? (
+                <CornerPinTools key={`${clip.id}/${time}`} clip={clip} at={roundTime(clamp(time - clip.start, 0, clip.length), project.fps)}
+                  plates={project.clips.filter((item) => item.id !== clip.id && item.start <= time && endOf(item) > time &&
+                    project.assets.some(({ id, kind, path }) => id === item.assetId && kind === "video" && !missingMedia.has(path)))}
+                  busy={!!busy} notice={notice || busy} save={(corners) => {
+                    const at = roundTime(clamp(time - clip.start, 0, clip.length), project.fps);
+                    const keys: CornerKey[] = [...(clip.cornerPin ?? []).filter((item) => Math.abs(item.at - at) > .00001), { at, corners }];
+                    patchClip(clip.id, { cornerPin: keys.sort((a, b) => a.at - b.at), fit: "stretch", plane: undefined }, false);
+                    setDialog(null);
+                  }} track={(corners, plate) => void trackPinnedClip(clip, plate, corners, roundTime(time - clip.start, project.fps))}
+                  clear={() => { patchClip(clip.id, { cornerPin: undefined }, false); setDialog(null); }} />
               ) : dialog === "keyframe-graph" && clip && !isLocked ? (
-                <KeyframeGraph key={clip.id} clip={clip} fps={project.fps} playhead={time}
-                  seek={seek} change={(keys) => patchClip(clip.id, { keys }, false)} />
+                <>
+                  <KeyframeGraph key={clip.id} clip={clip} fps={project.fps} playhead={time}
+                    seek={seek} change={(keys) => patchClip(clip.id, { keys }, false)} />
+                  <AutomationCurves key={`automation/${clip.id}/${mask?.id ?? ""}`} clip={clip} mask={mask} audio={!!pluginAsset?.audio}
+                    fps={project.fps} playhead={time} seek={seek} change={(patch) => patchClip(clip.id, patch, false)} />
+                </>
               ) : dialog === "keyframe-cleanup" ? (
                 <KeyframeCleanup clips={project.clips.filter((item) => selectedIds.has(item.id) && item.keys.length &&
                   !project.tracks.find(({ id }) => id === item.trackId)?.locked)} apply={(edits) => {
@@ -6057,7 +7279,7 @@ function App() {
                 </div>
               ) : dialog === "visual-analysis" && visualDraft ? (
                 <VisualAnalysis key={`${visualDraft.clip.id}:${visualDraft.mode}`} draft={visualDraft} fps={project.fps}
-                  disabled={!canScanVideo || visualDraft.clip !== clip || visualDraft.address !== timelineKey(activeAddress) || activeJob}
+                  disabled={!canScanVideo || visualDraft.clip !== clip || visualDraft.address !== timelineKey(activeAddress)}
                   scan={scanVisuals} stop={() => visualDraft.id && stopJob(visualDraft.id)} jump={seek}
                   crop={(sourceCrop) => {
                     if (!clip || visualDraft.clip !== clip || isLocked) return;
@@ -6072,14 +7294,20 @@ function App() {
                     setDialog(null);
                     setNotice(`Split the clip into ${result.count + 1} shots.`);
                   }} />
+              ) : dialog === "grade-gallery" ? (
+                <GradeGallery key={clip?.id ?? "gallery"}
+                  clip={project.tracks.some((track) => track.id === clip?.trackId && (track.kind === "video" || track.kind === "effect" && !!clip.grades)) ? clip : undefined}
+                  asset={project.assets.find((asset) => asset.id === clip?.assetId)}
+                  time={time} fps={project.fps} locked={isLocked}
+                  apply={(grades) => { if (clip) patchClip(clip.id, { grades }, false); }} />
               ) : dialog === "audio-mixer" ? (
                 <AudioMixer fps={project.fps} tracks={project.tracks.filter((track) => track.kind === "audio" || track.kind === "video")}
                   mix={project.audioMix} changeMix={(audioMix) => commitRoot((p) => ({ ...p, audioMix }))}
                   changeTrack={(id, patch) => commit((p) => ({ ...p, tracks: p.tracks.map((track) =>
                     track.id === id && !track.locked ? { ...track, ...patch } : track) }))}
-                  measure={io.desktop && duration && !activeJob ? () => void measureLoudness() : undefined}
-                  measuring={measuringLoudness} report={loudness?.project === project ? loudness.report : undefined}
-                  notice={loudness?.project === project ? loudness.error : undefined} />
+                  measure={io.desktop && duration && !activeJob ? () => void measureLoudness(project, range) : undefined}
+                  measuring={measuringLoudness} report={loudness?.project === project && loudness.range === range ? loudness.report : undefined}
+                  notice={loudness?.project === project && loudness.range === range ? loudness.error : undefined} />
               ) : dialog === "batch-silence" ? (
                 <BatchSilence project={project} selected={selectedIds} missing={missingMedia} activeJob={activeJob}
                   apply={(next) => { commit(() => next); setDialog(null); }} />
@@ -6088,7 +7316,7 @@ function App() {
                   update={(items) => { storeClipPresets(items); setClipPresets(items); }} apply={applyStylePreset}
                   canApply={(kind) => project.clips.some((item) => selectedIds.has(item.id) && styleKind(item) === kind)} />
               ) : dialog === "shared-title-styles" ? (
-                <SharedTextStyles styles={rootProject.textStyles ?? []} clip={clip?.text !== undefined ? clip : undefined}
+                <SharedTextStyles styles={rootProject.textStyles ?? []} projectFonts={rootProject.fonts ?? []} clip={clip?.text !== undefined ? clip : undefined}
                   count={project.clips.filter((item) => selectedIds.has(item.id) && item.text !== undefined &&
                     !project.tracks.find(({ id }) => id === item.trackId)?.locked).length}
                   save={(style, linkSelection) => commitRoot((root) => {
@@ -6103,8 +7331,55 @@ function App() {
                 }} />
               ) : dialog === "subtitle-editor" ? (
                 <SubtitleEditor project={project} jump={(item) => { setClipSelection(item.id); jumpToTimeline(item.start); }} commit={commit} />
-              ) : dialog === "title-workflows" ? (
+              ) : dialog === "thumbnail-maker" ? (() => {
+                const source = thumbnailSource();
+                return <ThumbnailMaker available={!!source} preview={io.mediaUrl(source?.asset.poster)}
+                  timecode={timecode(time, project.fps)} busy={!!busy} make={(options) => void makeThumbnails(options)} />;
+              })() : dialog === "title-workflows" ? (
                 <div className="editor-form">
+                  <h3>Brand kit</h3>
+                  <label className="field"><span>Brand name</span>
+                    <input value={rootProject.brandKit?.name ?? ""} maxLength={80}
+                      onChange={(event) => changeBrandKit({ name: event.target.value })} />
+                  </label>
+                  <label className="field"><span>Logo</span>
+                    <Select aria-label="Brand logo" value={rootProject.brandKit?.logo ?? ""}
+                      onChange={(logo) => changeBrandKit({ logo: logo || undefined })}>
+                      <option value="">Choose imported image</option>
+                      {rootProject.assets.filter(({ kind }) => kind === "image").map((asset) =>
+                        <option key={asset.id} value={asset.id}>{asset.name}</option>)}
+                    </Select>
+                  </label>
+                  <div className="property-tools">
+                    <label className="field">Background <input type="color" value={rootProject.brandKit?.primary ?? defaultBrand.primary}
+                      onChange={(event) => changeBrandKit({ primary: event.target.value })} /></label>
+                    <label className="field">Accent <input type="color" value={rootProject.brandKit?.accent ?? defaultBrand.accent}
+                      onChange={(event) => changeBrandKit({ accent: event.target.value })} /></label>
+                    <Select aria-label="Brand typeface" value={rootProject.brandKit?.font ?? defaultBrand.font}
+                      onChange={(font) => changeBrandKit({ font: font as BrandKit["font"] })}>
+                      <option value="sans">Sans serif</option><option value="serif">Serif</option><option value="mono">Monospace</option>
+                    </Select>
+                  </div>
+                  <div className="property-tools">
+                    {Object.entries(brandTitleNames).map(([type, name]) =>
+                      <button type="button" key={type} onClick={() => addBrandedTitle(type as BrandTitle)}>{name}</button>)}
+                  </div>
+                  <label className="field"><span>Caption size</span><input type="number" min={1} max={24}
+                    value={rootProject.brandKit?.captionSize ?? 5} onChange={(event) =>
+                      changeBrandKit({ captionSize: clamp(Number(event.target.value), 1, 24) })} /></label>
+                  <label className="field-check"><input type="checkbox" checked={rootProject.brandKit?.boxedCaptions ?? true}
+                    onChange={(event) => changeBrandKit({ boxedCaptions: event.target.checked })} /> Background on branded captions</label>
+                  <label className="field"><span>Delivery watermark</span><input maxLength={160} value={rootProject.brandKit?.watermark ?? ""}
+                    onChange={(event) => changeBrandKit({ watermark: event.target.value })} /></label>
+                  <div className="property-tools">
+                    <button type="button" onClick={rememberBrand}>Save reusable brand kit</button>
+                    <button type="button" disabled={!!busy} onClick={() => void reuseBrand()}>Use saved brand kit</button>
+                    <button type="button" disabled={!timelineCaptions.length} onClick={() => commit(brandCaptions)}>Apply brand to captions</button>
+                    <button type="button" disabled={!rootProject.brandKit?.watermark} onClick={() =>
+                      setExportExtras((current) => ({ ...current, review: { ...current.review, watermark: rootProject.brandKit!.watermark! } }))}>
+                      Enable brand watermark in export
+                    </button>
+                  </div>
                   <h3>Animated end screens</h3>
                   {Object.entries(callToActionTitles).map(([id, recipe]) => <button key={id} onClick={() => {
                     placeOverlay("text", duration ? duration : position.current, callToAction(id as keyof typeof callToActionTitles));
@@ -6120,6 +7395,11 @@ function App() {
                     }}>{palette} keyword colors</button>)}
                   <h3>Animated backgrounds</h3>
                   {backgroundModes.map((mode) => <button key={mode} onClick={() => addAnimatedBackground(mode)}>{mode}</button>)}
+                  <h3>Shapes, callouts and device frames</h3>
+                  <div className="property-tools">
+                    {(Object.keys(vectorPresets) as VectorPreset[]).map((shape) =>
+                      <button type="button" key={shape} onClick={() => addVector(shape)}>{shape}</button>)}
+                  </div>
                   <h3>Timeline generators</h3>
                   {["Counter", "Countdown", "Progress ring"].map((mode) => <button key={mode} onClick={() => {
                     placeOverlay("text", position.current, { label: mode, text: mode, y: 0, length: 5,
@@ -6143,6 +7423,87 @@ function App() {
                   jump={(marker) => { seek(marker.at); openMarker(marker); }}
                   toggle={(marker) => commit((p) => ({ ...p, markers: p.markers?.map((item) =>
                     item.id === marker.id ? { ...item, resolved: !marker.resolved } : item) }))} />
+              ) : dialog === "phone-import" ? (
+                <div className="editor-form">
+                  <p className="minor-copy">Unlock your phone and enable File transfer over USB. Choose a device and an output folder to copy and verify its media.</p>
+                  {phones.map((phone) => <button type="button" key={phone.id} className="primary" disabled={!!busy}
+                    onClick={() => {
+                      const epoch = projectEpoch.current;
+                      void withBusy("Copying and verifying phone media", async () => {
+                        const imported = await io.importPhoneMedia(phone.id);
+                        if (projectEpoch.current !== epoch || !imported.length) return;
+                        const existing = new Set(latestProject.current.assets.map(({ path }) => path));
+                        const added = imported.filter(({ path }) => !existing.has(path));
+                        addAssets(added);
+                        setNotice(`${added.length} new verified items imported.`);
+                      });
+                    }}>{phone.name}</button>)}
+                  <button type="button" disabled={!!busy} onClick={() => void withBusy("Finding connected phones", async () => setPhones(await io.listImportPhones()))}>Refresh devices</button>
+                  {busy && <p role="status">{busy}</p>}{notice && <p role="status">{notice}</p>}
+                </div>
+              ) : dialog === "shared-media" ? (
+                <div className="editor-form">
+                  <p className="minor-copy">Choose a folder your team can access. Cutlane verifies shared media by checksum and imports new items into the current project.</p>
+                  {sharedFolder && <label className="field"><span>Shared folder</span><input readOnly value={sharedFolder} /></label>}
+                  <button type="button" disabled={!!busy} onClick={() => void withBusy("Choosing shared folder", async () => {
+                    const path = await io.chooseSharedLibrary();
+                    if (path) { setSharedFolder(path); localStorage.setItem("cutlane.shared-media-folder", path); }
+                  })}>Choose shared folder</button>
+                  <button type="button" disabled={!!busy || !sharedFolder || !selectedAsset} onClick={() => {
+                    if (!selectedAsset) return;
+                    const selected = selectedAsset;
+                    const epoch = projectEpoch.current;
+                    void withBusy("Publishing verified media", async () => {
+                      const digest = await io.publishSharedMedia(sharedFolder, selected);
+                      if (epoch !== projectEpoch.current) return;
+                      commitRoot((root) => ({ ...root, assets: root.assets.map((asset) => asset.id === selected.id ? { ...asset, libraryDigest: digest } : asset) }));
+                      setNotice(`${selected.name} is in the shared library.`);
+                    });
+                  }}>Publish {selectedAsset?.name ?? "selected media"}</button>
+                  <button type="button" disabled={!!busy || !sharedFolder} className="primary" onClick={() => {
+                    const epoch = projectEpoch.current;
+                    void withBusy("Verifying shared media", async () => {
+                      const known = rootProject.assets.filter((asset) => !missingMedia.has(asset.path)).flatMap(({ libraryDigest }) => libraryDigest ? [libraryDigest] : []);
+                      const result = await io.syncSharedMedia(sharedFolder, known);
+                      if (epoch !== projectEpoch.current) return;
+                      commitRoot((root) => {
+                        const pending = new Map(result.assets.map((asset) => [asset.libraryDigest, asset]));
+                        const restored = root.assets.map((asset) => {
+                          const incoming = pending.get(asset.libraryDigest);
+                          if (!incoming) return asset;
+                          pending.delete(asset.libraryDigest);
+                          return missingMedia.has(asset.path) ? {
+                            ...asset, path: incoming.path, poster: incoming.poster,
+                            proxy: undefined, optimized: undefined,
+                          } : asset;
+                        });
+                        return result.assets.length ? { ...root, assets: [...restored, ...pending.values()] } : root;
+                      });
+                      setNotice(`${result.assets.length} verified items synced.${result.warnings.length ? ` ${result.warnings.length} items could not be synced.` : ""}`);
+                    });
+                  }}>Sync into this project</button>
+                  {busy && <p role="status">{busy}</p>}{notice && <p role="status">{notice}</p>}
+                </div>
+              ) : dialog === "review-share" ? (
+                <ReviewSharePanel exportId={reviewExport} links={reviewLinks} updateLinks={setReviewLinks} localOnly={localOnly}
+                  fps={project.fps} addMarkers={(notes) => {
+                    const existing = new Set((project.markers ?? []).map(({ id }) => id));
+                    const markers = notes.filter(({ id, at }) => !existing.has(id) && at <= duration).map((note) => ({
+                      id: note.id, at: roundTime(note.at, project.fps), name: note.author, color: "#dec28c", comment: note.text, resolved: note.resolved,
+                    }));
+                    if (markers.length) {
+                      commit((p) => ({ ...p, markers: [...(p.markers ?? []), ...markers].sort((a, b) => a.at - b.at) }));
+                      setDialog("review-comments");
+                    } else setNotice("No new comments fit within this timeline.");
+                  }} />
+              ) : dialog === "export-playback" && exportPlayback ? (
+                <div className="editor-form">
+                  {exportPlayback.kind === "video" ? <video className="delivery-player" controls autoPlay playsInline aria-label={exportPlayback.name}
+                    src={io.mediaUrl(exportPlayback.proxy ?? exportPlayback.path)} />
+                    : exportPlayback.kind === "audio" ? <audio controls autoPlay aria-label={exportPlayback.name} src={io.mediaUrl(exportPlayback.proxy ?? exportPlayback.path)} />
+                    : <img className="delivery-player" alt={exportPlayback.name} src={io.mediaUrl(exportPlayback.path)} />}
+                  <button type="button" onClick={() => setDialog("jobs")}>Back to background jobs</button>
+                </div>
               ) : dialog === "captions" ? (
                 <div className="editor-form">
                   <button className="subtle" onClick={() => captionInput.current?.click()}><FolderOpen size={15} /> Import SRT or WebVTT</button>
@@ -6156,6 +7517,16 @@ function App() {
                 </div>
               ) : dialog === "preferences" ? (
                 <div className="preferences">
+                  <label className="field"><span>{t("Interface language")}</span>
+                    <Select id="editor-language" aria-label={t("Interface language")} value={language}
+                      onChange={(value) => setLanguage(value as InterfaceLanguage)}>
+                      <option value="en">English</option><option value="hi" lang="hi">हिंदी</option>
+                      <option value="ar" lang="ar" dir="rtl">العربية</option>
+                    </Select>
+                  </label>
+                  <label className="field"><span>Activity log name</span>
+                    <input id="editor-activity-name" maxLength={80} placeholder="Local editor" value={editorName}
+                      onChange={(event) => { setEditorName(event.currentTarget.value); localStorage.setItem("cutlane.editor-name", event.currentTarget.value); }} /></label>
                   <label className="field-check"><input type="checkbox" checked={localOnly} disabled={changingLocalOnly}
                     onChange={async (event) => {
                       const enabled = event.currentTarget.checked;
@@ -6163,42 +7534,43 @@ function App() {
                       if (enabled) setLocalOnlyPreference(true);
                       try {
                         if (io.desktop) await io.persistLocalOnly(enabled);
+                        if (enabled) setReviewLinks(undefined);
                         setLocalOnlyPreference(enabled);
                         setLocalOnly(enabled);
                       } catch (error) {
                         setLocalOnlyPreference(localOnly);
                         setNotice(errorMessage(error));
                       } finally { setChangingLocalOnly(false); }
-                    }} /> Local-only mode</label>
+                    }} /> {t("Local-only mode")}</label>
                   <small className="minor-copy">Block online downloads. Cached presets and installed local AI remain available.</small>
 
-                  <label className="field"><span>Interface scale</span>
-                    <Select aria-label="Interface scale" value={String(interfaceScale)} onChange={(value) => setInterfaceScale(Number(value))}>
+                  <label className="field"><span>{t("Interface scale")}</span>
+                    <Select id="editor-scale" aria-label="Interface scale" value={String(interfaceScale)} onChange={(value) => setInterfaceScale(Number(value))}>
                       {[80, 90, 100, 110, 120, 130].map((scale) => <option key={scale} value={scale}>{scale}%</option>)}
                     </Select>
                   </label>
-                  <label className="field-check"><input type="checkbox" checked={highContrast}
-                    onChange={(event) => setHighContrast(event.currentTarget.checked)} /> High contrast</label>
-                  <label className="field-check"><input type="checkbox" checked={autoProxy} onChange={(event) => {
+                  <label className="field-check"><input id="editor-contrast" type="checkbox" checked={highContrast}
+                    onChange={(event) => setHighContrast(event.currentTarget.checked)} /> {t("High contrast")}</label>
+                  <label className="field-check"><input id="editor-proxy" type="checkbox" checked={autoProxy} onChange={(event) => {
                     setAutoProxy(event.target.checked);
                     localStorage.setItem("cutlane.auto-proxy", String(event.target.checked));
                   }} /> Create preview proxies for high-resolution or high-frame-rate footage</label>
                   <label className="field"><span>Default still duration (seconds)</span>
-                    <input key={stillLength} type="number" min={1} max={60} defaultValue={stillLength} onBlur={(event) => {
+                    <input id="editor-still-duration" key={stillLength} type="number" min={1} max={60} defaultValue={stillLength} onBlur={(event) => {
                       const value = clamp(Number(event.target.value) || stillLength, 1, 60);
                       setStillLength(value);
                       localStorage.setItem("cutlane.still-length", String(value));
                     }} />
                   </label>
                   <label className="field"><span>Default title duration (seconds)</span>
-                    <input key={titleLength} type="number" min={1} max={60} defaultValue={titleLength} onBlur={(event) => {
+                    <input id="editor-title-duration" key={titleLength} type="number" min={1} max={60} defaultValue={titleLength} onBlur={(event) => {
                       const value = clamp(Number(event.target.value) || titleLength, 1, 60);
                       setTitleLength(value);
                       localStorage.setItem("cutlane.title-length", String(value));
                     }} />
                   </label>
                   <label className="field"><span>Autosave after idle</span>
-                    <Select aria-label="Autosave delay" value={backupDelay} onChange={(value) => {
+                    <Select id="editor-autosave" aria-label="Autosave delay" value={backupDelay} onChange={(value) => {
                       setBackupDelay(Number(value));
                       localStorage.setItem("cutlane.backup-delay", value);
                     }}>
@@ -6209,6 +7581,16 @@ function App() {
                       <option value={30}>30 seconds</option>
                     </Select>
                   </label>
+                  {io.desktop && <div className="field">
+                    <span>Media cache location</span>
+                    {mediaCacheFolder && <small className="minor-copy" title={mediaCacheFolder}>{mediaCacheFolder}</small>}
+                    <div className="property-tools">
+                      <button id="editor-cache" type="button" disabled={!!busy} onClick={() => void withBusy("Choosing media cache", async () =>
+                        setMediaCacheFolder(await io.mediaCacheLocation("choose")))}>Choose folder</button>
+                      <button type="button" disabled={!!busy} onClick={() => void withBusy("Resetting media cache", async () =>
+                        setMediaCacheFolder(await io.mediaCacheLocation("reset")))}>Use default</button>
+                    </div>
+                  </div>}
                   <label>
                     <input
                       type="checkbox"
@@ -6598,6 +7980,50 @@ function App() {
                   });
                   setDialog(null);
                 }} />
+              ) : dialog === "multicam-setup" ? (
+                <MulticamSetup project={project} clips={cameraInputs()} done={(offsets) => createMulticam(cameraInputs(), offsets)} />
+              ) : dialog === "multicam-monitor" && clip?.multicam ? (
+                <MulticamMonitor item={clip} project={project} time={time} playing={playing} toggle={togglePlay}
+                  change={(next) => { if (!isLocked) commit((current) => ({ ...current, clips: current.clips.map((item) => item.id === next.id ? next : item) })); }} />
+              ) : dialog === "spectrogram" && clip && pluginAsset?.audio && !isLocked ? (
+                <Spectrogram key={clip.id} asset={pluginAsset} clip={clip} at={time} apply={(spectralNotches) =>
+                  patchClip(clip.id, { audioStrip: { ...clip.audioStrip, fx: { ...clip.audioStrip?.fx, spectralNotches } } }, false)} />
+              ) : dialog === "room-reduction" && clip && pluginAsset && canReduceRoom ? (
+                <form className="editor-form" onSubmit={(event) => {
+                  event.preventDefault();
+                  const options = new FormData(event.currentTarget);
+                  void reduceSelectedRoom(clip, pluginAsset, Number(options.get("strength")), Number(options.get("decay")));
+                }}>
+                  <label className="field"><span>Reduction strength (%)</span>
+                    <input name="strength" type="number" min={1} max={100} defaultValue={75} required /></label>
+                  <label className="field"><span>Room decay time</span><select name="decay" defaultValue={700}>
+                    <option value="350">Short (350 ms)</option><option value="700">Medium (700 ms)</option>
+                    <option value="1100">Long (1.1 s)</option>
+                  </select></label>
+                  <p className="quiet">Creates a restored audio copy and keeps the source available in the media bin.</p>
+                  <button className="primary" type="submit" disabled={!!busy || activeJob}>{busy || "Reduce room reverb"}</button>
+                  {!!notice && <p className="error" role="alert">{notice}</p>}
+                </form>
+              ) : dialog === "performance" ? (
+                <>
+                  <PerformancePanel dropped={droppedFrames} fps={project.fps} budget={previewBudget} changeBudget={setPreviewBudget} />
+                  {io.desktop && <ProjectCachePanel assets={rootProject.assets} busy={!!busy || activeJob || !!proxyBuilding}
+                    purge={clearProjectCacheReferences} />}
+                </>
+              ) : dialog === "interchange" ? (
+                <div className="editor-form">
+                  <label className="field"><span>Import into a new timeline</span>
+                    <input type="file" accept=".edl,.fcpxml,.otio" onChange={(event) => void importEditList(event.currentTarget)} />
+                  </label>
+                  <div className="property-tools">
+                    {(Object.entries(interchangeFormats) as [InterchangeFormat, string][]).map(([format, label]) =>
+                      <button key={format} type="button" onClick={() => exportEditList(format)}>Export {label}</button>)}
+                  </div>
+                  <p className="minor-copy">Edit lists carry source references, positions, and trims. EDL exports one track. Relink any offline media after importing.</p>
+                  {notice && <p className="error" role="status">{notice}</p>}
+                </div>
+              ) : dialog === "workspace-layout" ? (
+                <WorkspaceLayouts layout={workspaceLayout} change={setWorkspaceLayout} />
               ) : dialog === "waveform-sync" ? (
                 <WaveformSync project={project} selected={selectedIds} missing={missingMedia} save={(take, start) => {
                   commit((p) => ({ ...p, clips: p.clips.map((item) => item === take ? { ...item, start } : item) }));
@@ -6614,7 +8040,7 @@ function App() {
                   }))} program={playPunch} />
               ) : dialog === "speech-search" ? (
                 <SpeechSearch assets={rootProject.assets.filter((asset) => asset.audio && !missingMedia.has(asset.path))}
-                  busy={activeJob || !!speechIndexId} running={!!speechIndexId} fps={project.fps} notice={indexNotice}
+                  busy={!!speechIndexId} running={!!speechIndexId} fps={project.fps} notice={indexNotice}
                   start={io.desktop ? indexSourceSpeech : undefined} stop={() => speechIndexId && stopJob(speechIndexId)}
                   jump={(asset, at) => {
                     setPlaying(false);
@@ -6625,7 +8051,7 @@ function App() {
               ) : dialog === "speech" ? (
                 speech && speech.clip === clip ? <SpeechPanel key={speech.clip.id} label={speech.clip.label}
                   start={speech.clip.start} length={speech.clip.length} rate={speech.clip.rate} fps={project.fps}
-                  busy={activeJob || !!speech.running} result={speech} scan={scanSpeech} preview={previewSpeech}
+                  busy={!!speech.running} result={speech} scan={scanSpeech} preview={previewSpeech}
                   cancel={() => { if (speech.id) stopJob(speech.id); }}
                   applyCuts={(ranges, mode) => applySpeech(mode === "pauses" ? "Removed selected pauses" : "Cut marked words",
                     (timeline, item) => trimSpeech(timeline, item, ranges))}
@@ -6642,6 +8068,128 @@ function App() {
                     history.past.at(-1)?.automationEdits?.at(-1)?.id !== rootProject.automationEdits.at(-1)?.id &&
                     <button onClick={undo}>Revert latest logged edit</button>}
                 </div>
+              ) : dialog === "project-activity" ? (
+                <div className="editor-form">
+                  {rootProject.activity?.length ? [...rootProject.activity].reverse().map((entry) => <article className="job" key={entry.id}>
+                    <strong>{entry.summary}</strong><small>{entry.actor} · <time dateTime={entry.at}>{new Date(entry.at).toLocaleString()}</time></small>
+                  </article>) : <p className="quiet">Project edits will appear here.</p>}
+                </div>
+              ) : dialog === "project-fonts" ? (
+                <>
+                  <ProjectFonts fonts={rootProject.fonts ?? []} add={addProjectFont} remove={removeProjectFont} failures={fontFailures} />
+                  {notice && <p role="alert">{notice}</p>}
+                </>
+              ) : dialog === "camera-lut" && clip && !isLocked ? (
+                <div className="editor-form">
+                  {pluginAsset?.inputColor?.cameraLog && <strong>{pluginAsset.inputColor.cameraLog}</strong>}
+                  <label className="field"><span>Camera log to Rec.709 LUT (.cube)</span><input type="file" accept=".cube"
+                    onChange={async (event) => {
+                      const file = event.currentTarget.files?.[0];
+                      if (!file) return;
+                      if (file.size > 8 * 1024 * 1024) { setNotice("Choose a .cube file of up to 8 MB."); return; }
+                      try {
+                        const lut = readCube(await file.text());
+                        patchClip(clip.id, { effects: [...new Set(["input-lut", ...clip.effects])],
+                          frameInputs: { ...clip.frameInputs, "input-lut": { lut, amount: 1 } } }, false);
+                        setDialog(null);
+                      } catch (error) { setNotice(errorMessage(error)); }
+                    }} /></label>
+                  {notice && <p role="alert">{notice}</p>}
+                </div>
+              ) : dialog === "project-merge" ? (
+                <div className="editor-form">
+                  <p className="minor-copy">Compare your edits with the saved revision. Cutlane merges independent changes and lists edits that overlap.</p>
+                  {!!mergeConflicts.length && <div role="alert" className="error"><strong>Conflicting edits</strong>
+                    <ul>{mergeConflicts.slice(0, 25).map((conflict) => <li key={conflict}>{conflict}</li>)}</ul>
+                    {mergeConflicts.length > 25 && <p>{mergeConflicts.length - 25} more conflicts</p>}
+                  </div>}
+                  {notice && <p role="alert">{notice}</p>}
+                  <div className="property-tools">
+                    <button type="button" className="primary" disabled={!!busy || !saved || !projectRevision}
+                      onClick={() => void mergeAndSaveProject()}>{busy || "Compare and merge"}</button>
+                    <button type="button" disabled={!!busy} onClick={() => save(true, true)}>Save my edits as a copy</button>
+                  </div>
+                </div>
+              ) : dialog === "finishing-recipes" ? (
+                <div className="editor-form">
+                  <p className="minor-copy">Apply a look and grain to the selected clips, with letterbox and a whoosh on editable tracks.</p>
+                  <div className="property-tools">{(Object.keys(finishingRecipes) as FinishingRecipe[]).map((name) =>
+                    <button type="button" key={name} disabled={!!busy} onClick={() => applyFinish(name)}>{name}</button>)}</div>
+                  {notice && <p className="error" role="alert">{notice}</p>}
+                </div>
+              ) : dialog === "rich-title" && clip && !isLocked ? (
+                <RichTitleTools key={clip.id} clip={clip} apply={(patch) => {
+                  patchClip(clip.id, patch, false);
+                  setDialog(null);
+                }} />
+              ) : dialog === "lottie-artwork" ? (
+                <div className="editor-form">
+                  <label className="field"><span>Lottie JSON file</span><input type="file" accept=".json,application/json" disabled={!!busy}
+                    onChange={(event) => { const file = event.currentTarget.files?.[0]; if (file) void importLottieArtwork(file); }} /></label>
+                  {busy && <p role="status">{busy}</p>}
+                  {notice && <p role="alert">{notice}</p>}
+                </div>
+              ) : dialog === "svg-artwork" ? (
+                <div className="editor-form">
+                  <label className="field"><span>SVG file</span><input type="file" accept=".svg,image/svg+xml" disabled={!!busy}
+                    onChange={(event) => {
+                      const file = event.currentTarget.files?.[0];
+                      event.currentTarget.value = "";
+                      if (file) void importSvgArtwork(file);
+                    }} /></label>
+                  {busy && <p role="status">{busy}</p>}
+                  {!!notice && <p className="error" role="alert">{notice}</p>}
+                </div>
+              ) : dialog === "stabilization" && clip && pluginAsset ? (
+                <form className="editor-form" onSubmit={(event) => {
+                  event.preventDefault();
+                  const options = new FormData(event.currentTarget);
+                  void stabilizeSelected(clip, pluginAsset, Number(options.get("strength")), Number(options.get("crop")), Number(options.get("skew")));
+                }}>
+                  <label className="field"><span>Motion search</span><select name="strength" defaultValue="16">
+                    <option value="8">Small movement</option><option value="16">Medium movement</option><option value="32">Large movement</option>
+                  </select></label>
+                  <label className="field"><span>Edge crop</span><select name="crop" defaultValue="4">
+                    <option value="0">0%</option><option value="4">4%</option><option value="8">8%</option>
+                    <option value="12">12%</option><option value="16">16%</option>
+                  </select></label>
+                  <label className="field"><span>Rolling-shutter skew correction (°)</span>
+                    <input type="number" name="skew" defaultValue={0} min={-15} max={15} step={0.5} required /></label>
+                  <button className="primary" type="submit" disabled={!!busy || activeJob || isLocked}>{busy || "Stabilize clip"}</button>
+                  {!!notice && <p className="error" role="alert">{notice}</p>}
+                </form>
+              ) : dialog === "delivery-qc" ? (
+                <>
+                  <p className="quiet">Render a small proof of the current export range to measure black intervals, sampled luma levels and audio loudness.</p>
+                  <div className="export-details">
+                    <span>Delivery resolution</span><b>{invalidExportSize ? "Invalid dimensions" : `${outputSizes[0].width} × ${outputSizes[0].height}`}</b>
+                    <span>Delivery duration</span><b>{timecode(exportSeconds, Number(exportFps) || project.fps)}</b>
+                    <span>Media availability</span><b>{qcMissing.length ? `${qcMissing.length} missing` : "Ready"}</b>
+                  </div>
+                  {!!qcMissing.length && <ul>{qcMissing.map((asset) => <li key={asset.id}>{asset.name}</li>)}</ul>}
+                  <div className="job-actions">
+                    <button onClick={() => { setNotice(""); setDialog("export"); }}>Back to export</button>
+                    <button className="primary" disabled={!io.desktop || activeJob || !!busy || invalidExportSize || !!qcMissing.length ||
+                      !exportSeconds || (exportScope === "selected" && !exportSelection)} onClick={() => void runDeliveryQc()}>Run quality check</button>
+                    {qcJob?.state === "running" && <button onClick={() => stopJob(qcJob.id)}>Cancel proof</button>}
+                  </div>
+                  {(busy || (qcProof && !qcProof.report && !qcProof.error && (!qcJob || qcJob.state === "running" || qcJob.state === "done"))) &&
+                    <p role="status">{busy || (qcJob?.state === "done" ? "Analyzing proof" : `Rendering proof ${Math.round((qcJob?.progress ?? 0) * 100)}%`)}</p>}
+                  {(notice || qcProof?.error || qcJob?.state === "failed" || qcJob?.state === "canceled") &&
+                    <p role="alert" className="error">{notice || qcProof?.error || qcJob?.detail || "Proof canceled."}</p>}
+                  {qcProof?.report && <>
+                    <div className="export-details">
+                      <span>Integrated loudness</span><b>{qcProof.report.integratedLufs == null ? "Unavailable" : `${qcProof.report.integratedLufs} LUFS`}</b>
+                      <span>True peak</span><b>{qcProof.report.truePeakDb == null ? "Unavailable" : `${qcProof.report.truePeakDb} dBTP`}</b>
+                      <span>Sampled 8-bit luma</span><b>{qcProof.report.lumaMin == null ? "Unavailable" : `${qcProof.report.lumaMin}–${qcProof.report.lumaMax}`}</b>
+                      <span>Outside 16–235 luma range</span><b>{qcProof.report.lumaMin == null || qcProof.report.lumaMax == null ? "Unavailable" :
+                        qcProof.report.lumaMin < 16 || qcProof.report.lumaMax > 235 ? "Detected" : "Clear"}</b>
+                      <span>Black intervals ≥ 0.15 s</span><b>{qcProof.report.black.length}</b>
+                    </div>
+                    {!!qcProof.report.black.length && <ul>{qcProof.report.black.map(([start, end]) =>
+                      <li key={start}>{timecode(qcProof.start + start, qcProof.fps)} to {timecode(qcProof.start + end, qcProof.fps)}</li>)}</ul>}
+                  </>}
+                </>
               ) : dialog === "export" ? (
                 <>
                   {project.clips.some((item) => item.templateSlot && !item.assetId) &&
@@ -6653,7 +8201,7 @@ function App() {
                         exportScope === "marked" && range ? range.end - range.start : duration, project.fps)}
                     </b>
                   </div>
-                  {exportKind !== "still" && (range || selectedIds.size > 0) && (
+                  {exportKind !== "still" && exportMode !== "timelines" && (range || selectedIds.size > 0) && (
                     <label className="field">
                       <span>Range</span>
                       <Select aria-label="Export range" value={exportScope} onChange={setExportScope}>
@@ -6672,6 +8220,7 @@ function App() {
                     }}>
                       <option value="single">Single export</option>
                       <option value="batch">Multiple aspect ratios</option>
+                      <option value="timelines">Batch timelines and saved versions</option>
                       <option value="stems">Audio stems (WAV)</option>
                     </Select>
                   </label>
@@ -6688,6 +8237,22 @@ function App() {
                       ).map((id) => <option value={id} key={id}>{exportFormats[id].label}</option>)}
                     </Select>
                   </label>}
+                  {exportMode === "single" && <label className="field">
+                    <span>Social delivery preset</span>
+                    <Select aria-label="Social delivery preset" value={socialTarget} onChange={(value) => {
+                      setSocialTarget(value as SocialExportTarget | "");
+                      if (!value) return;
+                      setExportFormat("h264");
+                      setExportSize("vertical");
+                      setExportFps("30");
+                      setExportExtras((extras) => ({ ...extras, loudnessLufs: socialLoudnessTarget }));
+                    }}>
+                      <option value="">None</option>
+                      {Object.entries(socialPlatformNames).map(([key, name]) => <option key={key} value={key}>{name}</option>)}
+                    </Select>
+                  </label>}
+                  {exportMode === "timelines" && <TimelineBatch key={projectPath ?? "draft"} project={rootProject} path={projectPath}
+                    value={batchTimelines} onChange={setBatchTimelines} />}
                   {exportMode === "batch" && <fieldset className="export-variants">
                     <legend>Aspect ratios</legend>
                     {(Object.keys(exportVariants) as ExportVariant[]).map((variant) => {
@@ -6737,6 +8302,16 @@ function App() {
                           .map((fps) => <option key={fps} value={fps}>{fps} fps</option>)}
                       </Select>
                     </label>}
+                    {exportKind === "video" && <label className="field">
+                      <span>Frame rate conversion</span>
+                      <Select aria-label="Frame rate conversion" value={exportExtras.frameConversion ?? "standard"} onChange={(value) =>
+                        setExportExtras((extras) => ({ ...extras, frameConversion: value as DeliveryExtras["frameConversion"] }))}>
+                        <option value="standard">Standard</option>
+                        <option value="frameBlend">Frame blend for slower footage</option>
+                        <option value="opticalFlow">Optical flow for slower footage</option>
+                        <option value="inverseTelecine">Remove 3:2 pulldown from 29.97 fps footage</option>
+                      </Select>
+                    </label>}
                   </>}
                   {exportKind !== "still" && exportFormat !== "gif" && exportFormat !== "apng" && exportFormat !== "wav" &&
                     <label className="field">
@@ -6766,7 +8341,8 @@ function App() {
                       setExportQuality(item.quality); setExportWidth(item.width); setExportHeight(item.height); setExportBitrate(item.bitrate);
                       setExportSizeMb(item.maxSizeMb ?? "");
                     }} />}
-                  {exportKind !== "audio" && <ReviewExport extras={exportExtras} metadata={exportKind === "video"} change={setExportExtras} />}
+                  {exportKind !== "audio" && <ReviewExport extras={exportExtras} metadata={exportKind === "video"}
+                    broadcast={["prores", "prores4444", "dnxhr"].includes(exportFormat)} change={setExportExtras} />}
                   {exportMode !== "stems" && (exportKind === "audio" || exportKind === "video") && <label className="field">
                     <span>Audio loudness target</span>
                     <Select aria-label="Audio loudness target" value={String(exportExtras.loudnessLufs ?? "")} onChange={(value) =>
@@ -6777,26 +8353,62 @@ function App() {
                       <option value="-23">EBU broadcast · −23 LUFS</option>
                     </Select>
                   </label>}
-                  {exportMode !== "stems" && !invalidBitrate && (advancedBitrate !== undefined || exportKind === "audio") && (() => {
-                    const seconds = exportSelection ? durationOf(exportSelection) :
-                      exportScope === "marked" && range ? range.end - range.start : duration;
-                    const audioRate = exportFormat === "wav" ? 1536 : exportQuality === "high" ? 320 : exportQuality === "fast" ? 128 : 192;
-                    const kbps = advancedBitrate === undefined ? audioRate : advancedBitrate + (["webm", "webmalpha"].includes(exportFormat) ? 128 : 192);
-                    const mb = Math.max(0.01, seconds * kbps * (exportMode === "batch" ? variants.length : 1) / 8000);
-                    return <small className="minor-copy">Estimated size · {mb.toFixed(mb < 100 ? 1 : 0)} MB</small>;
+                  {exportMode !== "stems" && (exportKind === "video" || exportFormat === "wav") && <label className="field">
+                    <span>Output audio channels</span>
+                    <Select aria-label="Output audio channels" value={exportExtras.surround ? "5.1" : "stereo"} onChange={(value) =>
+                      setExportExtras((extras) => ({ ...extras, surround: value === "5.1" }))}>
+                      <option value="stereo">Stereo</option>
+                      <option value="5.1">5.1 surround</option>
+                    </Select>
+                  </label>}
+                  {exportMode !== "stems" && exportMode !== "timelines" && displayedEstimate !== undefined && (() => {
+                    const mb = displayedEstimate / 1_000_000;
+                    return <small className="minor-copy">{exactSizeEstimate === undefined ? "Approximate size" : "Estimated size"} · {mb.toFixed(mb < 100 ? 1 : 0)} MB</small>;
+                  })()}
+                  {exportMode === "single" && socialTarget && (() => {
+                    const spec = socialUploadSpecs[socialTarget];
+                    const warnings = checkSocialExport(socialTarget, {
+                      ...resolveExportSize(exportSize, project, exportWidth, exportHeight),
+                      seconds: exportSeconds, fps: Number(exportFps) || project.fps, format: exportFormat,
+                      estimatedBytes: displayedEstimate, maxSizeBytes,
+                      loudness: measuredExport?.report?.integrated, loudnessTarget: exportExtras.loudnessLufs,
+                    });
+                    return <div className="export-options" aria-label="Social delivery checks">
+                      <a href={spec.guide} target="_blank" rel="noreferrer">{socialPlatformNames[socialTarget]} upload guidance</a>
+                      {warnings.length > 0 && <ul role="status" className="minor-copy">
+                        {warnings.map((warning) => <li key={warning}>{warning}</li>)}
+                      </ul>}
+                      {displayedEstimate === undefined && maxSizeBytes === undefined && <p className="minor-copy">
+                        Set a bitrate or maximum size to check the {spec.maxBytes / 1_000_000_000} GB upload limit.
+                      </p>}
+                      {io.desktop && (exportKind === "video" || exportKind === "audio") &&
+                        <button type="button" disabled={measuringLoudness || !!activeJob || !exportSeconds}
+                          onClick={() => void measureLoudness(exportSource, markedExportRange)}>
+                          {measuringLoudness ? "Measuring…" : "Measure export range loudness"}
+                        </button>}
+                      {measuredExport?.report?.integrated != null && <p className="minor-copy">
+                        Mix before export normalization · {measuredExport.report.integrated.toFixed(1)} LUFS
+                      </p>}
+                      {measuredExport?.error && <p className="error">{measuredExport.error}</p>}
+                    </div>;
                   })()}
                   {invalidBitrate && <p className="error">Enter a bitrate from 100 to 100,000 kb/s.</p>}
                   {invalidSizeLimit && <p className="error">Enter a file size from 0.1 to 100,000 MB.</p>}
                   {invalidExportSize && <p className="error">Enter even dimensions between 240 and 3840 pixels.</p>}
                   {!!notice && <p className="error">{notice}</p>}
+                  {exportMode === "single" && (exportKind === "video" || exportKind === "sequence") &&
+                    <button type="button" className="wide" disabled={!io.desktop || !!busy || !exportSeconds}
+                      onClick={() => { setNotice(""); setDialog("delivery-qc"); }}>Check delivery quality</button>}
                   {exportMode === "single" && <button type="button" className="wide"
                     disabled={!!busy || invalidBitrate || invalidExportSize || invalidSizeLimit} onClick={() => void exportVideo(true)}>Add to export queue</button>}
                   <button
                     className="primary wide"
-                    disabled={!!busy || activeJob || !!queuedRunning || invalidBitrate || invalidExportSize || invalidSizeLimit || (exportMode === "batch" && !variants.length)}
+                    disabled={!!busy || activeJob || !!queuedRunning || invalidBitrate || invalidExportSize || invalidSizeLimit ||
+                      (exportMode === "batch" && !variants.length) || (exportMode === "timelines" && !batchTimelines.length)}
                     onClick={() => void exportVideo()}
                   >
-                    <Download size={16} /> {exportMode !== "single" || exportKind === "sequence" ? "Choose folder and export" : "Choose destination and export"}
+                    <Download size={16} /> {exportMode === "timelines" ? "Choose folder and queue batch" :
+                      exportMode !== "single" || exportKind === "sequence" ? "Choose folder and export" : "Choose destination and export"}
                   </button>
                 </>
               ) : (
@@ -6804,9 +8416,15 @@ function App() {
                   {!jobs.length && !exportQueue.length && !queuedRunning && (
                     <p className="quiet">No background jobs.</p>
                   )}
+                  {io.desktop && <div className="job-actions">
+                    <button type="button" aria-pressed={queuePaused} onClick={() => setQueuePaused((value) => !value)}>
+                      {queuePaused ? "Resume queue" : "Pause queue"}
+                    </button>
+                  </div>}
                   {exportQueue.map((item, index) => (
                     <article className="job" key={item.id}>
-                      <div><strong>{item.name}</strong><small>Queued</small></div>
+                      <div><strong>{item.name}</strong><small>{item.readyAt && item.readyAt > Date.now()
+                        ? `Scheduled for ${new Date(item.readyAt).toLocaleTimeString()}` : "Queued"}</small></div>
                       <div className="job-actions">
                         <button disabled={index === 0} onClick={() => setExportQueue((items) => {
                           const next = [...items];
@@ -6818,10 +8436,11 @@ function App() {
                           [next[index + 1], next[index]] = [next[index], next[index + 1]];
                           return next;
                         })}>Move down</button>
-                        <button onClick={() => {
-                          setExportQueue((items) => items.filter((entry) => entry.id !== item.id));
-                          void io.releaseExportDestination(item.id).catch((error) => setNotice(errorMessage(error)));
-                        }}>Remove</button>
+                        <button onClick={() => setExportQueue((items) => items.map((entry) => entry.id === item.id
+                          ? { ...entry, readyAt: entry.readyAt ? undefined : Date.now() + 300_000 } : entry))}>
+                          {item.readyAt ? "Run when ready" : "Delay 5 minutes"}
+                        </button>
+                        <button onClick={() => stopJob(item.id)}>Remove</button>
                       </div>
                     </article>
                   ))}
@@ -6831,24 +8450,32 @@ function App() {
                         <strong>{job.name}</strong>
                         <small>
                           {job.state === "running"
-                            ? `${Math.round(job.progress * 100)}%`
+                            ? job.canCancel === false ? "Running" : `${Math.round(job.progress * 100)}%`
                             : job.state}
                         </small>
                       </div>
-                      <progress value={job.progress} max={1} />
+                      <progress value={job.state === "running" && job.canCancel === false ? undefined : job.progress} max={1} />
                       {job.state === "running" && job.eta !== undefined && job.eta > 0 &&
                         <small>{`About ${job.eta >= 60 ? `${Math.ceil(job.eta / 60)} min` : `${job.eta} s`} remaining`}</small>}
                       {job.deliverable && <div className="job-actions">
                         <button onClick={() => void io.openExportOutput(job.id, true).catch((error) => setNotice(errorMessage(error)))}>Open folder</button>
                         {job.deliverable === "file" && <button onClick={() => void io.openExportOutput(job.id, false)
                           .catch((error) => setNotice(errorMessage(error)))}>Open file</button>}
+                        {job.deliverable === "file" && <button type="button" disabled={!!busy} onClick={() => void withBusy("Preparing export playback", async () => {
+                          const media = await io.previewExportOutput(job.id);
+                          setExportPlayback(media); setDialog("export-playback");
+                        })}>Preview file</button>}
+                        {job.deliverable === "file" && <button type="button" onClick={() => { setReviewExport(job.id); setDialog("review-share"); }}>Review links</button>}
+                        {job.deliverable === "file" && <button onClick={() => void io.copyExportForSharing(job.id)
+                          .then(() => setNotice("Export copied. Paste the file into a chat or email."))
+                          .catch((error) => setNotice(errorMessage(error)))}>Copy file to share</button>}
                       </div>}
                       {job.detail && (
                         <p className={job.state === "failed" ? "error" : ""}>
                           {job.detail}
                         </p>
                       )}
-                      {job.state === "running" && (
+                      {job.state === "running" && job.canCancel !== false && (
                         <button
                           onClick={() => stopJob(job.id)}
                         >

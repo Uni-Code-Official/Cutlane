@@ -1,4 +1,11 @@
 {
+  "recipe-grain": {"name": "Recipe film grain", "css": "", "filters": [], "frame": "recipegrain"},
+  "luma-key": {"name": "Luma key", "css": "", "filters": [], "frame": "lumakey"},
+  "difference-key": {"name": "Difference key", "css": "", "filters": [], "frame": "differencekey", "frameMap": "asset"},
+  "track-matte": {"name": "Track matte", "css": "", "filters": [], "frame": "trackmatte"},
+  "secondary-grade": {"name": "Secondary HSL grade", "css": "", "filters": [], "frame": "hslgrade"},
+  "input-lut": {"name": "Input LUT", "css": "", "filters": [], "frame": "lut"},
+  "output-lut": {"name": "Output LUT", "css": "", "filters": [], "frame": "lut"},
   "e002": {"name": "Teal & Orange", "filters": ["colorbalance=rs=-.15:gs=.045:bs=.12:rh=.10:gh=.023:bh=-.12:pl=1"], "css": "saturate(1.18) sepia(.16)"},
   "e006": {"name": "Cross-Process", "filters": ["curves=preset=cross_process"], "css": "contrast(1.19) saturate(1.23) hue-rotate(9deg)"},
   "e009": {"name": "Duotone", "filters": ["pseudocolor=index=0:c0='val':c1='96+val*0.18':c2='161-val*0.12'"], "css": "grayscale(1) sepia(.65) hue-rotate(170deg)"},

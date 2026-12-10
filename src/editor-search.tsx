@@ -50,7 +50,10 @@ export function EditorSearch({ entries, index = false }: { entries: SearchEntry[
           value={query} onChange={(event) => { setQuery(event.currentTarget.value); setHighlight(0); }}
           onKeyDown={(event) => {
             if (event.nativeEvent.isComposing || !rows.length) return;
-            if (event.key === "ArrowDown" || event.key === "ArrowUp") {
+            if (event.key === "PageDown" || event.key === "PageUp") {
+              event.preventDefault();
+              setHighlight(Math.max(0, Math.min(rows.length - 1, active + (event.key === "PageDown" ? 10 : -10))));
+            } else if (event.key === "ArrowDown" || event.key === "ArrowUp") {
               event.preventDefault();
               setHighlight((active + (event.key === "ArrowDown" ? 1 : -1) + rows.length) % rows.length);
             } else if (event.key === "Enter") {
@@ -74,7 +77,7 @@ export function EditorSearch({ entries, index = false }: { entries: SearchEntry[
         aria-selected={i === active} tabIndex={-1} onMouseMove={() => setHighlight(i)} onClick={item.run}>
         <span title={item.label}>{item.label}</span><small>{item.category}{item.timeline ? ` · ${item.timeline}` : ""}</small>{item.detail && <kbd>{item.detail}</kbd>}
       </button>)}
-      {!rows.length && <p className="minor-copy">{query ? "No matches." : "No entries match these filters."}</p>}
+      {!rows.length && <p role="status" className="minor-copy">{query ? "No matches." : "No entries match these filters."}</p>}
     </div>
     {results.length > rows.length && <small className="minor-copy">Showing {rows.length} of {results.length}. Search to narrow results.</small>}
   </div>;

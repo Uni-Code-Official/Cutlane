@@ -24,6 +24,8 @@ An asset’s optional `transcript` stores recognized text with source-relative `
 
 Full source speech indexes can also store `transcriptWords` with source-relative word timings and a `speechIndexed` flag. Source speech search jumps to the word timing when available.
 
+A plain title’s optional `textVisual.autoFit` stores `width` and `height` percentages of the canvas. The preview and desktop title renderer wrap the text and fit it to those bounds. A grade on an effect clip applies to the picture underneath that clip for its timeline span.
+
 A title’s optional `textStyleId` links to a named style. The editor also writes the resolved appearance onto the clip for rendering. An effect clip’s optional `letterbox` specifies a 2.39 or 1.85 target aspect and a fade duration in seconds.
 
 Captured media assets can store `recordingKind` (`microphone`, `webcam`, or `screen`) for the take picker. Built-in sound and music assets can store `stockSound` for reuse. Both use ordinary source file paths, so Collect project copies them with the rest of the media. A transition with `whoosh: true` plays the built-in audio effect at its boundary and routes it to the effects bus.

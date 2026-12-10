@@ -1,11 +1,15 @@
 import { useState } from "react";
 import { Select } from "./select";
 import { trimModes, type TrimMode } from "./editor-tools";
+import { TrimViewers } from "./trim-viewers";
+import type { Project } from "./model";
 
-export function TrimControls({ count, apply }: {
-  count: number;
+export function TrimControls({ project, selection, apply }: {
+  project: Project;
+  selection: ReadonlySet<string>;
   apply: (mode: TrimMode, frames: number) => void;
 }) {
+  const count = selection.size;
   const [mode, setMode] = useState<TrimMode>("ripple-tail");
   const [frames, setFrames] = useState("1");
   const [notice, setNotice] = useState("");
@@ -21,9 +25,15 @@ export function TrimControls({ count, apply }: {
         {Object.entries(trimModes).map(([value, label]) => <option key={value} value={value}>{label}</option>)}
       </Select>
     </label>
+    <TrimViewers project={project} selection={selection} mode={mode} frames={Number(frames)} />
     <label className="field"><span>Offset (frames)</span>
       <input type="number" step={1} required value={frames} onChange={(event) => setFrames(event.target.value)} />
     </label>
+    <div className="job-actions">
+      <button type="button" onClick={() => setFrames(String((Number(frames) || 0) - 1))}>−1 frame</button>
+      <button type="button" onClick={() => setFrames("0")}>Reset offset</button>
+      <button type="button" onClick={() => setFrames(String((Number(frames) || 0) + 1))}>+1 frame</button>
+    </div>
     {notice && <p className="error" role="alert">{notice}</p>}
     <button className="primary" type="submit" disabled={!count || !Number(frames)}>Trim {count} {count === 1 ? "clip" : "clips"}</button>
   </form>;

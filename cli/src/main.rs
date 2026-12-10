@@ -4,6 +4,7 @@ mod media;
 #[allow(dead_code)]
 #[path = "../../src-tauri/src/project_file.rs"]
 mod project_file;
+mod resume;
 
 use media::{DeliveryExtras, ExportFormat, ExportOptions, ExportRange, Ffmpeg};
 use serde::Deserialize;
@@ -113,7 +114,7 @@ fn render(tools: &Ffmpeg, job: RenderJob, base: &Path) -> Result<()> {
     if destination.exists() && !job.overwrite {
         return Err(format!("{} already exists. Choose another path or enable overwrite.", destination.display()));
     }
-    if format.picture() && !media::title_frame_plan(&project, job.range).is_empty() {
+    if format.picture() && !media::title_frame_plan_for_native_export(&project, job.range, format.video() && job.extras.embedded_subtitles).is_empty() {
         return Err("This timeline uses browser-rendered titles or effects. Export it from the Cutlane desktop app.".into());
     }
     let quality = job.quality.as_deref().unwrap_or("balanced");
@@ -131,7 +132,7 @@ fn render(tools: &Ffmpeg, job: RenderJob, base: &Path) -> Result<()> {
     Ok(())
 }
 
-const USAGE: &str = "cutlane-render render <project.cutlane> <output>\ncutlane-render batch <jobs.json>";
+const USAGE: &str = "cutlane-render render <project.cutlane> <output>\ncutlane-render resume <project.cutlane> <output.mp4> <chunk-seconds>\ncutlane-render batch <jobs.json>";
 
 fn run() -> Result<()> {
     let args: Vec<OsString> = std::env::args_os().skip(1).collect();
@@ -143,6 +144,10 @@ fn run() -> Result<()> {
             range: None, bitrate: None, slots: HashMap::new(), texts: HashMap::new(),
             extras: DeliveryExtras::default(), overwrite: false,
         }, &directory),
+        [mode, project, output, seconds] if mode == "resume" => {
+            let seconds = seconds.to_str().and_then(|value| value.parse().ok()).ok_or("Enter a chunk size in seconds.")?;
+            resume::render(&tools, &directory.join(project), &directory.join(output), seconds)
+        }
         [mode, path] if mode == "batch" => {
             let path = directory.join(path);
             let file = fs::File::open(&path).map_err(media::str_error)?;

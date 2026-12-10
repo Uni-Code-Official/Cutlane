@@ -1,6 +1,9 @@
 import type { CSSProperties } from "react";
 import type { Key } from "./model";
 import { validTitleAnimation, type TitleAnimation } from "./title-motion";
+import { validRichTitle, type RichTitle } from "./rich-title";
+import { customFont, faceName, type FontChoice } from "./project-fonts";
+import type { LottieGraphic } from "./lottie-graphic";
 
 export const textStyles = [
   "stroke", "shadow", "sticker", "neon", "extrude", "rgb", "raised", "inset", "glow", "underline",
@@ -11,10 +14,15 @@ const titleMasks = ["diagonal", "left", "right", "up", "down", "iris", "erase", 
 
 export type TextVisual = {
   animation?: TitleAnimation;
+  svg?: string;
+  lottie?: LottieGraphic;
+  svgDraw?: number;
+  rich?: RichTitle;
+  autoFit?: { width: number; height: number };
   style?: (typeof textStyles)[number];
   layout?: "headline";
   align?: "left" | "center" | "right";
-  font?: "mono" | "sans" | "serif";
+  font?: FontChoice;
   plate?: string;
   boxColor?: string;
   reveal?: (typeof textReveals)[number];
@@ -27,8 +35,11 @@ export type TextVisual = {
 };
 
 export function titleFont(font: TextVisual["font"]) {
-  return font === "mono" ? "'Cascadia Mono', Consolas, monospace" : font === "serif"
-    ? "Georgia, 'Times New Roman', serif" : "'Segoe UI', Arial, sans-serif";
+  const fallback = "'Nirmala UI', 'Leelawadee UI', 'Yu Gothic UI', 'Microsoft YaHei UI', 'Malgun Gothic', 'Segoe UI Emoji', 'Noto Color Emoji'";
+  const id = customFont(font);
+  if (id) return `'${faceName(id)}', ${fallback}, sans-serif`;
+  return font === "mono" ? `'Cascadia Mono', Consolas, ${fallback}, monospace` : font === "serif"
+    ? `Georgia, 'Times New Roman', ${fallback}, serif` : `'Segoe UI', Arial, ${fallback}, sans-serif`;
 }
 
 export function textParts(content: string, reveal: TextVisual["reveal"]) {
@@ -74,10 +85,16 @@ export function validTextVisual(value: unknown): value is TextVisual {
   const variant = value as TextVisual;
   const color = (input?: string) => input === undefined || /^#[0-9a-f]{6}$/i.test(input);
   return (variant.style === undefined || textStyles.includes(variant.style))
+    && (variant.rich === undefined || validRichTitle(variant.rich))
+    && (variant.svg === undefined || typeof variant.svg === "string" && variant.svg.length <= 450_000)
+    && (variant.svgDraw === undefined || Number.isFinite(variant.svgDraw) && variant.svgDraw >= 0 && variant.svgDraw <= 8)
     && (variant.animation === undefined || validTitleAnimation(variant.animation))
+    && (variant.autoFit === undefined || (!!variant.autoFit && Number.isFinite(variant.autoFit.width) &&
+      variant.autoFit.width >= 15 && variant.autoFit.width <= 100 && Number.isFinite(variant.autoFit.height) &&
+      variant.autoFit.height >= 5 && variant.autoFit.height <= 100))
     && (variant.layout === undefined || variant.layout === "headline")
-    && (variant.align === undefined || variant.align === "left")
-    && (variant.font === undefined || variant.font === "mono" || variant.font === "sans")
+    && (variant.align === undefined || ["left", "center", "right"].includes(variant.align))
+    && (variant.font === undefined || ["mono", "sans", "serif"].includes(variant.font))
     && color(variant.plate) && color(variant.boxColor)
     && (variant.mask === undefined || titleMasks.includes(variant.mask))
     && (variant.axis === undefined || variant.axis === "width" || variant.axis === "height")

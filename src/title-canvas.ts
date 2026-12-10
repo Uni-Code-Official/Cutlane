@@ -1,9 +1,12 @@
+import { paintFittedTitle } from "./fitted-title";
 import { paintAnimatedBackground } from "./animated-background";
 import { opacityAt, poseAt, type Clip } from "./model";
 import { easeTitle, orderIndex, titleAnimation, typingUnits, type Profile } from "./title-motion";
 import { drawTitleTrace } from "./title-traces";
 import { titleFont } from "./preset-text";
 import { paintOriginalTitle } from "./original-title";
+import { paintVector } from "./vector-shapes";
+import { complexTitle, paintRichTitle } from "./rich-title";
 
 export type CanvasContext = CanvasRenderingContext2D | OffscreenCanvasRenderingContext2D;
 export type TitleTiming = { previous?: string; beats?: number[] };
@@ -97,6 +100,15 @@ function intersect(ctx: CanvasContext, x: number, y: number, w: number, h: numbe
 
 export function paintAdvancedTitle(ctx: CanvasContext, clip: Clip, time: number, timing: TitleTiming = {}) {
   const settings = clip.textVisual?.animation;
+  if (!settings && clip.textVisual?.autoFit) {
+    if (clip.textVisual.rich) paintRichTitle(ctx, clip, time);
+    else paintFittedTitle(ctx, clip, time);
+    return;
+  }
+  if (clip.textVisual?.rich || (!settings && complexTitle(clip.text ?? clip.label))) {
+    paintRichTitle(ctx, clip, time);
+    return;
+  }
   const profile = titleAnimation(settings?.id);
   if (!settings || profile?.renderer !== "canvas") return;
   const text = (clip.text ?? clip.label).slice(0,1000);
@@ -126,6 +138,18 @@ export function paintAdvancedTitle(ctx: CanvasContext, clip: Clip, time: number,
   const family = id === 96 ? "'Segoe Script', 'Lucida Handwriting', cursive"
     : titleFont(clip.textVisual?.font);
   const useFont = (fontSize: number) => { ctx.font = `650 ${fontSize}px ${family}`; };
+  if (settings.id === "vector-shape") {
+    const ratio = clamp((time - delay) * speed / profile.seconds);
+    const entrance = 1 - (1 - ratio) ** 3 * strength;
+    ctx.save();
+    ctx.translate(width * (.5 + pose.x / 100), height * (.5 + pose.y / 100));
+    ctx.rotate(pose.rotation * PI / 180);
+    ctx.scale(pose.scale / 100, pose.scale / 100);
+    ctx.globalAlpha = opacityAt(clip, time);
+    paintVector(ctx, opts, ink, clamp(entrance), clamp(time / Math.max(.001, clip.length)));
+    ctx.restore();
+    return;
+  }
   if (settings.id === "animated-background") {
     paintAnimatedBackground(ctx, s("mode"), time, n("period"), accent, opacityAt(clip, time));
     return;

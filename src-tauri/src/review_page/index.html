@@ -1,0 +1,27 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>Cutlane Review</title>
+    <link rel="stylesheet" href="review.css">
+    <script src="review.js" defer></script>
+  </head>
+  <body>
+    <main>
+      <header><span>Cutlane Review</span><span id="role"></span></header>
+      <h1 id="title">Video review</h1>
+      <video id="movie" src="preview.mp4" controls playsinline preload="metadata" aria-label="Review video"></video>
+      <section aria-labelledby="comments-title">
+        <div class="section-head"><h2 id="comments-title">Comments</h2><button id="refresh" type="button">Refresh</button></div>
+        <form id="new-note" hidden>
+          <label>Your name<input id="author" name="author" maxlength="80" required></label>
+          <label>Comment at <time id="clock">0:00</time><textarea id="comment" name="text" rows="3" maxlength="1000" required></textarea></label>
+          <button type="submit">Add comment at playhead</button>
+        </form>
+        <p id="status" role="status" aria-live="polite"></p>
+        <ul id="notes"></ul>
+      </section>
+    </main>
+  </body>
+</html>

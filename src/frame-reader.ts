@@ -1,10 +1,14 @@
 import { styleSourceTime } from "./effect-styles";
+import { paintShutterBlur } from "./shutter-blur";
+import { cornerPinAt } from "./corner-pin";
+import { createCornerPinPainter } from "./corner-pin-preview";
+import { applyMaskPixels } from "./mask";
 import type { ProgramAudio } from "./timeline-signal";
 import { createClipMotionPainter, motionSourceTime } from "./clip-motion";
 import { mediaUrl } from "./desktop";
+import { poseAt, type Asset, type Clip, type RenderClip, type SourceCrop } from "./model";
 import { paintChroma } from "./chroma";
 import { frameClock, frameHistoryNeeded, frameType, paintFrameEffects, resetMemory } from "./frame-effects";
-import type { Asset, Clip, SourceCrop } from "./model";
 
 type Context = CanvasRenderingContext2D | OffscreenCanvasRenderingContext2D;
 
@@ -77,7 +81,7 @@ function draw(ctx: Context, picture: HTMLImageElement | HTMLVideoElement | HTMLC
   paint((w-iw*scale)/2,(h-ih*scale)/2,iw*scale,ih*scale);
 }
 
-export function makeFrameReader(asset: Asset, assets: Asset[], width: number, height: number, fps: number, size: number) {
+export function makeFrameReader(asset: Asset, assets: Asset[], width: number, height: number, fps: number, size: number, preview = false) {
   const abort = new AbortController();
   const primary = reader(asset,abort.signal);
   const mapReaders = new Map<string,ReturnType<typeof reader>>();
@@ -90,8 +94,14 @@ export function makeFrameReader(asset: Asset, assets: Asset[], width: number, he
   map.width = picture.width; map.height = picture.height;
   const mapContext = map.getContext("2d",{willReadFrequently:true})!;
   const keyed = document.createElement("canvas");
+  const matteLayer = document.createElement("canvas");
+  matteLayer.width = map.width;
+  matteLayer.height = map.height;
+  const matteContext = matteLayer.getContext("2d")!;
   let memory = resetMemory();
   const paintMotion = createClipMotionPainter();
+  let shutterBuffer: HTMLCanvasElement | undefined;
+  let pin: ReturnType<typeof createCornerPinPainter> | undefined;
 
   async function drawSource(clip: Clip, ids: string[], time: number, reduced:boolean) {
     const motionTime=reduced?time:motionSourceTime(clip.motions,time,clip.length,fps);
@@ -107,10 +117,10 @@ export function makeFrameReader(asset: Asset, assets: Asset[], width: number, he
 
   return {
     picture,
-    async paint(clip: Clip, time: number, prepareHistory = false, audio?:ProgramAudio, reduced=false) {
+    async paint(clip: Clip, time: number, prepareHistory = false, audio?:ProgramAudio, reduced=false, matte?: RenderClip) {
       const ids = clip.effects.filter(frameType);
       const mapEntries:[string,string|undefined][] = [
-        ...ids.map((id):[string,string|undefined]=>[id,clip.frameInputs?.[id]?.asset]),
+        ...ids.map((id):[string,string|undefined]=>[id,id === "track-matte" ? matte?.clip.assetId : clip.frameInputs?.[id]?.asset]),
         ...(clip.motions ?? []).map((motion):[string,string|undefined]=>[motion.id,motion.asset]),
       ];
       const activeAssets = new Set(mapEntries.map(([,asset])=>asset));
@@ -134,17 +144,62 @@ export function makeFrameReader(asset: Asset, assets: Asset[], width: number, he
         if (!auxiliary) continue;
         let input = mapReaders.get(auxiliary.id);
         if (!input) { input=reader(auxiliary,abort.signal); mapReaders.set(auxiliary.id,input); }
-        await input.seek(time);
-        draw(mapContext,input.source,"stretch");
+        if (id === "track-matte" && matte) {
+          const at = clip.start + time;
+          if (at < matte.from || at >= matte.to) continue;
+          const source = matte.clip;
+          const local = Math.max(0, Math.min(source.length, at - source.start));
+          await input.seek(source.source + local * source.rate);
+          let picture: HTMLCanvasElement | HTMLImageElement | HTMLVideoElement = input.source;
+          if (source.chromaKey) {
+            paintChroma(keyed, input.source, source.chromaKey, size);
+            picture = keyed;
+          }
+          draw(matteContext, picture, source.fit, source.sourceCrop);
+          const pose = poseAt(source, local);
+          const cell = source.layoutCell;
+          const scale = pose.scale / 100;
+          mapContext.clearRect(0, 0, map.width, map.height);
+          mapContext.save();
+          mapContext.globalAlpha = Math.max(0, Math.min(1, pose.opacity / 100));
+          mapContext.translate(map.width * ((cell ? cell.x + cell.width / 2 : 50) + pose.x) / 100,
+            map.height * ((cell ? cell.y + cell.height / 2 : 50) + pose.y) / 100);
+          mapContext.rotate(pose.rotation * Math.PI / 180);
+          mapContext.scale(scale * (source.flipX ? -1 : 1) * (cell?.width ?? 100) / 100,
+            scale * (source.flipY ? -1 : 1) * (cell?.height ?? 100) / 100);
+          mapContext.drawImage(matteLayer, -map.width / 2, -map.height / 2);
+          mapContext.restore();
+        } else {
+          await input.seek(time);
+          draw(mapContext,input.source,"stretch");
+        }
         maps.set(id,mapContext.getImageData(0,0,map.width,map.height));
       }
       if (ids.length) paintFrameEffects(context,ids,clip.frameInputs,maps,time,memory,fps,audio);
       if (clip.motions?.length) paintMotion(context,clip.motions,time,clip.length,fps,clip.masks,maps,reduced);
+      if (clip.shutterAngle && clip.keys.length) {
+        shutterBuffer ??= document.createElement("canvas");
+        paintShutterBlur(context, shutterBuffer, clip, time, fps);
+      }
+      if (preview && clip.cornerPin?.length) {
+        pin ??= createCornerPinPainter();
+        if (clip.masks?.length) applyMaskPixels(context, clip.masks, time);
+        pin.paint(context, cornerPinAt(clip.cornerPin, time));
+      }
     },
     dispose() {
       abort.abort();
       primary.dispose();
       for (const input of mapReaders.values()) input.dispose();
+      if (shutterBuffer) shutterBuffer.width = 0;
+      pin?.dispose();
     },
   };
+}
+
+export function resolveTrackMatte(clip: Clip, entry: RenderClip, layers: RenderClip[]) {
+  const id = clip.frameInputs?.["track-matte"]?.matteClip;
+  if (!id || !clip.effects.includes("track-matte")) return undefined;
+  return layers.find((layer) => layer.clip.id === id && layer.track.kind === "video" &&
+    layer.groups.length === entry.groups.length && layer.groups.every((group, i) => group.id === entry.groups[i].id));
 }

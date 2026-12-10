@@ -5,6 +5,10 @@ mod editor;
 #[cfg(target_os = "windows")]
 mod project_file;
 #[cfg(target_os = "windows")]
+mod review_share;
+#[cfg(target_os = "windows")]
+mod phone_import;
+#[cfg(target_os = "windows")]
 mod silence;
 #[cfg(target_os = "windows")]
 mod cutout;
@@ -47,6 +51,8 @@ mod windows {
     }
 
     extern "C" {
+        #[cfg(test)]
+        fn editor_view_warp_check() -> u32;
         fn editor_view_create(parent: *mut c_void) -> *mut c_void;
         fn editor_view_layout(view: *mut c_void, x: i32, y: i32, width: i32, height: i32) -> i32;
         fn editor_view_toggle(view: *mut c_void) -> i32;
@@ -144,10 +150,17 @@ mod windows {
         .await
     }
 
+    #[test]
+    fn warp_draws_and_reads_back_the_native_preview_shader() {
+        let result = unsafe { editor_view_warp_check() };
+        assert_eq!(result, 0, "WARP preview failed with HRESULT 0x{result:08x}");
+    }
+
     pub fn run() {
         tauri::Builder::default()
             .manage(HostView::default())
             .manage(crate::editor::EditorJobs::default())
+            .manage(crate::review_share::ReviewShare::default())
             .manage(crate::editor::TitleExports::default())
             .invoke_handler(tauri::generate_handler![
                 layout_view,
@@ -156,8 +169,17 @@ mod windows {
                 crate::editor::import_media,
                 crate::editor::import_media_folder,
                 crate::editor::copy_verified_media,
+                crate::editor::list_import_phones,
+                crate::editor::import_phone_media,
+                crate::editor::choose_shared_library,
+                crate::editor::publish_shared_media,
+                crate::editor::sync_shared_media,
                 crate::editor::missing_media,
                 crate::editor::cache_size,
+                crate::editor::project_cache,
+                crate::editor::system_sample,
+                crate::editor::gpu_sample,
+                crate::editor::media_cache_location,
                 crate::editor::set_local_only,
                 crate::editor::relink_folder,
                 crate::editor::collect_project,
@@ -166,8 +188,12 @@ mod windows {
                 crate::editor::open_project_version,
                 crate::editor::save_subtitles,
                 crate::editor::freeze_source_frame,
+                crate::editor::stabilize_clip_range,
+                crate::editor::reverse_media_range,
                 crate::editor::save_recording,
                 crate::editor::save_stock_audio,
+                crate::editor::import_bundled_gif,
+                crate::editor::load_recipe_sound,
                 crate::editor::import_paths,
                 crate::editor::relink_asset,
                 crate::editor::save_project,
@@ -176,8 +202,18 @@ mod windows {
                 crate::editor::recover_project,
                 crate::editor::start_export,
                 crate::editor::reserve_export_destination,
+                crate::editor::reserve_export_list,
+                crate::editor::reserve_qc_proof,
+                crate::editor::reserve_render_cache,
+                crate::editor::render_cache_file,
+                crate::editor::inspect_qc_proof,
                 crate::editor::release_export_destination,
                 crate::editor::open_export_output,
+                crate::editor::copy_export_for_sharing,
+                crate::editor::start_review_share,
+                crate::editor::review_share_notes,
+                crate::editor::stop_review_share,
+                crate::editor::preview_export_output,
                 crate::editor::start_batch_export,
                 crate::editor::start_stem_export,
                 crate::editor::upload_title_frames,
@@ -191,6 +227,8 @@ mod windows {
                 crate::editor::start_visual_scan,
                 crate::editor::align_audio,
                 crate::editor::measure_mix_loudness,
+                crate::editor::spectrogram_audio,
+                crate::editor::reduce_room_audio,
                 crate::editor::scan_audio_edges,
                 crate::editor::start_speech_index,
                 crate::editor::start_captions

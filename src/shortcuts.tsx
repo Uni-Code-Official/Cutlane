@@ -27,6 +27,12 @@ export const defaultKeys = {
   remove: "Delete",
   undo: "Ctrl+Z",
   redo: "Ctrl+Shift+Z",
+  newProject: "Ctrl+N",
+  importMedia: "Ctrl+I",
+  exportProject: "Ctrl+E",
+  toggleRipple: "R",
+  loopRange: "Shift+L",
+  clearRange: "Alt+X",
   save: "Ctrl+S",
   saveAs: "Ctrl+Shift+S",
   open: "Ctrl+O",
@@ -62,7 +68,7 @@ export const defaultKeys = {
 } as const;
 export type Shortcut = keyof typeof defaultKeys;
 export type KeyMap = Record<Shortcut, string>;
-const names: Record<Shortcut, string> = {
+export const shortcutNames: Record<Shortcut, string> = {
   play: "Play or pause",
   shuttleBack: "Play backward or speed up rewind",
   shuttleStop: "Pause shuttle playback",
@@ -89,6 +95,12 @@ const names: Record<Shortcut, string> = {
   remove: "Delete selection",
   undo: "Undo",
   redo: "Redo",
+  newProject: "New project",
+  importMedia: "Import media",
+  exportProject: "Export project",
+  toggleRipple: "Toggle ripple edits",
+  loopRange: "Toggle loop playback",
+  clearRange: "Clear marked range",
   save: "Save",
   saveAs: "Save as",
   open: "Open project",
@@ -161,19 +173,18 @@ export function shortcutFor(
     .join("+");
 }
 
+export function resolveKeys(saved: unknown): KeyMap {
+  const entries = saved && typeof saved === "object" ? saved as Partial<Record<Shortcut, unknown>> : {};
+  const reserved = new Set(shortcutIds.map((id) => entries[id]).filter((key): key is string => typeof key === "string" && !!key));
+  return Object.fromEntries(shortcutIds.map((id) => {
+    const previous = entries[id];
+    return [id, typeof previous === "string" ? previous : reserved.has(defaultKeys[id]) ? "" : defaultKeys[id]];
+  })) as KeyMap;
+}
+
 export function readKeys(): KeyMap {
   try {
-    const entries = JSON.parse(
-      localStorage.getItem("cutlane.shortcuts") ?? "{}",
-    );
-    return Object.fromEntries(
-      shortcutIds.map((id) => [
-        id,
-        typeof entries?.[id] === "string" && entries[id]
-          ? entries[id]
-          : defaultKeys[id],
-      ]),
-    ) as KeyMap;
+    return resolveKeys(JSON.parse(localStorage.getItem("cutlane.shortcuts") ?? "{}"));
   } catch {
     return { ...defaultKeys };
   }
@@ -191,18 +202,17 @@ export function ShortcutEditor({
   return (
     <>
       <p className="minor-copy">
-        Choose a shortcut, then press a new key combination. Space always
-        plays or pauses in the editor.
+        Choose a shortcut, then press a new key combination. F6 and Shift+F6 move between editor panels.
       </p>
       <dl className="shortcut-list">
         {shortcutIds.map((id) => (
           <div key={id}>
-            <dt>{names[id]}</dt>
+            <dt>{shortcutNames[id]}</dt>
             <dd>
               <button
                 type="button"
                 className="shortcut-key"
-                aria-label={`Change ${names[id]} shortcut`}
+                aria-label={`Change ${shortcutNames[id]} shortcut`}
                 onClick={() => {
                   setRecording(id);
                   setNotice("");
@@ -228,7 +238,7 @@ export function ShortcutEditor({
                   if (conflict || (key === "Space" && id !== "play")) {
                     setNotice(
                       conflict
-                        ? `${key} is already assigned to ${names[conflict]}.`
+                        ? `${key} is already assigned to ${shortcutNames[conflict]}.`
                         : "Space is reserved for playback.",
                     );
                     return;
@@ -237,7 +247,7 @@ export function ShortcutEditor({
                   setRecording(undefined);
                 }}
               >
-                <kbd>{recording === id ? "Press keys…" : keys[id]}</kbd>
+                <kbd>{recording === id ? "Press keys…" : keys[id] || "Unassigned"}</kbd>
               </button>
             </dd>
           </div>

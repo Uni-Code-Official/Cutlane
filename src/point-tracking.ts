@@ -1,4 +1,6 @@
 import { animationScale, clamp, poseAt, type Clip, type Key } from "./model";
+import { maskAt, type Mask, type MaskKey } from "./mask";
+import { validQuad, type CornerKey, type Quad } from "./corner-pin";
 
 type Point = { x: number; y: number; scale: number };
 type Image = { size: [number, number]; pixels: Uint8Array };
@@ -66,7 +68,7 @@ function mediaEvent(video: HTMLVideoElement, event: "loadeddata" | "seeked", upd
   });
 }
 
-export async function trackPoint(url: string, title: Clip, plate: Clip, width: number, height: number, fps: number) {
+async function trackProbes(url: string, probes: Clip[], plate: Clip, width: number, height: number, fps: number) {
   const video = document.createElement("video");
   video.preload = "auto";
   video.muted = true;
@@ -107,43 +109,124 @@ export async function trackPoint(url: string, title: Clip, plate: Clip, width: n
     await mediaEvent(video,"loadeddata",() => { video.src = url; });
     if (!Number.isFinite(video.duration) || video.duration <= 0)
       throw new Error("This footage has no seekable frames.");
-    const pose = poseAt(title,0);
-    const origin = { x: w * (.5 + pose.x / 100), y: h * (.5 + pose.y / 100), scale: 1 };
+    const title = probes[0];
     const first = await frame(title.start);
-    const selected = around(first,origin);
-    const template = selected && normalized(selected);
-    if (!template) throw new Error("Move the title over a detailed point away from the frame edges.");
-    const end = Math.min(title.length,plate.start + plate.length - title.start);
+    const targets = probes.flatMap((probe, index) => {
+      const pose = poseAt(probe, 0);
+      const origin = { x: w * (.5 + pose.x / 100), y: h * (.5 + pose.y / 100), scale: 1 };
+      const selected = around(first, origin);
+      const template = selected && normalized(selected);
+      if (!template) return [];
+      const keys: Key[] = [{ at: 0, x: pose.x, y: pose.y, scale: pose.scale }];
+      return [{ index, keys, template, tracking: template, previous: origin, current: origin, gaps: 0, scale: pose.scale }];
+    });
+    if (!targets.length) throw new Error("Choose a detailed region away from the frame edges.");
+    const end = Math.min(title.length, plate.start + plate.length - title.start);
     const stride = Math.max(1, Math.ceil(fps / 12), Math.ceil(end * fps / 360));
-    const keys: Key[] = [{ at:0,x:pose.x,y:pose.y,scale:pose.scale }];
-    let current = origin;
-    let previous = origin;
-    let tracking = template;
-    let gaps = 0;
-    for (let i = stride; i / fps < end; i += stride) {
+    for (let i = stride; i / fps < end && targets.some((target) => target.gaps < 3); i += stride) {
       const at = i / fps;
       const image = await frame(title.start + at);
-      const guess = { x:2*current.x-previous.x, y:2*current.y-previous.y, scale:current.scale };
-      const found = bestMatch(image,tracking,current,guess);
-      if (!found) {
-        if (++gaps >= 3) break;
-        continue;
+      for (const target of targets) {
+        if (target.gaps >= 3) continue;
+        const { current, previous, tracking } = target;
+        const guess = { x: 2 * current.x - previous.x, y: 2 * current.y - previous.y, scale: current.scale };
+        const found = bestMatch(image, tracking, current, guess);
+        if (!found) { target.gaps++; continue; }
+        target.gaps = 0;
+        target.previous = current;
+        target.current = found;
+        const pixels = around(image, found);
+        const update = pixels && normalized(pixels);
+        if (update) target.tracking = target.template.map((value, k) => .66 * value + .34 * update[k]);
+        target.keys.push({ at, x: (found.x / w - .5) * 100, y: (found.y / h - .5) * 100,
+          scale: clamp(target.scale * found.scale, 5, 400) });
       }
-      gaps = 0;
-      previous = current;
-      current = found;
-      const pixels = around(image,found);
-      const update = pixels && normalized(pixels);
-      if (update) tracking = template.map((value,k) => .66 * value + .34 * update[k]);
-      keys.push({
-        at, x:(found.x / w - .5) * 100, y:(found.y / h - .5) * 100,
-        scale:clamp(pose.scale * found.scale,5,400),
-      });
     }
-    if (keys.length < 2) throw new Error("This point could not be followed. Try a distinct edge or corner.");
-    return { keys, end, covered: keys.at(-1)!.at + stride / fps >= title.length - 1 / fps };
+    return { targets, end, stride };
+
   } finally {
     video.removeAttribute("src");
     video.load();
   }
+}
+
+export async function trackPoint(url: string, title: Clip, plate: Clip, width: number, height: number, fps: number) {
+  const { targets, end, stride } = await trackProbes(url, [title], plate, width, height, fps);
+  const keys = targets[0].keys;
+  if (keys.length < 2) throw new Error("This point could not be followed. Try a distinct edge or corner.");
+  return { keys, end, covered: keys.at(-1)!.at + stride / fps >= title.length - 1 / fps };
+}
+
+export async function followCornerPin(url: string, insert: Clip, plate: Clip, corners: Quad, width: number, height: number, fps: number, from: number) {
+  const probes = corners.map(([x, y]) => ({ ...insert, start: insert.start + from, length: insert.length - from,
+    x: 100 * x - 50, y: 100 * y - 50, keys: [], transformExpressions: undefined, motionParent: undefined }));
+  const { targets, stride } = await trackProbes(url, probes, plate, width, height, fps);
+  if (targets.length !== 4) throw new Error("Place each corner on a textured detail away from the edges of the frame.");
+  const rows = new Map<number, Quad>();
+  for (const target of targets) for (const key of target.keys.slice(1)) {
+    const row = rows.get(key.at) ?? ([] as unknown as Quad);
+    row[target.index] = [(key.x! + 50) / 100, (key.y! + 50) / 100];
+    rows.set(key.at, row);
+  }
+  const keys: CornerKey[] = [{ at: from, corners }];
+  for (const [at, row] of [...rows].sort(([a], [b]) => a - b)) {
+    if (from + at - keys.at(-1)!.at > 3 * stride / fps) break;
+    if (row.filter(Boolean).length === 4 && validQuad(row)) keys.push({ at: from + at, corners: row });
+  }
+  if (keys.length < 2) throw new Error("The four corners could not be followed. Start on a frame with clear edges and distinct details.");
+  return keys;
+}
+
+export async function trackMaskPlane(url: string, clip: Clip, mask: Mask, width: number, height: number, fps: number, from: number) {
+  const geometry = maskAt(mask, from);
+  const angle = geometry.rotation * Math.PI / 180;
+  const neutral = { ...clip, anchor: undefined, plane: undefined, x: 0, y: 0, scale: 100, rotation: 0, flipX: false,
+    flipY: false, keys: [], zoomIn: undefined, zoomOut: undefined };
+  const offsets = [[-.27, -.25], [.27, -.25], [-.27, .25], [.27, .25]];
+  const probes = offsets.map(([x, y]) => {
+    const dx = x * geometry.width * width / 100, dy = y * geometry.height * height / 100;
+    return { ...neutral, start: clip.start + from, length: clip.length - from,
+      x: geometry.x - 50 + 100 * (dx * Math.cos(angle) - dy * Math.sin(angle)) / width,
+      y: geometry.y - 50 + 100 * (dx * Math.sin(angle) + dy * Math.cos(angle)) / height };
+  });
+  const { targets, stride } = await trackProbes(url, probes, neutral, width, height, fps);
+  if (targets.filter(({ keys }) => keys.length > 1).length < 3) throw new Error("Keep three textured details inside the mask, then track again.");
+  const rows = new Map<number, { index: number; x: number; y: number }[]>();
+  for (const target of targets) for (const item of target.keys) {
+    const points = rows.get(item.at) ?? [];
+    points.push({ index: target.index, x: item.x! * width / 100, y: item.y! * height / 100 });
+    rows.set(item.at, points);
+  }
+  const result: MaskKey[] = [];
+  let last = 0;
+  for (const [at, points] of [...rows].sort(([a], [b]) => a - b)) {
+    if (!at || points.length < 3) continue;
+    if (at - last > 4 * stride / fps) break;
+    const one = points[0], two = points[1], three = points[2];
+    const [ax, ay] = offsets[one.index], [bx, by] = offsets[two.index], [cx, cy] = offsets[three.index];
+    const determinant = (bx - ax) * (cy - ay) - (cx - ax) * (by - ay);
+    const xAxis = [
+      ((two.x - one.x) * (cy - ay) - (three.x - one.x) * (by - ay)) / determinant,
+      ((two.y - one.y) * (cy - ay) - (three.y - one.y) * (by - ay)) / determinant,
+    ];
+    const yAxis = [
+      ((three.x - one.x) * (bx - ax) - (two.x - one.x) * (cx - ax)) / determinant,
+      ((three.y - one.y) * (bx - ax) - (two.y - one.y) * (cx - ax)) / determinant,
+    ];
+    const [ux, uy] = xAxis, [vx, vy] = yAxis;
+    const w = Math.hypot(ux, uy), h = Math.hypot(vx, vy);
+    if (w < 2 || h < 2 || ux * vy - uy * vx <= 0) continue;
+    const center = points.reduce((sum, point) => {
+      const [x, y] = offsets[point.index];
+      return [sum[0] + point.x - ux * x - vx * y, sum[1] + point.y - uy * x - vy * y];
+    }, [0, 0]);
+    const turn = Math.atan2(uy / w - vx / h, ux / w + vy / h) * 180 / Math.PI;
+    const prior = result.at(-1)?.rotation ?? geometry.rotation;
+    const rotation = prior + ((turn - prior + 900) % 360 - 180);
+    result.push({ ...geometry, at: from + at, x: 50 + 100 * center[0] / (points.length * width), y: 50 + 100 * center[1] / (points.length * height),
+      width: clamp(w / width * 100, 1, 200), height: clamp(h / height * 100, 1, 200), rotation });
+    last = at;
+  }
+  if (!result.length) throw new Error("The mask plane could not be followed. Try a region with clearer corners.");
+  return { ...mask, keys: [...mask.keys.filter((key) => key.at < from), { ...geometry, at: from }, ...result] };
 }

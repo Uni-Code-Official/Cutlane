@@ -5,6 +5,10 @@ import type { TextVisual } from "./preset-text";
 import { sliceAudioAutomation, type AudioAutomation, type AudioMix, type AudioStrip } from "./audio-mix";
 import type { CutKind } from "./preset-downloads";
 import type { ClipMotion } from "./clip-motion";
+import { applyTransformExpression, type TransformExpression } from "./transform-expressions";
+import { cornerPinAt, type CornerKey } from "./corner-pin";
+import type { EditableRetime, RetimeInterpolation } from "./speed-ramps";
+import type { ProjectFont } from "./project-fonts";
 import type { FrameInput } from "./frame-effects";
 import type { ChromaKey } from "./chroma";
 import { cutEdit } from "./preset-cut-preview";
@@ -21,6 +25,7 @@ export type TrackKind = "text" | "effect" | "video" | "audio";
 export type Tab =
   | "Media"
   | "Text"
+  | "Stickers"
   | "Audio"
   | "Transitions"
   | "Animations"
@@ -42,7 +47,10 @@ export type Asset = {
   audio: boolean;
   fps?: number;
   videoCodec?: string;
+  libraryDigest?: string;
+  inputColor?: { signal?: "rec709" | "rec2020" | "srgb" | "hlg" | "pq"; cameraLog?: string; matrix?: string; fullRange: boolean };
   audioCodec?: string;
+  sourceTimecode?: string;
   channels?: number;
   bytes?: number;
   poster?: string;
@@ -58,6 +66,7 @@ export type Asset = {
   signal?: { step: number; data: string };
   alphaVideo?: boolean;
   originalAssetId?: string;
+  reversedFrom?: { assetId: string; start: number; duration: number };
   organization?: AssetOrganization;
   sourceRanges?: SourceSubclip[];
   initialRange?: EditRange;
@@ -118,30 +127,52 @@ export const keyChannels: KeyChannel[] = [
 export type Pose = { at: number } & Record<KeyChannel, number>;
 export type CaptionWord = { start: number; end: number; text: string };
 export type SourceCrop = { horizontal: number; vertical: number };
+export type LayoutCell = { x: number; y: number; width: number; height: number };
+export const layerBlendModes = {
+  normal: "Normal", multiply: "Multiply", screen: "Screen", overlay: "Overlay", "soft-light": "Soft light",
+  "hard-light": "Hard light", "plus-lighter": "Add", darken: "Darken", lighten: "Lighten",
+  "color-dodge": "Color dodge", "color-burn": "Color burn", difference: "Difference", exclusion: "Exclusion",
+  hue: "Hue", saturation: "Saturation", color: "Color", luminosity: "Luminosity",
+} as const;
+export type LayerBlendMode = keyof typeof layerBlendModes;
 export type Clip = {
   id: string;
   linkId?: string;
+  motionParent?: string;
+  motionParentAt?: number;
+  transformExpressions?: Partial<Record<KeyChannel, TransformExpression>>;
+  expressionOffset?: number;
   trackId: string;
   assetId?: string;
   templateSlot?: { name: string };
   compound?: Compound;
+  multicam?: Multicam;
+  sequenceId?: string;
   grades?: Grade[];
   label: string;
   start: number;
   source: number;
   length: number;
   rate: number;
+  retimeCurve?: EditableRetime;
+  retimeInterpolation?: RetimeInterpolation;
   x: number;
   y: number;
   scale: number;
   rotation: number;
   opacity: number;
+  blendMode?: LayerBlendMode;
+  anchor?: { x: number; y: number };
+  plane?: { pitch: number; yaw: number; depth: number; perspective: number };
+  cornerPin?: CornerKey[];
+  shutterAngle?: number;
   chromaKey?: ChromaKey;
   volume: number;
   audioStrip?: AudioStrip;
   audioAutomation?: AudioAutomation;
   audioRole?: AudioRole;
   fit: "contain" | "cover" | "stretch" | "blur";
+  layoutCell?: LayoutCell;
   look: string;
   letterbox?: Letterbox;
   effects: string[];
@@ -149,6 +180,7 @@ export type Clip = {
   motions?: ClipMotion[];
   fadeIn: number;
   fadeOut: number;
+  audioFadeCurve?: "linear" | "equalPower" | "smooth";
   visualFadeIn?: number;
   visualFadeOut?: number;
   zoomIn?: number;
@@ -185,6 +217,11 @@ export type TimelineContent = {
   rangeOut?: number | null;
 };
 export type Compound = TimelineContent & { duration: number };
+export type Multicam = {
+  angles: { name: string; clip: Clip }[];
+  cuts: { at: number; angle: number }[];
+  audio: "follow" | number;
+};
 export type Sequence = TimelineContent & { id: string; name: string };
 
 export function requiredSourceDuration(clips: Clip[], id: string): number {
@@ -215,6 +252,8 @@ export type RenderClip = {
   audioOwner?: Track;
   inheritedAudioRole?: AudioRole;
 };
+
+const transformScope = new WeakMap<Clip, ReadonlyMap<string, Clip>>();
 
 export function renderClips(project: Project): RenderClip[] {
   const layers: RenderClip[] = [];
@@ -294,8 +333,10 @@ export function renderClips(project: Project): RenderClip[] {
             ? Math.min(outgoing.duration * (exitEdit === "bridge" ? .5 : 1),
               Math.max(0,((asset?.duration ?? 0) - original.source) / original.rate - original.length)) : 0;
           const freeze = exitEdit === "freeze" ? Math.min(outgoing!.duration, original.length - 1/project.fps) : 0;
+          const rendered = { ...original, start };
+          if (original.motionParent) transformScope.set(rendered, byId);
           layers.push({
-            clip: { ...original, start },
+            clip: rendered,
             track,
             from,
             to,
@@ -322,11 +363,17 @@ export function renderClips(project: Project): RenderClip[] {
 export type Marker = { id: string; at: number; name: string; color: string; comment?: string; resolved?: boolean; kind?: "beat" | "bar" };
 export type EditRange = { start: number; end: number };
 export type AutomationEdit = { id: string; action: string; clip: string };
+export type ProjectActivity = { id: string; at: string; actor: string; summary: string };
 export type ReviewStatus = "draft" | "inReview" | "approved";
+export type BrandKit = {
+  name: string; primary: string; accent: string; font: NonNullable<TextVisual["font"]>; logo?: string;
+  captionSize?: number; boxedCaptions?: boolean; watermark?: string;
+};
 export type Project = {
   version: 1;
   name: string;
   reviewStatus?: ReviewStatus;
+  brandKit?: BrandKit;
   width: number;
   height: number;
   fps: number;
@@ -334,6 +381,8 @@ export type Project = {
   reduceTextMotion?: boolean;
   reduceClipMotion?: boolean;
   automationEdits?: AutomationEdit[];
+  activity?: ProjectActivity[];
+  fonts?: ProjectFont[];
   textStyles?: SharedTextStyle[];
   bins?: MediaBin[];
   assets: Asset[];
@@ -346,6 +395,7 @@ export type Project = {
   rangeOut?: number | null;
 };
 export type Job = {
+  canCancel?: boolean;
   id: string;
   name: string;
   state: "running" | "done" | "failed" | "canceled";
@@ -502,7 +552,7 @@ export const effects = [
   { id: "half-tone", name: "Soft Monochrome", css: "grayscale(1) contrast(.88) brightness(1.06)" },
 ];
 
-export function poseAt(clip: Clip, t: number): Pose {
+function rawPose(clip: Clip, t: number): Pose {
   const pose: Pose = {
     at: t,
     x: clip.x,
@@ -530,6 +580,54 @@ export function poseAt(clip: Clip, t: number): Pose {
     pose[channel] = value;
   }
   return pose;
+}
+
+function evaluatedPose(clip: Clip, time: number): Pose {
+  const base = rawPose(clip, time);
+  if (!clip.transformExpressions) return base;
+  const pose = { ...base };
+  for (const channel of keyChannels) {
+    const expression = clip.transformExpressions?.[channel];
+    if (expression) {
+      const value = applyTransformExpression(expression, base, channel, time + (clip.expressionOffset ?? 0));
+      if (Number.isFinite(value)) pose[channel] = value;
+    }
+  }
+  if (clip.transformExpressions?.scale) pose.scale = clamp(pose.scale, 5, 400);
+  if (clip.transformExpressions?.opacity) pose.opacity = clamp(pose.opacity, 0, 100);
+  return pose;
+}
+
+export function poseAt(clip: Clip, time: number): Pose {
+  const pose = evaluatedPose(clip, time);
+  const peers = transformScope.get(clip);
+  if (!peers || !clip.motionParent) return pose;
+  let current = peers?.get(clip.id);
+  let referenceTime = clip.motionParentAt ?? 0;
+  const seen = new Set([clip.id]);
+  while (current?.motionParent && !seen.has(current.motionParent) && seen.size <= 8) {
+    const parent = peers?.get(current.motionParent);
+    if (!parent) break;
+    const shift = current.start - parent.start;
+    time = clamp(time + shift, 0, parent.length);
+    referenceTime = clamp(referenceTime + shift, 0, parent.length);
+    const at = evaluatedPose(parent, time);
+    const origin = evaluatedPose(parent, referenceTime);
+    pose.x += at.x - origin.x;
+    pose.y += at.y - origin.y;
+    pose.rotation += at.rotation - origin.rotation;
+    pose.scale *= at.scale / Math.max(5, origin.scale);
+    current = parent;
+    seen.add(parent.id);
+  }
+  if (seen.size > 1) pose.scale = clamp(pose.scale, 5, 400);
+  return pose;
+}
+
+export function preserveTransformScope(source: Clip, copy: Clip): Clip {
+  const scope = transformScope.get(source);
+  if (scope && source !== copy) transformScope.set(copy, scope);
+  return copy;
 }
 
 export function transitionAt(
@@ -598,12 +696,12 @@ export function opacityAt(clip: Clip, offset: number, skipFadeIn = false) {
 }
 
 export function sliceClip(clip: Clip, from: number, length: number): Clip {
-  const pose = poseAt(clip, from);
+  const pose = rawPose(clip, from);
   const animated = keyChannels.filter((channel) =>
     clip.keys.some((key) => typeof key[channel] === "number"),
   );
   const boundary = (time: number, at: number): Key => {
-    const values = poseAt(clip, time);
+    const values = rawPose(clip, time);
     return Object.assign(
       { at },
       Object.fromEntries(
@@ -618,6 +716,7 @@ export function sliceClip(clip: Clip, from: number, length: number): Clip {
     boundary(from + length, length),
   ] : [];
   const keysByTime = new Map(keys.map((key) => [key.at, key]));
+  const cutBands = clip.audioStrip?.fx?.spectralNotches;
   for (const channel of animated) {
     let previous = 0;
     for (const key of clip.keys) {
@@ -639,6 +738,11 @@ export function sliceClip(clip: Clip, from: number, length: number): Clip {
   return {
     ...clip,
     start: clip.start + from,
+    ...(clip.motionParent && { motionParentAt: (clip.motionParentAt ?? 0) - from }),
+    ...(clip.transformExpressions && { expressionOffset: (clip.expressionOffset ?? 0) + from }),
+    ...(clip.cornerPin?.length && { cornerPin: [{ at: 0, corners: cornerPinAt(clip.cornerPin, from) },
+      ...clip.cornerPin.filter(({ at }) => at > from && at < from + length).map((key) => ({ ...key, at: key.at - from })),
+      { at: length, corners: cornerPinAt(clip.cornerPin, from + length) }] }),
     source: clip.source + from * clip.rate,
     length,
     x: pose.x,
@@ -648,6 +752,9 @@ export function sliceClip(clip: Clip, from: number, length: number): Clip {
     opacity: pose.opacity,
     masks: clip.masks?.map((mask) => sliceMask(mask, from, length)),
     audioAutomation: sliceAudioAutomation(clip.audioAutomation, from, length),
+    audioStrip: clip.audioStrip && cutBands ? { ...clip.audioStrip, fx: { ...clip.audioStrip.fx,
+      spectralNotches: cutBands.map((band) => ({ ...band, start: Math.max(0, band.start - from), end: Math.min(length, band.end - from) }))
+        .filter((band) => band.end > band.start) } } : clip.audioStrip,
     transition:
       from === 0 && clip.transition && clip.transition.duration < length
         ? clip.transition

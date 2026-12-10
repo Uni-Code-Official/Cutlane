@@ -30,6 +30,7 @@ import {
   toggleMaskKey,
   type Geometry,
   type Mask,
+  type MaskPoint,
   maxMaskPoints,
   type Shape,
 } from "./mask";
@@ -79,6 +80,7 @@ export function MaskPanel({
   drawing,
   setDrawing,
   finishDrawing,
+  addPoint,
   undoPoint,
 }: {
   masks: Mask[];
@@ -95,6 +97,7 @@ export function MaskPanel({
   drawing?: number;
   setDrawing: (draw: boolean) => void;
   finishDrawing: () => void;
+  addPoint: (point: MaskPoint) => void;
   undoPoint: () => void;
 }) {
   const mask = masks.find((item) => item.id === active) ?? masks.at(-1);
@@ -274,9 +277,21 @@ export function MaskPanel({
           {drawing !== undefined ? (
             <>
               <p className="quiet">
-                Click the viewer to add corners. Close the shape when ready.{" "}
+                Click the viewer or enter coordinates to add corners.{" "}
                 {drawing}/{maxMaskPoints}
               </p>
+              <form aria-label="Add mask corner by coordinates" onSubmit={(event) => {
+                event.preventDefault();
+                const fields = new FormData(event.currentTarget);
+                const x = Number(fields.get("cornerX")), y = Number(fields.get("cornerY"));
+                if (drawing < maxMaskPoints && Number.isFinite(x) && Number.isFinite(y)) addPoint([x / 100, y / 100]);
+              }}>
+                <label className="field"><span>Corner X (%)</span>
+                  <input type="number" name="cornerX" defaultValue={0} min={-100} max={100} step="any" required /></label>
+                <label className="field"><span>Corner Y (%)</span>
+                  <input type="number" name="cornerY" defaultValue={0} min={-100} max={100} step="any" required /></label>
+                <button type="submit" disabled={drawing >= maxMaskPoints}>Add corner</button>
+              </form>
               <div className="mask-actions">
                 <button
                   type="button"

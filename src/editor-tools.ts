@@ -7,6 +7,29 @@ export function linkedSelection(project: Project, ids: ReadonlySet<string>) {
   return new Set(project.clips.filter((clip) => ids.has(clip.id) || clip.linkId && links.has(clip.linkId)).map(({ id }) => id));
 }
 
+export function retimedLength(clip: Clip, asset: Asset, rate: number, fps: number) {
+  return Math.max(1 / fps, Math.min(clip.length * clip.rate, asset.duration - clip.source) / rate);
+}
+
+export function batchClipSpeed(project: Project, selected: ReadonlySet<string>, rate: number) {
+  if (!Number.isFinite(rate) || rate < 0.1 || rate > 10) return project;
+  const ids = linkedSelection(project, selected);
+  const locked = new Set(project.tracks.filter((track) => track.locked).map((track) => track.id));
+  const assets = new Map(project.assets.map((asset) => [asset.id, asset]));
+  const canRetime = (clip: Clip) => {
+    const asset = assets.get(clip.assetId ?? "");
+    return asset && asset.kind !== "image" && !locked.has(clip.trackId) ? asset : undefined;
+  };
+  const blockedLinks = new Set(project.clips.flatMap((clip) =>
+    ids.has(clip.id) && clip.linkId && !canRetime(clip) ? [clip.linkId] : []));
+  const clips = project.clips.map((clip) => {
+    if (!ids.has(clip.id) || clip.rate === rate || clip.linkId && blockedLinks.has(clip.linkId)) return clip;
+    const asset = canRetime(clip);
+    return asset ? { ...clip, rate, length: retimedLength(clip, asset, rate, project.fps) } : clip;
+  });
+  return clips.some((clip, index) => clip !== project.clips[index]) ? { ...project, clips } : project;
+}
+
 export function setClipLinks(project: Project, ids: ReadonlySet<string>, link: boolean) {
   const expanded = linkedSelection(project, ids);
   const items = project.clips.filter((clip) => expanded.has(clip.id));
@@ -272,14 +295,14 @@ export function styleSelectedCuts(project: Project, selected: ReadonlySet<string
     if (!from || !selected.has(from) || !selected.has(clip.id)) return clip;
     const previous = byId.get(from)!;
     const existing = transitionAt(clip, previous);
-    if (existing && !existing.centered) return clip;
     const max = Math.floor(Math.min(clip.length / 2, previous.length / 2, 5) / step) * step;
-    if (max < step) return clip;
+    const legacy = existing && !existing.centered;
+    if (!legacy && max < step) return clip;
     const style = styles[Math.min(styles.length - 1, Math.floor(random() * styles.length))];
-    const duration = clamp(Math.round(style.duration / step) * step, step, max);
+    const duration = legacy ? existing.duration : clamp(Math.round(style.duration / step) * step, step, max);
     if (existing?.kind === style.kind && Math.abs(existing.duration - duration) < 0.00001) return clip;
     count++;
-    return { ...clip, transition: { ...style, from, duration, centered: true,
+    return { ...clip, transition: { ...style, from, duration, centered: !legacy,
       whoosh: existing?.kind === style.kind ? existing.whoosh : hasWhoosh(style.kind) || undefined } };
   });
   return { project: count ? { ...project, clips } : project, count };
@@ -535,6 +558,8 @@ export function mediaMetadata(asset: Asset, fps: number) {
   if (asset.width && asset.height) detail.push(`${asset.width} × ${asset.height}`);
   if (asset.fps) detail.push(`${Number(asset.fps.toFixed(2))} fps`);
   if (asset.videoCodec) detail.push(asset.videoCodec.toUpperCase());
+  if (asset.inputColor?.cameraLog) detail.push(asset.inputColor.cameraLog);
+  else if (asset.inputColor?.signal) detail.push(({ rec709: "Rec.709", rec2020: "Rec.2020", srgb: "sRGB", hlg: "HDR HLG", pq: "HDR PQ" })[asset.inputColor.signal]);
   if (asset.audioCodec) detail.push(asset.audioCodec.toUpperCase());
   if (asset.channels) detail.push(`${asset.channels} ch`);
   if (asset.bytes !== undefined) detail.push(asset.bytes < 1048576 ? `${(asset.bytes / 1024).toFixed(1)} KB` : `${(asset.bytes / 1048576).toFixed(1)} MB`);

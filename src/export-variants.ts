@@ -37,6 +37,34 @@ export const exportResolutions = {
 
 export type ExportResolution = keyof typeof exportResolutions | "project" | "half" | "custom";
 
+export function resolveExportSize(
+  size: ExportResolution, project: { width: number; height: number }, width: string, height: string,
+) {
+  if (size === "project") return { width: project.width, height: project.height };
+  if (size === "custom") return { width: Number(width), height: Number(height) };
+  if (size === "half") {
+    const half = (dimension: number) => Math.max(240, Math.round(dimension / 4) * 2);
+    return { width: half(project.width), height: half(project.height) };
+  }
+  return exportResolutions[size];
+}
+
+export function estimatedExportBytes(seconds: number, format: ExportFormat, quality: string, videoKbps?: number, surround = false) {
+  if (format === "wav") return seconds * (surround ? 576000 : 192000);
+  if (format === "mp3") return seconds * (quality === "high" ? 320 : quality === "fast" ? 128 : 192) * 125;
+  if (videoKbps === undefined || !Number.isFinite(videoKbps)) return undefined;
+  const audioKbps = format === "webm" || format === "webmalpha" ? 128 : 192;
+  return seconds * (videoKbps + audioKbps * (surround ? 2 : 1)) * 125;
+}
+
+export function approximateVideoBitrate(format: ExportFormat, quality: string, pixels: number, fps: number) {
+  if (!["h264", "hevc", "hevc10", "webm", "webmalpha", "av1"].includes(format) ||
+      !Number.isFinite(pixels) || pixels < 1 || fps <= 0) return undefined;
+  const base = quality === "high" ? 14000 : quality === "fast" ? 4000 : 8000;
+  const efficiency = format === "h264" || format === "webmalpha" ? 1 : 0.65;
+  return Math.round(base * efficiency * pixels / (1920 * 1080) * fps / 30);
+}
+
 export type DeliveryExtras = {
   review: { timecode: boolean; safeAreas: boolean; watermark: string };
   chapters: boolean;
@@ -44,6 +72,11 @@ export type DeliveryExtras = {
   description: string;
   maxSizeBytes?: number;
   loudnessLufs?: number;
+  frameConversion?: "standard" | "frameBlend" | "opticalFlow" | "inverseTelecine";
+  surround?: boolean;
+  keywords?: string;
+  embeddedSubtitles?: boolean;
+  broadcastCaptions?: boolean;
 };
 
 export type ExportProfile = {

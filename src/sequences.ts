@@ -15,6 +15,77 @@ export const mainTimeline: TimelineAddress = { path: [] };
 export const timelineKey = ({ sequence, path }: TimelineAddress) =>
   [sequence ?? "main", ...path].join("/");
 
+export function canLinkSequence(project: Project, source: string, current?: string) {
+  const byId = new Map(project.sequences?.map((sequence) => [sequence.id, sequence]));
+  const checked = new Set<string>();
+  const checking = new Set<string>();
+  function inspect(id: string): boolean {
+    if (id === current || checking.has(id)) return false;
+    if (checked.has(id)) return true;
+    const sequence = byId.get(id);
+    if (!sequence) return false;
+    checking.add(id);
+    const safe = clipsSafe(sequence.clips);
+    checking.delete(id);
+    if (safe) checked.add(id);
+    return safe;
+  }
+  function clipsSafe(clips: Clip[]): boolean {
+    return clips.every((clip) => clip.sequenceId ? inspect(clip.sequenceId)
+      : !clip.compound || clipsSafe(clip.compound.clips));
+  }
+  return inspect(source);
+}
+
+export function synchronizeSequenceInstances(project: Project): Project {
+  if (!project.sequences?.length) return project;
+  const byId = new Map(project.sequences.map((sequence) => [sequence.id, sequence]));
+  const resolved = new Map<string, Sequence>();
+  const visiting = new Set<string>();
+  const minimum = 1 / project.fps;
+
+  function sequenceFor(id: string): Sequence | undefined {
+    if (visiting.has(id)) return;
+    const known = resolved.get(id);
+    if (known) return known;
+    const source = byId.get(id);
+    if (!source) return;
+    visiting.add(id);
+    const clips = sync(source.clips);
+    visiting.delete(id);
+    const sequence = clips === source.clips ? source : { ...source, clips };
+    resolved.set(id, sequence);
+    return sequence;
+  }
+  function sync(clips: Clip[]): Clip[] {
+    const next = clips.map((clip) => {
+      if (!clip.compound) return clip;
+      if (!clip.sequenceId) {
+        const children = sync(clip.compound.clips);
+        return children === clip.compound.clips ? clip : { ...clip, compound: { ...clip.compound, clips: children } };
+      }
+      const source = sequenceFor(clip.sequenceId);
+      if (!source) return clip;
+      const previous = clip.compound;
+      const duration = Math.max(minimum, durationOf(source));
+      if (previous.tracks === source.tracks && previous.clips === source.clips && previous.markers === source.markers &&
+          previous.rangeIn === source.rangeIn && previous.rangeOut === source.rangeOut && previous.duration === duration) return clip;
+      const full = clip.source < 0.00001 && Math.abs(clip.length - previous.duration) < 0.00001;
+      const start = Math.min(clip.source, duration - minimum);
+      return {
+        ...clip, source: start, length: full ? duration : Math.min(clip.length, duration - start),
+        compound: { tracks: source.tracks, clips: source.clips, markers: source.markers,
+          rangeIn: source.rangeIn, rangeOut: source.rangeOut, duration },
+      };
+    });
+    return next.some((clip, index) => clip !== clips[index]) ? next : clips;
+  }
+  const sequences = project.sequences.map((sequence) => sequenceFor(sequence.id) ?? sequence);
+  const clips = sync(project.clips);
+  return clips === project.clips && sequences.every((value, index) => value === project.sequences![index])
+    ? project : { ...project, sequences, clips };
+}
+
 export function orderedTracks(tracks: Track[]) {
   let audioSeen = false;
   let reorder = false;

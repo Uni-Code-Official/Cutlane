@@ -13,19 +13,22 @@ pub(crate) struct AudioSignal {
     data: String,
 }
 
-fn spectrum(samples: &[f32; SIZE], window: &[f32; SIZE], phase: &[(f32, f32); SIZE / 2]) -> [f32; 12] {
-    let mut r = [0.; SIZE];
-    let mut i = [0.; SIZE];
-    for k in 0..SIZE {
-        r[k.reverse_bits() >> (usize::BITS - 9)] = samples[k] * window[k];
+pub(crate) fn fft<const N: usize>(r: &mut [f32; N], i: &mut [f32; N], phase: &[(f32, f32)], inverse: bool) {
+    for k in 0..N {
+        let reversed = k.reverse_bits() >> (usize::BITS - N.trailing_zeros());
+        if reversed > k {
+            r.swap(k, reversed);
+            i.swap(k, reversed);
+        }
     }
     let mut stage = 2;
-    while stage <= SIZE {
-        for group in (0..SIZE).step_by(stage) {
+    while stage <= N {
+        for group in (0..N).step_by(stage) {
             for index in 0..stage / 2 {
                 let left = group + index;
                 let right = left + stage / 2;
-                let (c, s) = phase[index * SIZE / stage];
+                let (c, s) = phase[index * N / stage];
+                let s = if inverse { -s } else { s };
                 let x = c * r[right] - s * i[right];
                 let y = s * r[right] + c * i[right];
                 r[right] = r[left] - x;
@@ -36,6 +39,12 @@ fn spectrum(samples: &[f32; SIZE], window: &[f32; SIZE], phase: &[(f32, f32); SI
         }
         stage *= 2;
     }
+}
+
+fn spectrum(samples: &[f32; SIZE], window: &[f32; SIZE], phase: &[(f32, f32); SIZE / 2]) -> [f32; 12] {
+    let mut r = std::array::from_fn(|k| samples[k] * window[k]);
+    let mut i = [0.; SIZE];
+    fft(&mut r, &mut i, phase, false);
     let mut bands = [0_f32; 12];
     let mut band = 0;
     for k in 2..SIZE / 2 {

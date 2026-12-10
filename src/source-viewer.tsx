@@ -5,8 +5,8 @@ import { clamp, roundTime, timecode, type Asset, type EditRange, type SourceSubc
 
 export type SourceEdit = (mode: "insert" | "overwrite") => boolean;
 
-export function SourceViewer({ asset, fps, jump, playing, pauseProgram, close, add, drag, reveal, ignoreClick, tracks, audioTracks, edit, editRef, fourPoint, saveSubclip, deleteSubclip }: {
-  asset: Asset; fps: number; jump?: { time: number }; playing: boolean; pauseProgram: () => void; close: () => void;
+export function SourceViewer({ asset, fps, jump, playing, pauseProgram, close, add, drag, reveal, ignoreClick, tracks, audioTracks, edit, editRef, fourPoint, saveSubclip, deleteSubclip, previewPath, onPreviewError }: {
+  asset: Asset; fps: number; previewPath: string; onPreviewError?: (asset: Asset, path: string) => void; jump?: { time: number }; playing: boolean; pauseProgram: () => void; close: () => void;
   reveal?: (time: number) => void; ignoreClick: () => boolean;
   add: (range?: EditRange) => void; drag: (event: PointerEvent<HTMLButtonElement>, range?: EditRange) => void;
   tracks: Track[]; audioTracks: Track[]; editRef: Ref<SourceEdit>;
@@ -27,7 +27,7 @@ export function SourceViewer({ asset, fps, jump, playing, pauseProgram, close, a
   const [named, setNamed] = useState("");
   const [subclipName, setSubclipName] = useState("");
   const target = tracks.find(({ id }) => id === targetId) ?? tracks[0];
-  const url = mediaUrl(((asset.alphaVideo && asset.videoCodec === "prores" || asset.videoCodec === "gif") && asset.proxy) || asset.optimized || asset.path);
+  const url = mediaUrl(previewPath);
   const frameRate = asset.fps ? clamp(Math.round(asset.fps), 1, 120) : fps;
   const minimum = Math.min(asset.duration, 1 / fps);
   const start = markIn ?? 0, end = markOut ?? asset.duration;
@@ -60,7 +60,7 @@ export function SourceViewer({ asset, fps, jump, playing, pauseProgram, close, a
     onLoadedMetadata: () => { if (jump) seek(jump.time); },
     onTimeUpdate: (event: React.SyntheticEvent<HTMLMediaElement>) => setCurrent(event.currentTarget.currentTime),
     onPlay: pauseProgram,
-    onError: () => setUnavailable(true),
+    onError: () => { setUnavailable(true); onPreviewError?.(asset, previewPath); },
   };
   return <section className="source-viewer" aria-label="Source viewer">
     <header><strong title={asset.name}>{asset.name}</strong>

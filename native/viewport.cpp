@@ -87,12 +87,7 @@ float4 ps_main(Vertex input) : SV_Target {
 class Presenter {
 public:
     HRESULT initialize(HWND window, D3D_DRIVER_TYPE driver) {
-        constexpr D3D_FEATURE_LEVEL levels[] = {
-            D3D_FEATURE_LEVEL_11_0, D3D_FEATURE_LEVEL_10_1, D3D_FEATURE_LEVEL_10_0
-        };
-        HRESULT result = D3D11CreateDevice(nullptr, driver, nullptr,
-            D3D11_CREATE_DEVICE_BGRA_SUPPORT, levels, ARRAYSIZE(levels), D3D11_SDK_VERSION,
-            device_.GetAddressOf(), nullptr, context_.GetAddressOf());
+        HRESULT result = initialize_device(driver);
         if (FAILED(result)) return result;
 
         ComPtr<IDXGIDevice> dxgi;
@@ -117,6 +112,81 @@ public:
             nullptr, nullptr, swap_.GetAddressOf());
         if (FAILED(result)) return result;
 
+        return S_OK;
+    }
+
+    HRESULT verify_frame() {
+        auto result = initialize_device(D3D_DRIVER_TYPE_WARP);
+        if (FAILED(result)) return result;
+        D3D11_TEXTURE2D_DESC description{};
+        description.Width = 65;
+        description.Height = 33;
+        description.MipLevels = 1;
+        description.ArraySize = 1;
+        description.Format = DXGI_FORMAT_B8G8R8A8_UNORM;
+        description.SampleDesc.Count = 1;
+        description.BindFlags = D3D11_BIND_RENDER_TARGET;
+        ComPtr<ID3D11Texture2D> frame;
+        result = device_->CreateTexture2D(&description, nullptr, frame.GetAddressOf());
+        if (FAILED(result)) return result;
+        result = device_->CreateRenderTargetView(frame.Get(), nullptr, view_.GetAddressOf());
+        if (FAILED(result)) return result;
+        draw(description.Width, description.Height, 0.5f);
+
+        description.Usage = D3D11_USAGE_STAGING;
+        description.BindFlags = 0;
+        description.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+        ComPtr<ID3D11Texture2D> readback;
+        result = device_->CreateTexture2D(&description, nullptr, readback.GetAddressOf());
+        if (FAILED(result)) return result;
+        context_->OMSetRenderTargets(0, nullptr, nullptr);
+        context_->CopyResource(readback.Get(), frame.Get());
+        D3D11_MAPPED_SUBRESOURCE mapped{};
+        result = context_->Map(readback.Get(), 0, D3D11_MAP_READ, 0, &mapped);
+        if (FAILED(result)) return result;
+        const auto* row = static_cast<const uint8_t*>(mapped.pData) + 16 * mapped.RowPitch;
+        const auto* sweep = row + 32 * 4;
+        const auto* background = row + 8 * 4;
+        const bool correct = sweep[2] > 170 && sweep[1] > 145 && sweep[3] == 255
+            && background[2] < 85 && background[3] == 255;
+        context_->Unmap(readback.Get(), 0);
+        return correct ? S_OK : E_FAIL;
+    }
+
+    HRESULT render(UINT width, UINT height, float phase, uint32_t& present_us) {
+        if (width != width_ || height != height_) {
+            const auto result = resize(width, height);
+            if (FAILED(result)) return result;
+        }
+
+        draw(width, height, phase);
+
+        const auto before = Clock::now();
+        const HRESULT status = swap_->Present(1, 0);
+        present_us = static_cast<uint32_t>(
+            std::chrono::duration_cast<std::chrono::microseconds>(Clock::now() - before).count());
+        return status;
+    }
+
+    ~Presenter() {
+        if (context_) {
+            context_->ClearState();
+            view_.Reset();
+            swap_.Reset();
+            context_->Flush();
+        }
+    }
+
+private:
+    HRESULT initialize_device(D3D_DRIVER_TYPE driver) {
+        constexpr D3D_FEATURE_LEVEL levels[] = {
+            D3D_FEATURE_LEVEL_11_0, D3D_FEATURE_LEVEL_10_1, D3D_FEATURE_LEVEL_10_0
+        };
+        HRESULT result = D3D11CreateDevice(nullptr, driver, nullptr,
+            D3D11_CREATE_DEVICE_BGRA_SUPPORT, levels, ARRAYSIZE(levels), D3D11_SDK_VERSION,
+            device_.GetAddressOf(), nullptr, context_.GetAddressOf());
+        if (FAILED(result)) return result;
+
         ComPtr<ID3DBlob> blob;
         result = D3DCompile(kShader, sizeof(kShader) - 1, "preview", nullptr, nullptr,
             "vs_main", "vs_4_0", 0, 0, blob.GetAddressOf(), nullptr);
@@ -138,12 +208,7 @@ public:
         return device_->CreateBuffer(&buffer, nullptr, constants_.GetAddressOf());
     }
 
-    HRESULT render(UINT width, UINT height, float phase, uint32_t& present_us) {
-        if (width != width_ || height != height_) {
-            const auto result = resize(width, height);
-            if (FAILED(result)) return result;
-        }
-
+    void draw(UINT width, UINT height, float phase) {
         const float constants[] = {phase, 0.0f, 0.0f, 0.0f};
         context_->UpdateSubresource(constants_.Get(), 0, nullptr, constants, 0, 0);
         const D3D11_VIEWPORT viewport{
@@ -156,24 +221,8 @@ public:
         context_->PSSetShader(pixel_.Get(), nullptr, 0);
         context_->PSSetConstantBuffers(0, 1, constants_.GetAddressOf());
         context_->Draw(3, 0);
-
-        const auto before = Clock::now();
-        const HRESULT status = swap_->Present(1, 0);
-        present_us = static_cast<uint32_t>(
-            std::chrono::duration_cast<std::chrono::microseconds>(Clock::now() - before).count());
-        return status;
     }
 
-    ~Presenter() {
-        if (context_) {
-            context_->ClearState();
-            view_.Reset();
-            swap_.Reset();
-            context_->Flush();
-        }
-    }
-
-private:
     HRESULT resize(UINT width, UINT height) {
         context_->OMSetRenderTargets(0, nullptr, nullptr);
         view_.Reset();
@@ -323,6 +372,11 @@ LRESULT CALLBACK view_proc(HWND window, UINT message, WPARAM wparam, LPARAM lpar
 }
 
 }  // namespace
+
+extern "C" uint32_t editor_view_warp_check(void) {
+    Presenter presenter;
+    return static_cast<uint32_t>(presenter.verify_frame());
+}
 
 extern "C" void* editor_view_create(void* parent) {
     if (!parent) return nullptr;

@@ -7,6 +7,7 @@ export type Payload =
   | { kind: "sound"; id: string; label: string }
   | { kind: "effect"; id: string; label: string; look: boolean }
   | { kind: "text"; id: string; label: string }
+  | { kind: "sticker"; id: string; label: string; source: "shape" | "emoji" | "gif" | "media" }
   | { kind: "transition"; id: string; cut: boolean; label: string };
 
 export type DropTarget = {

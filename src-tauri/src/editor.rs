@@ -1,8 +1,10 @@
 use crate::media::{
-    audio_stem_targets, error_tail, export_with_options, quiet_cmd, str_error, title_frame_plan, title_stage::TitleStage, Asset, DeliveryExtras, ExportFormat,
+    audio_stem_targets, error_tail, export_with_options, quiet_cmd, str_error, title_frame_plan_for_export, title_stage::TitleStage, Asset, DeliveryExtras, ExportFormat,
     ExportOptions, ExportRange, Ffmpeg, Project, TitleFramePlan,
 };
 use crate::project_file::{self, ProjectDocument, SavedHistory};
+use crate::media::shared_media::{self, hash_media};
+use crate::review_share::{ReviewLinks, ReviewNote, ReviewShare};
 use rfd::FileDialog;
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet, VecDeque};
@@ -31,6 +33,14 @@ fn remember_output(app: &AppHandle, id: &str, path: &Path) {
     }
 }
 
+fn completed_file(app: &AppHandle, id: &str) -> Result<PathBuf> {
+    let path = app.state::<EditorJobs>().1.lock().map_err(str_error)?.iter()
+        .find(|(job, _)| job == id).map(|(_, path)| path.clone())
+        .ok_or("This export is no longer in the current session.")?;
+    if !path.is_file() { return Err("Choose a finished export file that still exists.".into()); }
+    Ok(path)
+}
+
 #[tauri::command]
 pub fn open_export_output(app: AppHandle, id: String, folder: bool) -> Result<()> {
     let outputs = app.state::<EditorJobs>();
@@ -43,13 +53,178 @@ pub fn open_export_output(app: AppHandle, id: String, folder: bool) -> Result<()
     Ok(())
 }
 
+#[tauri::command]
+pub async fn copy_export_for_sharing(app: AppHandle, id: String) -> Result<()> {
+    let path = completed_file(&app, &id)?;
+    worker(move || copy_file_to_clipboard(&path)).await
+}
+
+#[tauri::command]
+pub async fn preview_export_output(app: AppHandle, id: String) -> Result<Asset> {
+    let path = completed_file(&app, &id)?;
+    worker(move || {
+        let media_cache = cache(&app)?;
+        let tools = ffmpeg(&app);
+        let mut asset = tools.probe(&path, uuid::Uuid::new_v4().to_string(), &media_cache)?;
+        if tools.export_needs_preview_proxy(&asset) { asset.proxy = Some(tools.proxy(&asset, &media_cache)?); }
+        allow_asset(&app, &asset);
+        Ok(asset)
+    }).await
+}
+
+#[tauri::command]
+pub async fn start_review_share(app: AppHandle, id: String, address: String) -> Result<ReviewLinks> {
+    let address: std::net::Ipv4Addr = address.trim().parse().map_err(|_| "Enter a private IPv4 address for this computer.")?;
+    let octets = address.octets();
+    let private_tailnet = octets[0] == 100 && (64..=127).contains(&octets[1]);
+    if !address.is_loopback() && !address.is_private() && !private_tailnet {
+        return Err("Choose a loopback, private LAN or Tailscale address.".into());
+    }
+    if !address.is_loopback() && offline_flag(&app)?.is_file() { return Err("Local-only mode restricts review links to this computer.".into()); }
+    let path = completed_file(&app, &id)?;
+    worker(move || {
+        if app.state::<ReviewShare>().is_active() { return Err("Stop the current review link before creating another.".into()); }
+        let media_cache = cache(&app)?;
+        let files = tempfile::Builder::new().prefix("review-").tempdir_in(&media_cache).map_err(str_error)?;
+        let tools = ffmpeg(&app);
+        let asset = tools.probe(&path, uuid::Uuid::new_v4().to_string(), &media_cache)?;
+        if asset.kind != "video" || asset.duration <= 0.0 { return Err("Choose a finished video export for review.".into()); }
+        tools.review_copy(&asset, &files.path().join("preview.mp4"))?;
+        if !address.is_loopback() && offline_flag(&app)?.is_file() { return Err("Local-only mode now restricts sharing.".into()); }
+        let shares = app.state::<ReviewShare>();
+        shares.start(address, files, asset.duration, asset.name)
+    }).await
+}
+
+#[tauri::command]
+pub fn review_share_notes(share: State<'_, ReviewShare>) -> Result<Vec<ReviewNote>> { share.notes() }
+
+#[tauri::command]
+pub fn stop_review_share(share: State<'_, ReviewShare>) { share.stop(); }
+
+#[cfg(windows)]
+fn copy_file_to_clipboard(path: &Path) -> Result<()> {
+    use std::ffi::c_void;
+    use std::os::windows::ffi::OsStrExt;
+    use std::ptr::{copy_nonoverlapping, null_mut};
+
+    #[link(name = "user32")]
+    extern "system" {
+        fn OpenClipboard(owner: *mut c_void) -> i32;
+        fn EmptyClipboard() -> i32;
+        fn SetClipboardData(format: u32, memory: *mut c_void) -> *mut c_void;
+        fn GetClipboardData(format: u32) -> *mut c_void;
+        fn CloseClipboard() -> i32;
+        fn CreateWindowExW(ex: u32, class: *const u16, title: *const u16, style: u32, x: i32, y: i32,
+            width: i32, height: i32, parent: *mut c_void, menu: *mut c_void, instance: *mut c_void, data: *mut c_void) -> *mut c_void;
+        fn DestroyWindow(window: *mut c_void) -> i32;
+    }
+    #[link(name = "shell32")]
+    extern "system" {
+        fn DragQueryFileW(drop_handle: *mut c_void, index: u32, file: *mut u16, length: u32) -> u32;
+    }
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn GlobalAlloc(flags: u32, bytes: usize) -> *mut c_void;
+        fn GlobalLock(memory: *mut c_void) -> *mut c_void;
+        fn GlobalUnlock(memory: *mut c_void) -> i32;
+        fn GlobalFree(memory: *mut c_void) -> *mut c_void;
+    }
+    let name = path.as_os_str().encode_wide().chain([0, 0]).collect::<Vec<_>>();
+    // DROPFILES uses five 32-bit fields. The last field marks a UTF-16 path list.
+    let header = [20_u32, 0, 0, 0, 1];
+    let class = [b'S' as u16, b'T' as u16, b'A' as u16, b'T' as u16, b'I' as u16, b'C' as u16, 0];
+    unsafe {
+        let memory = GlobalAlloc(2, 20 + 2 * name.len()); // GMEM_MOVEABLE
+        if memory.is_null() { return Err("Could not allocate clipboard data.".into()); }
+        let buffer = GlobalLock(memory).cast::<u32>();
+        if buffer.is_null() {
+            GlobalFree(memory);
+            return Err("Could not prepare clipboard data.".into());
+        }
+        copy_nonoverlapping(header.as_ptr(), buffer, header.len());
+        copy_nonoverlapping(name.as_ptr(), buffer.add(header.len()).cast::<u16>(), name.len());
+        GlobalUnlock(memory);
+        // Clipboard ownership needs a window. Create it on this same worker thread.
+        let window = CreateWindowExW(0, class.as_ptr(), std::ptr::null(), 0, 0, 0, 0, 0,
+            null_mut(), null_mut(), null_mut(), null_mut());
+        const FILE_DROP: u32 = 15;
+        let mut transferred = false;
+        let mut verified = false;
+        if !window.is_null() {
+            if OpenClipboard(window) != 0 {
+                transferred = EmptyClipboard() != 0 && !SetClipboardData(FILE_DROP, memory).is_null();
+                if transferred {
+                    let read = GetClipboardData(FILE_DROP);
+                    if !read.is_null() && DragQueryFileW(read, u32::MAX, null_mut(), 0) == 1 {
+                        let mut result = vec![0u16; name.len()];
+                        let length = DragQueryFileW(read, 0, result.as_mut_ptr(), result.len() as u32) as usize;
+                        verified = length + 2 == name.len() && result[..length] == name[..length];
+                    }
+                }
+                CloseClipboard();
+            }
+            DestroyWindow(window);
+        }
+        if !transferred { GlobalFree(memory); }
+        if !verified {
+            return Err("Windows could not copy the file. Try again when the clipboard is available.".into());
+        }
+    }
+    Ok(())
+}
+
 #[derive(Default)]
 pub struct TitleExports(Mutex<HashMap<String, FrameStage>>);
 
 fn cache(app: &AppHandle) -> Result<PathBuf> {
-    let path = app.path().app_cache_dir().map_err(str_error)?.join("media");
+    let path = configured_cache(app)?.unwrap_or(app.path().app_cache_dir().map_err(str_error)?.join("media"));
     fs::create_dir_all(&path).map_err(str_error)?;
     Ok(path)
+}
+fn cache_settings_path(app: &AppHandle) -> Result<PathBuf> {
+    Ok(app.path().app_config_dir().map_err(str_error)?.join("media-cache.json"))
+}
+
+fn configured_cache(app: &AppHandle) -> Result<Option<PathBuf>> {
+    match fs::read(cache_settings_path(app)?) {
+        Ok(bytes) => serde_json::from_slice(&bytes).map(Some).map_err(str_error),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(str_error(error)),
+    }
+}
+
+#[tauri::command]
+pub async fn media_cache_location(app: AppHandle, action: Option<String>) -> Result<PathBuf> {
+    worker(move || {
+        let settings = cache_settings_path(&app)?;
+        match action.as_deref() {
+            Some("choose") => {
+                if let Some(picked) = FileDialog::new().set_title("Choose a folder for new Cutlane media cache files").pick_folder() {
+                    let folder = picked.join("Cutlane media cache");
+                    fs::create_dir_all(&folder).map_err(str_error)?;
+                    crate::media::check_disk_space(&folder, 1_048_576)?;
+                    // Verify write access before selecting a new cache.
+                    tempfile::tempfile_in(&folder).map_err(str_error)?;
+                    let parent = settings.parent().ok_or("The settings directory is unavailable.")?;
+                    fs::create_dir_all(parent).map_err(str_error)?;
+                    let mut pending = tempfile::NamedTempFile::new_in(parent).map_err(str_error)?;
+                    serde_json::to_writer(&mut pending, &folder).map_err(str_error)?;
+                    pending.persist(&settings).map_err(str_error)?;
+                }
+            }
+            Some("reset") => {
+                match fs::remove_file(settings) {
+                    Ok(()) => {}
+                    Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                    Err(error) => return Err(str_error(error)),
+                }
+            }
+            None => {}
+            _ => return Err("Unknown media cache action.".into()),
+        }
+        cache(&app)
+    }).await
 }
 pub(crate) fn offline_flag(app: &AppHandle) -> Result<PathBuf> {
     Ok(app.path().app_config_dir().map_err(str_error)?.join("local-only"))
@@ -61,7 +236,9 @@ pub async fn set_local_only(app: AppHandle, enabled: bool) -> Result<()> {
         let flag = offline_flag(&app)?;
         if enabled {
             fs::create_dir_all(flag.parent().ok_or("Invalid settings folder.")?).map_err(str_error)?;
-            fs::write(flag, b"on").map_err(str_error)
+            fs::write(flag, b"on").map_err(str_error)?;
+            app.state::<ReviewShare>().stop();
+            Ok(())
         } else {
             match fs::remove_file(flag) {
                 Ok(()) => Ok(()),
@@ -77,8 +254,13 @@ pub async fn cache_size(app: AppHandle) -> Result<u64> {
     worker(move || {
         let root = app.path().app_cache_dir().map_err(str_error)?;
         let mut pending = vec![root];
+        if let Some(extra) = configured_cache(&app)? {
+            if !extra.starts_with(&pending[0]) { pending.push(extra); }
+        }
+        let mut visited = HashSet::new();
         let mut bytes = 0_u64;
         while let Some(directory) = pending.pop() {
+            if !visited.insert(fs::canonicalize(&directory).unwrap_or_else(|_| directory.clone())) { continue; }
             let Ok(children) = fs::read_dir(directory) else { continue; };
             for child in children.flatten() {
                 let Ok(kind) = child.file_type() else { continue; };
@@ -97,6 +279,115 @@ pub async fn cache_size(app: AppHandle) -> Result<u64> {
         }
         Ok(bytes)
     }).await
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProjectCache {
+    folder: PathBuf,
+    entries: usize,
+    bytes: u64,
+    removed: Vec<PathBuf>,
+}
+
+#[tauri::command]
+pub async fn project_cache(app: AppHandle, assets: Vec<Asset>, purge: Option<bool>) -> Result<ProjectCache> {
+    worker(move || {
+        let folder = cache(&app)?;
+        let default = app.path().app_cache_dir().map_err(str_error)?.join("media");
+        let roots = [&folder, &default].into_iter().filter_map(|path| fs::canonicalize(path).ok()).collect::<Vec<_>>();
+        let originals = assets.iter().filter_map(|asset| fs::canonicalize(&asset.path).ok()).collect::<HashSet<_>>();
+        let mut report = ProjectCache { folder, entries: 0, bytes: 0, removed: Vec::new() };
+        let mut counted = HashSet::new();
+        for candidate in assets.iter().flat_map(|asset| asset.proxy.iter().chain(asset.optimized.iter()).chain(asset.poster.iter())) {
+            let Ok(path) = fs::canonicalize(candidate) else { continue; };
+            if originals.contains(&path) || !roots.iter().any(|root| path.parent() == Some(root.as_path())) || !counted.insert(path.clone()) { continue; }
+            let Some(stem) = path.file_stem().and_then(|stem| stem.to_str()) else { continue; };
+            let uuid = stem.strip_suffix("-optimized").or_else(|| stem.strip_suffix("-proxy")).unwrap_or(stem);
+            if uuid::Uuid::parse_str(uuid).is_err() { continue; }
+            let Ok(metadata) = fs::metadata(&path) else { continue; };
+            if !metadata.is_file() { continue; }
+            if purge.unwrap_or(false) && fs::remove_file(candidate).is_ok() {
+                report.removed.push(candidate.clone());
+            } else {
+                report.entries += 1;
+                report.bytes = report.bytes.saturating_add(metadata.len());
+            }
+        }
+        Ok(report)
+    }).await
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SystemSample {
+    idle: u64,
+    kernel: u64,
+    user: u64,
+    memory_total: u64,
+    memory_available: u64,
+    disk_available: Option<u64>,
+}
+
+#[tauri::command]
+pub async fn system_sample(app: AppHandle) -> Result<SystemSample> {
+    worker(move || {
+        #[repr(C)]
+        #[derive(Default)]
+        struct Counter { low: u32, high: u32 }
+        impl Counter {
+            fn value(&self) -> u64 { ((self.high as u64) << 32) | self.low as u64 }
+        }
+        #[repr(C)]
+        #[derive(Default)]
+        struct Memory {
+            length: u32, load: u32, total: u64, available: u64, total_page: u64, available_page: u64,
+            total_virtual: u64, available_virtual: u64, available_extended: u64,
+        }
+        #[link(name = "kernel32")]
+        extern "system" {
+            fn GetSystemTimes(idle: *mut Counter, kernel: *mut Counter, user: *mut Counter) -> i32;
+            fn GlobalMemoryStatusEx(buffer: *mut Memory) -> i32;
+        }
+        let (mut idle, mut kernel, mut user) = (Counter::default(), Counter::default(), Counter::default());
+        let mut memory = Memory { length: std::mem::size_of::<Memory>() as u32, ..Default::default() };
+        if unsafe { GetSystemTimes(&mut idle, &mut kernel, &mut user) } == 0 ||
+            unsafe { GlobalMemoryStatusEx(&mut memory) } == 0 { return Err(str_error(std::io::Error::last_os_error())); }
+        let disk_available = crate::media::available_disk_bytes(&cache(&app)?).ok().flatten();
+        Ok(SystemSample { idle: idle.value(), kernel: kernel.value(), user: user.value(),
+            memory_total: memory.total, memory_available: memory.available, disk_available })
+    }).await
+}
+
+#[tauri::command]
+pub async fn gpu_sample() -> Result<Option<f64>> {
+    worker(move || {
+        let sample = std::env::var_os("SystemRoot").and_then(|root| {
+            let executable = PathBuf::from(root).join("System32/WindowsPowerShell/v1.0/powershell.exe");
+            let query = r#"Get-CimInstance -Namespace root/cimv2 -ClassName Win32_PerfFormattedData_GPUPerformanceCounters_GPUEngine -OperationTimeoutSec 3 -ErrorAction Stop | ForEach-Object { '{0} {1}' -f $_.Name, $_.UtilizationPercentage }"#;
+            let output = quiet_cmd(&executable).args(["-NoProfile", "-NonInteractive", "-Command", query]).output().ok()?;
+            if !output.status.success() { return None; }
+            busiest_gpu_engine(&String::from_utf8_lossy(&output.stdout))
+        });
+        if sample.is_some() { return Ok(sample); }
+        let output = quiet_cmd(Path::new("nvidia-smi.exe")).args(["--query-gpu=utilization.gpu", "--format=csv,noheader,nounits"]).output();
+        Ok(output.ok().filter(|data| data.status.success()).and_then(|data| {
+            String::from_utf8_lossy(&data.stdout).lines().filter_map(|line| line.trim().parse::<f64>().ok())
+                .filter(|value| (0.0..=100.0).contains(value)).reduce(f64::max)
+        }))
+    }).await
+}
+
+fn busiest_gpu_engine(counters: &str) -> Option<f64> {
+    let mut totals = HashMap::<&str, f64>::new();
+    for line in counters.lines() {
+        let Some((name, value)) = line.trim().rsplit_once(' ') else { continue; };
+        let Some((_, engine)) = name.split_once("_luid_") else { continue; };
+        if let Ok(value) = value.parse::<f64>() {
+            if (0.0..=100.0).contains(&value) { *totals.entry(engine).or_default() += value; }
+        }
+    }
+    totals.into_values().reduce(f64::max).map(|value| value.min(100.0))
 }
 
 fn allow(app: &AppHandle, path: &Path) -> Result<()> {
@@ -138,6 +429,35 @@ pub async fn measure_mix_loudness(app: AppHandle, project: Project, range: Optio
     worker(move || crate::media::measure_loudness(&ffmpeg(&app), &project, range)).await
 }
 
+#[tauri::command]
+pub async fn spectrogram_audio(app: AppHandle, asset: Asset, start: f64, seconds: f64) -> Result<tauri::ipc::Response> {
+    check_audio_range(&asset, start, seconds)?;
+    if seconds > 12.0001 {
+        return Err("Choose up to twelve seconds for the spectrogram.".into());
+    }
+    worker(move || {
+        let tools = ffmpeg(&app);
+        let output = quiet_cmd(&tools.ffmpeg).args(["-nostdin", "-v", "error", "-ss", &format!("{start:.6}"), "-i"])
+            .arg(&asset.path).args(["-t", &format!("{seconds:.6}"), "-map", "0:a:0", "-ac", "1", "-ar", "16000",
+                "-f", "s16le", "pipe:1"]).output().map_err(str_error)?;
+        if !output.status.success() { return Err(error_tail(&output.stderr)); }
+        if output.stdout.len() < 1024 { return Err("This range contains too little audio.".into()); }
+        Ok(tauri::ipc::Response::new(output.stdout))
+    }).await
+}
+
+#[tauri::command]
+pub async fn reduce_room_audio(app: AppHandle, asset: Asset, start: f64, seconds: f64, strength: u8, decay: u16) -> Result<Asset> {
+    check_audio_range(&asset, start, seconds)?;
+    worker(move || {
+        let path = generated_media(&app, &format!("{}-room-reduced.wav", uuid::Uuid::new_v4()))?;
+        let take = crate::media::room_reduction::reduce_room(&ffmpeg(&app), &asset, start, seconds,
+            strength, decay, &path, &cache(&app)?)?;
+        allow_asset(&app, &take);
+        Ok(take)
+    }).await
+}
+
 const MEDIA_EXTENSIONS: &[&str] = &[
     "mp4", "mov", "mkv", "webm", "avi", "m4v", "wav", "mp3", "m4a", "flac",
     "ogg", "aac", "jpg", "jpeg", "png", "webp", "bmp", "gif", "tif", "tiff",
@@ -171,6 +491,27 @@ pub async fn freeze_source_frame(app: AppHandle, asset: Asset, time: f64) -> Res
         still.name = format!("{} · Freeze frame", asset.name);
         allow_asset(&app, &still);
         Ok(still)
+    }).await
+}
+
+#[tauri::command]
+pub async fn stabilize_clip_range(app: AppHandle, asset: Asset, start: f64, seconds: f64, radius: u8, crop: u8, skew: Option<f64>) -> Result<Asset> {
+    worker(move || {
+        let path = generated_media(&app, &format!("{}-stabilized.mp4", uuid::Uuid::new_v4()))?;
+        let media = ffmpeg(&app).stabilize_range(&asset, start, seconds, radius, crop, skew.unwrap_or(0.0), &path, &cache(&app)?)?;
+        allow_asset(&app, &media);
+        Ok(media)
+    }).await
+}
+
+#[tauri::command]
+pub async fn reverse_media_range(app: AppHandle, asset: Asset, start: f64, seconds: f64) -> Result<Asset> {
+    worker(move || {
+        let extension = if asset.kind == "audio" { "m4a" } else if asset.alpha_video { "webm" } else { "mp4" };
+        let output = generated_media(&app, &format!("{}-reversed.{extension}", uuid::Uuid::new_v4()))?;
+        let reversed = ffmpeg(&app).reverse_range(&asset, start, seconds, &output, &cache(&app)?)?;
+        allow_asset(&app, &reversed);
+        Ok(reversed)
     }).await
 }
 
@@ -215,6 +556,47 @@ pub async fn save_recording(app: AppHandle, request: tauri::ipc::Request<'_>) ->
         })();
         if take.is_err() { let _ = fs::remove_file(&recording); }
         take
+    }).await
+}
+
+#[tauri::command]
+pub async fn import_bundled_gif(app: AppHandle, id: String) -> Result<Asset> {
+    let (bytes, name): (&[u8], &str) = match id.as_str() {
+        "sparkle" => (include_bytes!("../../public/demo/stickers/sparkle.gif"), "Sparkle burst"),
+        "ring" => (include_bytes!("../../public/demo/stickers/ring.gif"), "Pulse rings"),
+        "pointer" => (include_bytes!("../../public/demo/stickers/pointer.gif"), "Bouncing pointer"),
+        _ => return Err("Choose a bundled animated sticker.".into()),
+    };
+    worker(move || {
+        let source = generated_media(&app, &format!("Cutlane-{id}.gif"))?;
+        if !source.is_file() {
+            let mut temporary = tempfile::NamedTempFile::new_in(source.parent().ok_or("Missing media directory.")?).map_err(str_error)?;
+            temporary.write_all(bytes).map_err(str_error)?;
+            temporary.persist(&source).map_err(str_error)?;
+        }
+        let mut asset = ffmpeg(&app).probe(&source, uuid::Uuid::new_v4().to_string(), &cache(&app)?)?;
+        asset.name = format!("{name}.gif");
+        allow_asset(&app, &asset);
+        Ok(asset)
+    }).await
+}
+
+#[tauri::command]
+pub async fn load_recipe_sound(app: AppHandle) -> Result<Asset> {
+    worker(move || {
+        let id = uuid::Uuid::new_v4().to_string();
+        let path = generated_media(&app, &format!("{id}-whoosh.wav"))?;
+        fs::write(&path, include_bytes!("../../src/transition-whoosh.wav")).map_err(str_error)?;
+        let result = ffmpeg(&app).probe(&path, id, &cache(&app)?);
+        match result {
+            Ok(mut asset) => {
+                asset.name = "Recipe whoosh".into();
+                asset.stock_sound = Some("finishing-recipe-whoosh".into());
+                allow_asset(&app, &asset);
+                Ok(asset)
+            }
+            Err(error) => { let _ = fs::remove_file(path); Err(error) }
+        }
     }).await
 }
 
@@ -280,19 +662,28 @@ fn expand_media_paths(mut pending: Vec<PathBuf>) -> Vec<PathBuf> {
 fn probe_paths(app: &AppHandle, paths: Vec<PathBuf>) -> Result<Vec<Asset>> {
     let tools = ffmpeg(app);
     let dir = cache(app)?;
+    crate::media::check_disk_space(&dir, 1_048_576)?;
     let mut assets = vec![];
     let mut errors = vec![];
+    let mut warnings = vec![];
     for path in expand_media_paths(paths) {
         match tools.probe(&path, uuid::Uuid::new_v4().to_string(), &dir) {
             Ok(asset) => {
+                if asset.kind != "audio" && asset.poster.is_none() {
+                    warnings.push(format!("{}: the video or image decoder could not read a preview frame.", asset.name));
+                }
+                if asset.audio && asset.peaks.is_none() {
+                    warnings.push(format!("{}: the audio decoder could not read the waveform.", asset.name));
+                }
                 allow_asset(app, &asset);
                 assets.push(asset);
             }
             Err(error) => errors.push(format!("{}: {error}", path.display())),
         }
     }
-    if !errors.is_empty() {
-        let _ = app.emit("cutlane-import-errors", errors.clone());
+    if !errors.is_empty() || !warnings.is_empty() {
+        let messages = errors.iter().chain(&warnings).cloned().collect::<Vec<_>>();
+        let _ = app.emit("cutlane-import-errors", messages);
     }
     if assets.is_empty() && !errors.is_empty() {
         return Err(errors.join("\n"));
@@ -322,20 +713,6 @@ pub async fn import_media_folder(app: AppHandle) -> Result<Vec<Asset>> {
         if assets.is_empty() { return Err("No supported media files were found in this folder.".into()); }
         Ok(assets)
     }).await
-}
-
-fn hash_media(path: &Path) -> Result<String> {
-    use sha2::{Digest, Sha256};
-    use std::io::Read;
-    let mut file = fs::File::open(path).map_err(str_error)?;
-    let mut digest = Sha256::new();
-    let mut buffer = vec![0u8; 256 * 1024];
-    loop {
-        let read = file.read(&mut buffer).map_err(str_error)?;
-        if read == 0 { break; }
-        digest.update(&buffer[..read]);
-    }
-    Ok(digest.finalize().iter().map(|byte| format!("{byte:02x}")).collect())
 }
 
 #[tauri::command]
@@ -406,6 +783,70 @@ pub async fn copy_verified_media(app: AppHandle) -> Result<Vec<Asset>> {
             let _ = app.emit("cutlane-import-errors", errors);
         }
         Ok(imported)
+    }).await
+}
+
+#[tauri::command]
+pub async fn list_import_phones() -> Result<Vec<crate::phone_import::Phone>> { worker(crate::phone_import::phones).await }
+
+#[tauri::command]
+pub async fn import_phone_media(app: AppHandle, id: String) -> Result<Vec<Asset>> {
+    worker(move || {
+        let Some(folder) = FileDialog::new().set_title("Choose where to store verified phone media").pick_folder() else { return Ok(Vec::new()); };
+        let (copies, mut warnings) = crate::phone_import::import(&id, &folder, MEDIA_EXTENSIONS)?;
+        let tools = ffmpeg(&app);
+        let media_cache = cache(&app)?;
+        let mut assets = Vec::new();
+        for (path, name) in copies {
+            match tools.probe(&path, uuid::Uuid::new_v4().to_string(), &media_cache) {
+                Ok(mut asset) => {
+                    asset.name = name;
+                    allow_asset(&app, &asset);
+                    assets.push(asset);
+                }
+                Err(error) => warnings.push(format!("{name}: {error}")),
+            }
+        }
+        if assets.is_empty() && !warnings.is_empty() { return Err(warnings.join("\n")); }
+        if !warnings.is_empty() { let _ = app.emit("cutlane-import-errors", warnings); }
+        if assets.is_empty() { return Err("No readable media was found. Unlock the phone and choose File transfer on its USB connection.".into()); }
+        Ok(assets)
+    }).await
+}
+
+#[tauri::command]
+pub async fn choose_shared_library() -> Result<Option<PathBuf>> {
+    worker(|| Ok(FileDialog::new().set_title("Choose a shared media folder").pick_folder())).await
+}
+
+#[tauri::command]
+pub async fn publish_shared_media(folder: PathBuf, asset: Asset) -> Result<String> {
+    worker(move || shared_media::publish(&folder, &asset.path, &asset.name).map(|item| item.digest)).await
+}
+
+#[derive(Serialize)]
+pub struct SharedLibrarySync { assets: Vec<Asset>, warnings: Vec<String> }
+
+#[tauri::command]
+pub async fn sync_shared_media(app: AppHandle, folder: PathBuf, known: Vec<String>) -> Result<SharedLibrarySync> {
+    worker(move || {
+        let (items, mut warnings) = shared_media::read_library(&folder)?;
+        let known = known.into_iter().collect::<HashSet<_>>();
+        let cache = cache(&app)?;
+        let tools = ffmpeg(&app);
+        let mut assets = Vec::new();
+        for item in items.into_iter().filter(|item| !known.contains(&item.digest)) {
+            match tools.probe(&item.path, uuid::Uuid::new_v4().to_string(), &cache) {
+                Ok(mut asset) => {
+                    asset.name = item.name;
+                    asset.library_digest = Some(item.digest);
+                    allow_asset(&app, &asset);
+                    assets.push(asset);
+                }
+                Err(error) => warnings.push(format!("{}: {error}", item.name)),
+            }
+        }
+        Ok(SharedLibrarySync { assets, warnings })
     }).await
 }
 
@@ -519,6 +960,7 @@ pub struct Loaded {
     #[serde(flatten)]
     document: ProjectDocument,
     path: PathBuf,
+    revision: String,
 }
 
 fn read_project(app: &AppHandle, file: &Path) -> Result<ProjectDocument> {
@@ -562,9 +1004,10 @@ pub async fn open_project(app: AppHandle, path: Option<PathBuf>) -> Result<Optio
         let Some(path) = picked else {
             return Ok(None);
         };
-        let document = read_project(&app, &path)
+        let (document, revision) = project_file::read_revision(&path)
             .map_err(|error| format!("Could not open project. {error}"))?;
-        Ok(Some(Loaded { path, document }))
+        for asset in document.assets() { allow_asset(&app, asset); }
+        Ok(Some(Loaded { path, document, revision }))
     })
     .await
 }
@@ -583,7 +1026,7 @@ fn safe_name(name: &str) -> String {
 }
 
 #[tauri::command]
-pub async fn save_project(project: Project, path: Option<PathBuf>, history: Option<SavedHistory>) -> Result<Option<PathBuf>> {
+pub async fn save_project(project: Project, path: Option<PathBuf>, history: Option<SavedHistory>, revision: Option<String>) -> Result<Option<SavedProject>> {
     worker(move || {
         let path = if let Some(path) = path {
             path
@@ -597,11 +1040,14 @@ pub async fn save_project(project: Project, path: Option<PathBuf>, history: Opti
             };
             file.with_extension("cutlane")
         };
-        project_file::write(&path, ProjectDocument { project, history })?;
-        Ok(Some(path))
+        let revision = project_file::write_checked(&path, ProjectDocument { project, history }, revision.as_deref())?;
+        Ok(Some(SavedProject { path, revision }))
     })
     .await
 }
+
+#[derive(Serialize)]
+pub struct SavedProject { path: PathBuf, revision: String }
 
 #[tauri::command]
 pub async fn create_project_version(path: PathBuf, label: String, project: Project,
@@ -726,8 +1172,8 @@ fn render_export(
 }
 
 fn register_export_frames(app: &AppHandle, batch: &str, id: &str, project: &Project,
-    range: Option<ExportRange>) -> Result<Vec<TitleFramePlan>> {
-    let titles = title_frame_plan(project, range);
+    range: Option<ExportRange>, embed_subtitles: bool) -> Result<Vec<TitleFramePlan>> {
+    let titles = title_frame_plan_for_export(project, range, embed_subtitles);
     if !titles.is_empty() {
         let frames = Arc::new(Mutex::new(TitleStage::new(&titles, project.width, project.height)?));
         app.state::<TitleExports>().0.lock().map_err(str_error)?.insert(id.to_owned(), FrameStage {
@@ -824,7 +1270,7 @@ pub async fn start_batch_export(
                 };
                 current(0.0, None);
                 let frame_id = uuid::Uuid::new_v4().to_string();
-                let titles = register_export_frames(&app, &id, &frame_id, &project, range)?;
+                let titles = register_export_frames(&app, &id, &frame_id, &project, range, options.extras.embedded_subtitles)?;
                 if !titles.is_empty() {
                     let payload = BatchFrames { batch: id.clone(), frames: ExportStart { id: frame_id.clone(), titles },
                         width: project.width, height: project.height };
@@ -929,6 +1375,46 @@ pub struct ExportReservation {
 }
 
 #[tauri::command]
+pub fn reserve_qc_proof(app: AppHandle) -> Result<String> {
+    let folder = cache(&app)?.join("delivery-qc");
+    fs::create_dir_all(&folder).map_err(str_error)?;
+    let id = uuid::Uuid::new_v4().to_string();
+    let output = folder.join(format!("Proof-{id}.mp4"));
+    app.state::<EditorJobs>().2.lock().map_err(str_error)?.insert(id.clone(), (output, ExportFormat::H264));
+    Ok(id)
+}
+
+#[tauri::command]
+pub fn reserve_render_cache(app: AppHandle) -> Result<String> {
+    let folder = cache(&app)?.join("render-cache");
+    fs::create_dir_all(&folder).map_err(str_error)?;
+    let id = uuid::Uuid::new_v4().to_string();
+    let output = folder.join(format!("Preview-{id}.mp4"));
+    app.state::<EditorJobs>().2.lock().map_err(str_error)?.insert(id.clone(), (output, ExportFormat::H264));
+    Ok(id)
+}
+
+#[tauri::command]
+pub fn render_cache_file(app: AppHandle, id: String) -> Result<PathBuf> {
+    uuid::Uuid::parse_str(&id).map_err(str_error)?;
+    let expected = cache(&app)?.join("render-cache").join(format!("Preview-{id}.mp4"));
+    let cache_ready = app.state::<EditorJobs>().1.lock().map_err(str_error)?.iter()
+        .any(|(job, path)| job == &id && path == &expected);
+    if !cache_ready || !expected.is_file() { return Err("The rendered preview is unavailable.".into()); }
+    app.asset_protocol_scope().allow_file(&expected).map_err(str_error)?;
+    Ok(expected)
+}
+
+#[tauri::command]
+pub async fn inspect_qc_proof(app: AppHandle, id: String) -> Result<crate::media::delivery_qc::DeliveryQc> {
+    let proof_folder = cache(&app)?.join("delivery-qc");
+    let path = app.state::<EditorJobs>().1.lock().map_err(str_error)?.iter()
+        .find(|(job, path)| job == &id && path.parent() == Some(proof_folder.as_path()))
+        .map(|(_, path)| path.clone()).ok_or("The proof is unavailable.")?;
+    worker(move || crate::media::delivery_qc::inspect(&ffmpeg(&app), &path)).await
+}
+
+#[tauri::command]
 pub async fn reserve_export_destination(app: AppHandle, name: String, format: ExportFormat) -> Result<Option<ExportReservation>> {
     let Some(path) = worker(move || Ok(choose_export_file(&safe_name(&name), format))).await? else { return Ok(None); };
     let name = path.file_name().unwrap_or_default().to_string_lossy().into_owned();
@@ -941,6 +1427,37 @@ pub async fn reserve_export_destination(app: AppHandle, name: String, format: Ex
     }
     reservations.insert(id.clone(), (path, format));
     Ok(Some(ExportReservation { id, name }))
+}
+
+#[tauri::command]
+pub async fn reserve_export_list(app: AppHandle, names: Vec<String>, format: ExportFormat) -> Result<Vec<ExportReservation>> {
+    if names.is_empty() || names.len() > 64 {
+        return Err("Select between 1 and 64 timelines or versions.".into());
+    }
+    let Some(folder) = worker(|| Ok(FileDialog::new().set_title("Choose batch export folder").pick_folder())).await? else {
+        return Ok(Vec::new());
+    };
+    let state = app.state::<EditorJobs>();
+    let mut reservations = state.2.lock().map_err(str_error)?;
+    let mut occupied = reservations.values().map(|(path, _)| path.to_string_lossy().to_lowercase()).collect::<HashSet<_>>();
+    let mut result = Vec::with_capacity(names.len());
+    for name in names {
+        let stem = safe_name(&name);
+        let mut number = 1;
+        let (display, path) = loop {
+            let base = if number == 1 { stem.clone() } else { format!("{stem} ({number})") };
+            let display = if format.sequence() { base } else { format!("{base}.{}", format.extension()) };
+            let file = folder.join(&display);
+            if !file.exists() && occupied.insert(file.to_string_lossy().to_lowercase()) {
+                break (display, file);
+            }
+            number += 1;
+        };
+        let id = uuid::Uuid::new_v4().to_string();
+        reservations.insert(id.clone(), (path, format));
+        result.push(ExportReservation { id, name: display });
+    }
+    Ok(result)
 }
 
 #[tauri::command]
@@ -982,6 +1499,11 @@ pub async fn start_export(
         (uuid::Uuid::new_v4().to_string(), output)
     };
     let allow_overwrite = reservation.is_none();
+    let seconds = range.map_or_else(|| project.duration(), |range| range.end - range.start);
+    let (probe_app, probe_output, probe_quality, probe_options) =
+        (app.clone(), output.clone(), quality.clone(), options.clone());
+    worker(move || crate::media::check_export_destination(
+        &ffmpeg(&probe_app), &probe_output, seconds, &probe_quality, &probe_options)).await?;
     let stop = Arc::new(AtomicBool::new(false));
     let titles = {
         let jobs = app.state::<EditorJobs>();
@@ -990,7 +1512,7 @@ pub async fn start_export(
             return Err("Wait for the current background job or cancel it in Jobs.".into());
         }
         let titles = if options.format.picture() {
-            register_export_frames(&app, &id, &id, &project, range)?
+            register_export_frames(&app, &id, &id, &project, range, output_format.video() && options.extras.embedded_subtitles)?
         } else {
             vec![]
         };

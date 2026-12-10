@@ -1,3 +1,5 @@
+import { cropCurve, curveProgress, type CurveHandles } from "./transform-curves";
+
 export const shapes = [
   "Circle",
   "Ellipse",
@@ -24,7 +26,7 @@ export type Geometry = {
 };
 export type MaskPoint = [number, number];
 export const maxMaskPoints = 48;
-export type MaskKey = Geometry & { at: number };
+export type MaskKey = Geometry & { at: number; curves?: Partial<Record<keyof Geometry, CurveHandles>> };
 export type Mask = Geometry & {
   id: string;
   shape: Shape;
@@ -87,14 +89,13 @@ export function createMaskPreset(preset: MaskPreset, ratio: number, length: numb
 export function maskAt(mask: Mask, at: number): Geometry {
   let before: MaskKey = { ...mask, at: 0 };
   let amount = 0;
+  let raw = 0;
   let after = before;
   for (const key of mask.keys) {
     after = key;
     if (key.at > at) {
-      amount = interpolate(
-        unit((at - before.at) / Math.max(0.00001, key.at - before.at)),
-        mask.interpolation,
-      );
+      raw = unit((at - before.at) / Math.max(0.00001, key.at - before.at));
+      amount = interpolate(raw, mask.interpolation);
       break;
     }
     before = key;
@@ -102,7 +103,7 @@ export function maskAt(mask: Mask, at: number): Geometry {
   return Object.fromEntries(
     geometryKeys.map((key) => [
       key,
-      before[key] + (after[key] - before[key]) * amount,
+      before[key] + (after[key] - before[key]) * (after.curves?.[key] ? curveProgress(raw, after.curves[key]!) : amount),
     ]),
   ) as Geometry;
 }
@@ -117,7 +118,7 @@ export function editGeometry(
     ...mask,
     keys: [
       ...mask.keys.filter((key) => Math.abs(key.at - at) > 0.0001),
-      { ...maskAt(mask, at), ...change, at },
+      { ...maskAt(mask, at), ...change, at, curves: mask.keys.find((key) => Math.abs(key.at - at) <= 0.0001)?.curves },
     ].sort((a, b) => a.at - b.at),
   };
 }
@@ -135,17 +136,24 @@ export function toggleMaskKey(mask: Mask, at: number): Mask {
 
 export function sliceMask(mask: Mask, from: number, length: number): Mask {
   if (!mask.keys.length) return mask;
-  return {
-    ...mask,
-    ...maskAt(mask, from),
-    keys: [
+  const keys: MaskKey[] = [
       { ...maskAt(mask, from), at: 0 },
       ...mask.keys
         .filter((key) => key.at > from && key.at < from + length)
-        .map((key) => ({ ...key, at: key.at - from })),
+        .map(({ curves: _curves, ...key }) => ({ ...key, at: key.at - from })),
       { ...maskAt(mask, from + length), at: length },
-    ],
-  };
+  ];
+  for (let i = 1; i < keys.length; i++) {
+    const at = from + keys[i].at;
+    const index = mask.keys.findIndex((key) => key.at + 1e-8 >= at);
+    if (index < 0 || !mask.keys[index].curves) continue;
+    const left = mask.keys[index - 1]?.at ?? 0;
+    const span = mask.keys[index].at - left;
+    if (span <= 0) continue;
+    keys[i].curves = Object.fromEntries(Object.entries(mask.keys[index].curves!).map(([channel, handles]) => [channel,
+      cropCurve(handles, Math.max(0, (from + keys[i - 1].at - left) / span), Math.min(1, (at - left) / span))]));
+  }
+  return { ...mask, ...maskAt(mask, from), keys };
 }
 
 function distance(
@@ -285,6 +293,18 @@ export function maskAlphaAt(
 }
 
 const cache = new Map<string, string>();
+
+export function applyMaskPixels(context: CanvasRenderingContext2D, masks: Mask[], at: number) {
+  const active = prepareMasks(activeMasks(masks, at));
+  if (!active.length) return;
+  const { width, height } = context.canvas;
+  const short = Math.min(width, height);
+  const image = context.getImageData(0, 0, width, height);
+  for (let y = 0; y < height; y++) for (let x = 0; x < width; x++) {
+    image.data[(y * width + x) * 4 + 3] *= compositeAlpha(active, (x + .5) / width, (y + .5) / height, width / short, height / short);
+  }
+  context.putImageData(image, 0, 0);
+}
 
 export function previewMatte(
   masks: Mask[],

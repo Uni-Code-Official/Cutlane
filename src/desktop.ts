@@ -25,14 +25,30 @@ export const mediaUrl = (path?: string) =>
         : undefined;
 export const localMedia = () => invoke<Asset[]>("import_media");
 export const localMediaFolder = () => invoke<Asset[]>("import_media_folder");
+export const importBundledGif = (id: string) => invoke<Asset>("import_bundled_gif", { id });
+export const loadRecipeSound = () => invoke<Asset>("load_recipe_sound");
 export const copyVerifiedMedia = () => invoke<Asset[]>("copy_verified_media");
 export const persistLocalOnly = (enabled: boolean) => invoke<void>("set_local_only", { enabled });
 export const cacheSize = () => invoke<number>("cache_size");
+export type CacheStatus = { folder: string; entries: number; bytes: number; removed: string[] };
+export const projectCache = (assets: Asset[], purge = false) => invoke<CacheStatus>("project_cache", { assets, purge });
+export type SystemSample = { idle: number; kernel: number; user: number; memoryTotal: number; memoryAvailable: number; diskAvailable?: number };
+export const systemSample = () => invoke<SystemSample>("system_sample");
+export const gpuSample = () => invoke<number | null>("gpu_sample");
+export const mediaCacheLocation = (action?: "choose" | "reset") => invoke<string>("media_cache_location", { action });
+export const spectrogramAudio = (asset: Asset, start: number, seconds: number) =>
+  invoke<ArrayBuffer>("spectrogram_audio", { asset, start, seconds });
+export const reduceRoomAudio = (asset: Asset, start: number, seconds: number, strength: number, decay: number) =>
+  invoke<Asset>("reduce_room_audio", { asset, start, seconds, strength, decay });
 export const missingMedia = (paths: string[]) => invoke<string[]>("missing_media", { paths });
 export const collectProject = (project: Project, history?: SavedHistory) =>
   invoke<string | null>("collect_project", { project, history });
 export const freezeSourceFrame = (asset: Asset, time: number) =>
   invoke<Asset>("freeze_source_frame", { asset, time });
+export const stabilizeClip = (asset: Asset, start: number, seconds: number, radius: number, crop: number, skew: number) =>
+  invoke<Asset>("stabilize_clip_range", { asset, start, seconds, radius, crop, skew });
+export const reverseMediaRange = (asset: Asset, start: number, seconds: number) =>
+  invoke<Asset>("reverse_media_range", { asset, start, seconds });
 export const saveRecording = async (recording: Blob, kind: NonNullable<Asset["recordingKind"]>) =>
   invoke<Asset>("save_recording", await recording.arrayBuffer(), {
     headers: { "x-cutlane-capture": kind, "x-cutlane-container": recording.type.includes("mp4") ? "mp4" : "webm" },
@@ -45,10 +61,10 @@ export const saveSubtitles = (name: string, format: "srt" | "vtt", text: string)
   invoke<string | null>("save_subtitles", { name, format, text });
 export const relinkFolder = (requests: { asset: Asset; minimum: number }[]) =>
   invoke<Asset[]>("relink_folder", { requests });
-export const saveProject = (project: Project, path: string | null, history?: SavedHistory) =>
-  invoke<string | null>("save_project", { project, path, history });
+export const saveProject = (project: Project, path: string | null, history?: SavedHistory, revision?: string) =>
+  invoke<{ path: string; revision: string } | null>("save_project", { project, path, history, revision });
 export const openProject = (path?: string) =>
-  invoke<(ProjectDocument & { path: string }) | null>("open_project", { path });
+  invoke<(ProjectDocument & { path: string; revision: string }) | null>("open_project", { path });
 export const listProjectVersions = (path: string) =>
   invoke<ProjectVersion[]>("list_project_versions", { path });
 export const createProjectVersion = (path: string, label: string, project: Project, history?: SavedHistory) =>
@@ -69,7 +85,25 @@ export const startExport = (
 ) => invoke<ExportStart | null>("start_export", { project, quality, range, format, bitrate, extras, reservation });
 export const reserveExportDestination = (name: string, format: ExportFormat) =>
   invoke<{ id: string; name: string } | null>("reserve_export_destination", { name, format });
+export const reserveExportList = (names: string[], format: ExportFormat) =>
+  invoke<{ id: string; name: string }[]>("reserve_export_list", { names, format });
 export const releaseExportDestination = (id: string) => invoke<void>("release_export_destination", { id });
+export type DeliveryQc = { black: [number, number][]; lumaMin?: number; lumaMax?: number; integratedLufs?: number; truePeakDb?: number };
+export const reserveQcProof = () => invoke<string>("reserve_qc_proof");
+export const reserveRenderCache = () => invoke<string>("reserve_render_cache");
+export const renderCacheFile = (id: string) => invoke<string>("render_cache_file", { id });
+export type ReviewLinks = { editor: string; reviewer: string; viewer: string };
+export type ReviewNote = { id: string; at: number; author: string; text: string; resolved: boolean };
+export const startReviewShare = (id: string, address: string) => invoke<ReviewLinks>("start_review_share", { id, address });
+export const reviewShareNotes = () => invoke<ReviewNote[]>("review_share_notes");
+export const stopReviewShare = () => invoke<void>("stop_review_share");
+export const previewExportOutput = (id: string) => invoke<Asset>("preview_export_output", { id });
+export const chooseSharedLibrary = () => invoke<string | null>("choose_shared_library");
+export const listImportPhones = () => invoke<{ id: string; name: string }[]>("list_import_phones");
+export const importPhoneMedia = (id: string) => invoke<Asset[]>("import_phone_media", { id });
+export const publishSharedMedia = (folder: string, asset: Asset) => invoke<string>("publish_shared_media", { folder, asset });
+export const syncSharedMedia = (folder: string, known: string[]) => invoke<{ assets: Asset[]; warnings: string[] }>("sync_shared_media", { folder, known });
+export const inspectQcProof = (id: string) => invoke<DeliveryQc>("inspect_qc_proof", { id });
 export const startBatchExport = (id: string, project: Project, quality: string,
   variants: ExportVariant[], half: boolean, range?: EditRange, format?: ExportFormat, bitrate?: number, extras?: DeliveryExtras) =>
   invoke<boolean>("start_batch_export", { id, project, quality, variants, half, range, format, bitrate, extras });
@@ -80,6 +114,7 @@ export const watchBatchFrames = (fn: (event: { batch: string; frames: ExportStar
 
 export const openExportOutput = (id: string, folder: boolean) =>
   invoke<void>("open_export_output", { id, folder });
+export const copyExportForSharing = (id: string) => invoke<void>("copy_export_for_sharing", { id });
 
 export const cancelJob = (id: string) => invoke<void>("cancel_job", { id });
 export const createOptimizedMedia = (asset: Asset) =>

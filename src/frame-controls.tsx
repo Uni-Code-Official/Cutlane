@@ -2,11 +2,13 @@ import { effectStyle } from "./effect-styles";
 import { EffectStyleControls } from "./effect-style-controls";
 import { useState, type PointerEvent } from "react";
 import { frameMap, frameType, readCube, type FrameInput } from "./frame-effects";
+import { createMask } from "./mask";
 import { Select } from "./select";
 import type { Asset, Clip } from "./model";
 
-export function FrameControls({id,clip,assets,change,trackPoint}: {
+export function FrameControls({id,clip,assets,clips,change,trackPoint}: {
   id: string; clip: Clip; assets: Asset[]; change: (value: FrameInput) => void; trackPoint: (id: string)=>void;
+  clips?: Clip[];
 }) {
   const kind = frameType(id);
   const input = clip.frameInputs?.[id] ?? {};
@@ -20,6 +22,7 @@ export function FrameControls({id,clip,assets,change,trackPoint}: {
     return [unit((event.clientX-bounds.left)/bounds.width),unit((event.clientY-bounds.top)/bounds.height)];
   };
   const map=frameMap(id);
+  const key = kind === "lumakey" || kind === "differencekey";
   const touch = (event: PointerEvent<HTMLDivElement>, reset: boolean) => {
     if (event.target !== event.currentTarget) return;
     if (reset) event.currentTarget.setPointerCapture(event.pointerId);
@@ -27,18 +30,32 @@ export function FrameControls({id,clip,assets,change,trackPoint}: {
     update({brush: [...(reset ? [] : input.brush ?? []),[...geometry(event),1]].slice(-16)});
   };
   return <div className="frame-controls">
-    {!["stutter","drop","premul","unpremul"].includes(kind) && <label className="field">
-      <span>{kind === "lut" ? "Blend" : "Strength"}</span>
-      <input type="range" min={0} max={100} value={Math.round((input.amount ?? .7)*100)}
+    {!["stutter","drop","premul","unpremul","trackmatte"].includes(kind) && <label className="field">
+      <span>{key ? "Threshold" : kind === "lut" ? "Blend" : "Strength"}</span>
+      <input type="range" min={0} max={100} value={Math.round((input.amount ?? (key ? .16 : .7))*100)}
         onChange={(event)=>update({amount:Number(event.currentTarget.value)/100})} />
     </label>}
     {map && <label className="field">
-      <span>{map === "depth" ? "Depth map" : "Source"}</span>
+      <span>{kind === "differencekey" ? "Clean plate" : map === "depth" ? "Depth map" : "Source"}</span>
       <Select value={input.asset ?? ""} onChange={(asset)=>update({asset:asset || undefined})}>
         <option value="">{map === "depth" ? "Estimated from brightness" : "Choose imported media"}</option>
         {assets.filter(({kind})=>kind !== "audio").map(({id,name})=><option key={id} value={id}>{name}</option>)}
       </Select>
     </label>}
+    {key && <label className="field"><span>Edge softness</span><input aria-label="Key edge softness" type="range" min={0} max={100}
+      value={Math.round(Number(input.options?.softness ?? .08) * 100)}
+      onChange={(event) => update({ options: { ...input.options, softness: event.currentTarget.valueAsNumber / 100 } })} /></label>}
+    {kind === "lumakey" && <label className="field"><span>Remove</span>
+      <Select aria-label="Luma key background" value={input.mode ?? "black"} onChange={(mode) => update({ mode })}>
+        <option value="black">Dark background</option><option value="white">Light background</option>
+      </Select></label>}
+    {kind === "trackmatte" && <label className="field"><span>Matte clip</span>
+      <Select aria-label="Track matte source" value={input.matteClip ?? ""} onChange={(matteClip) => update({ matteClip })}>
+        <option value="">Choose another picture clip</option>
+        {clips?.filter((item) => item.id !== clip.id && item.trackId !== clip.trackId &&
+          assets.some((asset) => asset.id === item.assetId && asset.kind !== "audio"))
+          .map((item) => <option key={item.id} value={item.id}>{item.label}</option>)}
+      </Select></label>}
     {kind === "lut" && <label className="field">
       <span>3D LUT</span>
       <input type="file" accept=".cube" onChange={async (event)=> {
@@ -56,11 +73,35 @@ export function FrameControls({id,clip,assets,change,trackPoint}: {
         {clip.masks?.map(({id,shape})=><option key={id} value={id}>{shape}</option>)}
       </Select>
     </label>}
-    {["maskblur","setmatte","pixelsort"].includes(kind) && <label className="field">
+    {kind === "maskblur" && assets.find(({ id }) => id === clip.assetId)?.kind === "video" &&
+      <button className="wide" type="button" onClick={() => trackPoint(id)}>Track blur mask from first frame</button>}
+    {kind === "hslgrade" && <>
+      {([
+        ["hue", "Hue center", 0, 360, 1, 0], ["width", "Hue tolerance", 1, 180, 1, 35],
+        ["minSat", "Minimum saturation", 0, 1, .01, .12], ["lightLow", "Minimum lightness", 0, 1, .01, 0],
+        ["lightHigh", "Maximum lightness", 0, 1, .01, 1], ["saturation", "Saturation change", -1, 1, .01, .25],
+        ["exposure", "Exposure change", -2, 2, .01, 0],
+      ] as const).map(([field, label, min, max, step, fallback]) => <label className="field" key={field}>
+        <span>{label}</span><input type="range" aria-label={label} min={min} max={max} step={step}
+          value={Number(input.options?.[field] ?? fallback)} onChange={(event) =>
+            update({ options: { ...input.options, [field]: event.currentTarget.valueAsNumber } })} />
+      </label>)}
+      <label className="field"><span>Grade region</span><Select aria-label="Grade region" value={input.mask?.shape ?? "full"} onChange={(shape) =>
+        update({ mask: shape === "full" ? undefined : { ...createMask(shape === "square" ? "square" : "circle"), feather: 15 } })}>
+        <option value="full">Full picture</option><option value="circle">Circle window</option><option value="square">Rectangle window</option>
+      </Select></label>
+      {input.mask && <>{(["x", "y", "width", "height"] as const).map((axis) => <label className="field" key={axis}>
+        <span>Window {axis}</span><input type="range" min={axis === "width" || axis === "height" ? 1 : 0} max={100}
+          value={input.mask![axis]} onChange={(event) => update({ mask: { ...input.mask!, keys: [], [axis]: event.currentTarget.valueAsNumber } })} />
+      </label>)}
+      {assets.find(({ id }) => id === clip.assetId)?.kind === "video" &&
+        <button type="button" onClick={() => trackPoint(id)}>Track grade window from first frame</button>}</>}
+    </>}
+    {["maskblur","setmatte","trackmatte","pixelsort"].includes(kind) && <label className="field">
       <span>{kind === "pixelsort" ? "Light to dark" : "Invert matte"}</span>
       <input type="checkbox" checked={input.reverse ?? false} onChange={(event)=>update({reverse:event.currentTarget.checked})} />
     </label>}
-    {kind === "setmatte" && <label className="field">
+    {(kind === "setmatte" || kind === "trackmatte") && <label className="field">
       <span>Matte channel</span>
       <Select value={input.channel ?? "luma"} onChange={(channel)=>update({channel})}>
         <option value="luma">Luminance</option><option value="alpha">Alpha</option>

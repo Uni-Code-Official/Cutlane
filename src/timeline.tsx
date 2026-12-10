@@ -436,8 +436,17 @@ export function Timeline({
             : undefined
         }
         onKeyDown={(event) => {
-          if (event.key === "Enter")
+          if (event.key === "Enter" && event.altKey && clip.compound) {
+            event.preventDefault();
+            event.stopPropagation();
+            openCompound(clip.id);
+            return;
+          }
+          if (event.key === "Enter" || event.key === " ") {
+            event.preventDefault();
+            event.stopPropagation();
             select(clip.id, event.shiftKey || event.ctrlKey);
+          }
           if (
             event.key === "ContextMenu" ||
             (event.shiftKey && event.key === "F10")

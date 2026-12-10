@@ -53,6 +53,16 @@ textarea:focus-visible,
   outline: 2px solid var(--gold);
   outline-offset: -2px;
 }
+
+[data-editor-pane]:focus-visible { outline: 2px solid currentColor; outline-offset: -2px; }
+.cached-program { width: 100%; height: 100%; object-fit: contain; }
+.delivery-player { display: block; max-height: 58vh; width: 100%; object-fit: contain; background: #090a0b; }
+.render-cache-bar { display: flex; align-items: center; gap: 8px; border-top: 3px solid #a86462; padding: 2px 8px; }
+.render-cache-bar[data-state="queued"] { border-color: #c2a15c; }
+.render-cache-bar[data-state="ready"] { border-color: #70af86; }
+
+/* Frame and timeline coordinates stay in the media's original orientation. */
+.timeline-scroll, .viewer-canvas, .source-viewer, .viewer-scrub { direction: ltr; }
 input,
 textarea {
   min-width: 0;
@@ -1640,6 +1650,30 @@ p {
   isolation: isolate;
   touch-action: none;
 }
+
+.viewer-motion-path {
+  position: absolute;
+  inset: 0;
+  z-index: 7;
+  pointer-events: none;
+}
+.viewer-motion-path svg { width: 100%; height: 100%; overflow: visible; }
+.viewer-motion-path polyline { stroke: #efcf92; stroke-width: 1.5px; }
+.viewer-motion-path button {
+  position: absolute;
+  width: 13px;
+  height: 13px;
+  padding: 0;
+  transform: translate(-50%, -50%);
+  border-radius: 50%;
+  border: 1px solid #202126;
+  background: #efcf92;
+  box-shadow: 0 0 0 1px #efcf92;
+  cursor: move;
+  pointer-events: auto;
+  touch-action: none;
+}
+.viewer-motion-path .motion-handle { border-radius: 2px; background: #292b32; }
 .viewer-effect {
   position: absolute;
   inset: 0;
@@ -3393,6 +3427,17 @@ button.home-create:is(:hover, :focus-visible):not(:disabled) {
 .media-metadata > span { color: var(--muted); font-size: 11px; }
 .offline-label { display: block; color: var(--gold); font-size: 9px; }
 .editor-form { display: grid; gap: 12px; }
+.multicam-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; }
+.multicam-grid button { min-width: 0; display: grid; padding: 4px; gap: 6px; }
+.multicam-grid video { width: 100%; aspect-ratio: 16 / 9; background: #111217; }
+.multicam-grid span { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.multicam-grid button[aria-pressed="true"] { border-color: #f0c987; }
+.spectrogram { position: relative; }
+.spectrogram canvas { display: block; width: 100%; height: auto; background: #10141f; cursor: crosshair; touch-action: none; }
+.spectrogram span { position: absolute; pointer-events: none; background: #e9cb8155; border: 1px solid #eed08a; }
+.lut-preview-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 5px; }
+.lut-preview-grid button { display: grid; gap: 5px; padding: 4px; text-align: left; min-width: 0; }
+.lut-preview-grid canvas { width: 100%; height: auto; background: #13141b; border-radius: 3px; }
 .editor-search, .editor-search-results { display: grid; gap: 4px; }
 .editor-search-controls { display: flex; align-items: center; gap: 8px; margin-bottom: 7px; }
 .editor-search-controls .search { flex: 1; min-width: 0; }
@@ -3661,3 +3706,40 @@ button.home-create:is(:hover, :focus-visible):not(:disabled) {
 .keyframe-graph .graph-curve { stroke: #83c8f5; stroke-width: 2; fill: none; }
 .keyframe-graph .graph-point { fill: #83c8f5; cursor: pointer; }
 .keyframe-graph .graph-point.selected { fill: white; }
+
+.grade-still-pair {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(140px, 1fr));
+  gap: 8px;
+}
+.grade-still-pair img,
+.grade-still-wipe img {
+  display: block;
+  width: 100%;
+  height: 154px;
+  object-fit: contain;
+  background: #111214;
+}
+.grade-still-wipe { position: relative; }
+.grade-still-wipe img + img { position: absolute; inset: 0; }
+
+.trim-viewer-pair {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 8px;
+}
+.trim-viewer-pair figure { margin: 0; min-width: 0; }
+.trim-viewer-pair img,
+.trim-viewer-pair .trim-empty {
+  display: block;
+  width: 100%;
+  height: 122px;
+  object-fit: contain;
+  background: #111214;
+}
+.trim-viewer-pair figcaption {
+  font-size: 11px;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}

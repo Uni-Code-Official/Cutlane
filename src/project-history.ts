@@ -66,7 +66,7 @@ export function saveHistory(state: HistoryState): SavedHistory | undefined {
   const trackPool = pool<Track>();
   const markerPool = pool<Marker>();
   const sequencePool = pool<Sequence>();
-  function snapshot({ assets, clips, tracks, markers, sequences, ...settings }: Project): Snapshot {
+  function snapshot({ assets, clips, tracks, markers, sequences, activity: _activity, ...settings }: Project): Snapshot {
     return { ...settings, assets: assetPool.encode(assets), clips: clipPool.encode(clips), tracks: trackPool.encode(tracks),
       markers: markers && markerPool.encode(markers), sequences: sequences && sequencePool.encode(sequences) };
   }

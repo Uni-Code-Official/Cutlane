@@ -76,9 +76,10 @@ export const plainDelivery: DeliveryExtras = {
   review: { timecode: false, safeAreas: false, watermark: "" }, chapters: false, author: "", description: "",
 };
 
-export function ReviewExport({ extras, metadata, change }: {
+export function ReviewExport({ extras, metadata, broadcast, change }: {
   extras: DeliveryExtras;
   metadata: boolean;
+  broadcast: boolean;
   change: (extras: DeliveryExtras) => void;
 }) {
   const review = extras.review;
@@ -101,6 +102,18 @@ export function ReviewExport({ extras, metadata, change }: {
           onChange={(event) => change({ ...extras, author: event.target.value })} /></label>
         <label className="field"><span>Description</span><input maxLength={800} value={extras.description}
           onChange={(event) => change({ ...extras, description: event.target.value })} /></label>
+        <label className="field"><span>Keywords</span><input maxLength={500} value={extras.keywords ?? ""}
+          onChange={(event) => change({ ...extras, keywords: event.target.value })} /></label>
+        <label className="field-check"><input type="checkbox" checked={!!extras.embeddedSubtitles}
+          onChange={(event) => change({ ...extras, embeddedSubtitles: event.target.checked })} /> Embed selectable subtitles</label>
+        {broadcast && extras.embeddedSubtitles && <label className="field"><span>Caption track format</span>
+          <Select aria-label="Caption track format" value={extras.broadcastCaptions ? "608" : "text"}
+            onChange={(value) => change({ ...extras, broadcastCaptions: value === "608" })}>
+            <option value="text">Selectable text</option><option value="608">CEA-608 closed captions</option>
+          </Select>
+        </label>}
+        {broadcast && extras.embeddedSubtitles && extras.broadcastCaptions &&
+          <p className="minor-copy">Use two lines of up to 32 basic Latin characters per caption.</p>}
       </>}
     </div>
   </details>;

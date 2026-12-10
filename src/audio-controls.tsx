@@ -29,6 +29,7 @@ const effects = [
   { field: "gateDb", label: "Gate threshold (dBFS)", min: -60, max: 0, value: -42 },
   { field: "deEss", label: "De-essing strength (%)", min: 0, max: 100, value: 50 },
   { field: "denoise", label: "Spectral noise reduction (dB)", min: 0, max: 30, value: 10 },
+  { field: "roomReduction", label: "Room tail reduction (%)", min: 0, max: 100, value: 55 },
 ] as const satisfies readonly { field: keyof AudioFx; label: string; min: number; max: number; value: number; step?: number; requires?: keyof AudioFx }[];
 
 export function StripControls({ strip = {}, change, channels = false, label = "" }: {
@@ -44,10 +45,20 @@ export function StripControls({ strip = {}, change, channels = false, label = ""
     <NumberField label={`${label}Stereo balance`} value={strip.pan ?? 0} min={-100} max={100} change={(pan) => change({ ...strip, pan })} />
     {channels && <label className="field"><span>Input channels</span>
       <Select aria-label="Input channels" value={strip.channel ?? ""} onChange={(value) => change({ ...strip, channel: value as AudioStrip["channel"] || undefined })}>
-        <option value="">Automatic stereo downmix</option>
+        <option value="">Automatic</option>
         <option value="mono">Mono mix to both ears</option>
         <option value="left">Left channel to both ears</option>
         <option value="right">Right channel to both ears</option>
+      </Select>
+    </label>}
+    {channels && <label className="field"><span>5.1 output assignment</span>
+      <Select aria-label="5.1 output assignment" value={strip.surround ?? ""} onChange={(value) =>
+        change({ ...strip, surround: value as AudioStrip["surround"] || undefined })}>
+        <option value="">Automatic</option>
+        <option value="front">Front left and right</option>
+        <option value="center">Center</option>
+        <option value="rear">Rear left and right</option>
+        <option value="lfe">LFE</option>
       </Select>
     </label>}
     <details className="audio-strip-effects">

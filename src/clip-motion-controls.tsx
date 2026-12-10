@@ -15,13 +15,15 @@ export function ClipMotionControls({motions,length,assets,snap,change}:{
       const option=(key:string,value:number|string)=>apply({options:{...settings.options,[key]:value}});
       return <details key={settings.id+"-"+at} className="frame-controls" open>
         <summary>{profile.name}</summary>
-        <label className="field"><span>Strength (%)</span>
-          <input type="number" min={0} max={175} value={settings.strength ?? 100}
-            onChange={(event)=>apply({strength:Number(event.currentTarget.value)})} />
+        <label className="field title-motion-slider"><span>Strength (%)</span>
+          <input type="range" min={0} max={175} value={settings.strength ?? 100}
+            onChange={(event)=>apply({strength:event.currentTarget.valueAsNumber})} />
+          <output>{settings.strength ?? 100}</output>
         </label>
-        <label className="field"><span>Speed</span>
-          <input type="number" min={.15} max={5} step={.05} value={settings.speed ?? 1}
-            onChange={(event)=>apply({speed:Number(event.currentTarget.value)})} />
+        <label className="field title-motion-slider"><span>Speed</span>
+          <input type="range" min={.15} max={5} step={.05} value={settings.speed ?? 1}
+            onChange={(event)=>apply({speed:event.currentTarget.valueAsNumber})} />
+          <output>{settings.speed ?? 1}×</output>
         </label>
         <label className="field"><span>Delay (s)</span>
           <input type="number" min={0} max={length} step={.03} value={settings.delay ?? 0}

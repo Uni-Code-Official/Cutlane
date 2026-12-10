@@ -79,7 +79,7 @@ export function SubtitleEditor({ project, jump, commit }: {
     {current && <fieldset disabled={locked.has(current.trackId)} className="editor-form subtitle-cue-edit">
       <label className="field"><span>Cue text</span><textarea key={`${current.id}/${current.text}`} maxLength={1000} defaultValue={current.text}
         onBlur={(event) => { const text = event.currentTarget.value; update(new Set([current.id]), (item) => editCaptionText(item, text)); }} /></label>
-      <TitleAppearance clip={current} change={(delta) => update(new Set([current.id]), (item) => ({ ...item, ...delta }))} />
+      <TitleAppearance clip={current} projectFonts={project.fonts ?? []} change={(delta) => update(new Set([current.id]), (item) => ({ ...item, ...delta }))} />
     </fieldset>}
     <div className="subtitle-toolbar">
       <Select aria-label="Caption style" value="" disabled={!target.size} onChange={(key) => {

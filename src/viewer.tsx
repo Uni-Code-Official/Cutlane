@@ -1,3 +1,7 @@
+import { compatibilityPreview } from "./preview-compatibility";
+import { MotionPath } from "./motion-path";
+import { resolveTrackMatte } from "./frame-reader";
+import { fadeCurve } from "./audio-samples";
 import { socialSafeZones } from "./safe-zones";
 import { barHeight } from "./letterbox";
 import { effectStyleUsesAudio } from "./effect-styles";
@@ -21,6 +25,7 @@ import { useLumaCut } from "./luma-cut-preview";
 import { titleFont, revealText, staggerAlpha, titleAxes, titleFocus, titleMaskStyle, titleStyle } from "./preset-text";
 import { titleAnimation, titleMotionMask, titleMotionStyle, typedTitle } from "./title-motion";
 import { TitlePreview } from "./title-preview";
+import { complexTitle } from "./rich-title";
 import { titleTiming } from "./title-timing";
 import { geometryFor, geometryAudio, SpatialFilters } from "./spatial-effect";
 import { cutEdit, cutScene, cutField, cutGrade, cutMask, cutVisual, fieldOpacity, gradeOpacity, mixWeights, slideOffset, smoothstep, transformPose } from "./preset-cut-preview";
@@ -47,11 +52,13 @@ import {
   looks,
   opacityAt,
   poseAt,
+  preserveTransformScope,
   clamp,
   type CutTransition,
   type Asset,
   type Clip,
   type Project,
+  type RenderClip,
 } from "./model";
 
 type LibraryEffect = { css: string; overlay?: string; pulse?: number[] };
@@ -72,10 +79,11 @@ const spatialLayers = (ids: string[], time: number, audio?: ProgramAudio) => ids
 const spatialUrl = (prefix: string, id: string, index: number) =>
   geometryFor(id) ? `url("#${prefix}-${id}-${index}")` : undefined;
 
-function OverlayEffect({ clip, time, width, height, fps, audio }: {
-  clip: Clip; time: number; width: number; height: number; fps: number; audio?: ProgramAudio;
+function OverlayEffect({ clip, time, width, height, fps, audio, bypassGrade }: {
+  clip: Clip; time: number; width: number; height: number; fps: number; audio?: ProgramAudio; bypassGrade?: boolean;
 }) {
   const id = useId();
+  const grades = useMemo(() => bypassGrade ? [] : activeGrades(clip), [clip.grades, bypassGrade]);
   const glows = useMemo(() => glowLayers(clip.effects), [clip.effects]);
   const mattes = useMemo(() => matteLayers(clip.effects), [clip.effects]);
   const particles = useMemo(() => particleFields(clip.effects), [clip.effects]);
@@ -84,6 +92,7 @@ function OverlayEffect({ clip, time, width, height, fps, audio }: {
     return id ? [{ id }] : [];
   });
   const filter = [
+    grades.length ? `url("#${id}-grade")` : undefined,
     ...clip.effects.flatMap((effect, index) => [
       glows.some((glow) => glow.index === index) ? `url("#${id}-${index}")` : effectFilter(effect, time),
       spatialUrl(id,effect,index),
@@ -97,6 +106,7 @@ function OverlayEffect({ clip, time, width, height, fps, audio }: {
   const background = effectBackground(clip.effects);
   if (!filter && !background && !particles.length && !programs.length) return null;
   return <>
+    {grades.length > 0 && <GradeEffects grades={grades} id={`${id}-grade`} />}
     <GlowFilters layers={glows} prefix={id} time={time} />
     <SilhouetteFilters effects={clip.effects} prefix={id} time={time} />
     <FringeFilters layers={fringeLayers(clip.effects,id)} />
@@ -130,7 +140,10 @@ type Props = {
   sampleLook?: string;
   selected?: string | null;
   maskEdit?: MaskEdit;
+  motionPath?: Clip;
   textDraft?: { id: string; value: string };
+  compatibilitySources?: ReadonlySet<string>;
+  onPreviewError?: (asset: Asset, path: string) => void;
   onSelect: (id: string) => void;
   onMove: (id: string, change: Partial<Clip>) => void;
   bypassGrade?: boolean;
@@ -157,6 +170,7 @@ function Stream({
   audio,
   splitAudio,
   matteAsset,
+  trackMatte,
   projectAssets,
   reducedMotion,
   quality,
@@ -167,6 +181,8 @@ function Stream({
   mixLeft,
   mixRight,
   smoothAudio,
+  compatibilityCopy,
+  onPreviewError,
 }: {
   clip: Clip;
   width: number;
@@ -175,6 +191,7 @@ function Stream({
   audio?: ProgramAudio;
   splitAudio?: boolean;
   matteAsset?: Asset;
+  trackMatte?: RenderClip;
   projectAssets: Asset[];
   reducedMotion?:boolean;
   quality: string;
@@ -196,6 +213,8 @@ function Stream({
   mixLeft: number;
   mixRight: number;
   smoothAudio: boolean;
+  compatibilityCopy?: string;
+  onPreviewError?: (asset: Asset, path: string) => void;
 }) {
   const media = useRef<HTMLMediaElement | null>(null);
   const attachMedia = useCallback((element: HTMLMediaElement | null) => {
@@ -360,11 +379,16 @@ function Stream({
           quality === "Full" ? 384 : playing ? 192 : 320,
         )
       : undefined;
-  const nativeAlphaProxy = (asset.alphaVideo && asset.videoCodec === "prores" || asset.videoCodec === "gif") ? asset.proxy : undefined;
+
   const previewCopy = quality === "Optimized" ? asset.optimized ?? asset.proxy
     : quality === "Auto" || scaledPreview(quality) ? asset.proxy ?? asset.optimized
     : quality === "Proxy" ? asset.proxy : undefined;
-  const url = mediaUrl(nativeAlphaProxy || (!sampling && !key && previewCopy) || asset.path);
+  const previewPath = compatibilityCopy || (!sampling && !key && previewCopy) || asset.path;
+  const url = mediaUrl(previewPath);
+  function mediaError() {
+    setCors(false);
+    onPreviewError?.(asset, previewPath);
+  }
   const filters = [
     looks.find((look) => look.id === (sampleLook ?? clip.look))?.css,
     clip.exposure ? `brightness(${1 + clip.exposure * 0.005})` : undefined,
@@ -413,8 +437,8 @@ function Stream({
     const fadeOut = Math.max(protection, clip.fadeOut, audioTail ?? 0);
     const gain = splitAudio ? 1 : Math.min(
       1,
-      fadeIn > 0 ? offset / fadeIn : 1,
-      fadeOut > 0 ? (clip.length - offset) / fadeOut : 1,
+      fadeIn > 0 ? fadeCurve(offset / fadeIn, clip.audioFadeCurve) : 1,
+      fadeOut > 0 ? fadeCurve((clip.length - offset) / fadeOut, clip.audioFadeCurve) : 1,
     );
     const level = holding ? 0 : clamp((clip.volume / 100) * gain, 0, 2);
     applyPreviewStrip(element, level * mixLeft, level * mixRight, asset.audio, clip.audioStrip?.channel);
@@ -467,23 +491,32 @@ function Stream({
   }, [key, url, previewSize]);
 
   const rasterActive = visible && !sampling && asset.kind !== "audio" &&
-    (clip.fit === "blur" || !!clip.sourceCrop || clip.effects.some(frameType) || !!clip.motions?.length);
+    (clip.fit === "blur" || !!clip.sourceCrop || !!clip.cornerPin?.length || clip.effects.some(frameType) || !!clip.motions?.length || (!!clip.shutterAngle && !!clip.keys.length));
+  const cell = clip.layoutCell;
+  const cellWidth = cell?.width ?? 100, cellHeight = cell?.height ?? 100;
+  const frameWidth = Math.max(2, Math.round(width * cellWidth / 100));
+  const frameHeight = Math.max(2, Math.round(height * cellHeight / 100));
   const raster = useFramePreview(asset,projectAssets,clip,frozen ? Math.max(0,freezeAt-1/fps) : local,
-    rasterActive,width,height,fps,playing,audio,reducedMotion,
-    scaledPreview(quality) || quality === "Full" ? targetSize : 480);
+    rasterActive,frameWidth,frameHeight,fps,playing,audio,reducedMotion,
+    scaledPreview(quality) || quality === "Full" ? targetSize : 480, trackMatte);
   const reducedPicture = useScaledPicture(media, image,
     scaledPreview(quality) && visible && !sampling && !key && !rasterActive && asset.kind !== "audio",
-    qualityRatio, width, height, url);
+    qualityRatio, frameWidth, frameHeight, url);
   const transitionMask = !sampling && cut?.mode === "mask" && transition && progress < 1
     ? cutMask(transition.kind, cut, progress)
     : undefined;
-  const images = [matte, transitionMask, lumaMask].filter(Boolean).map((url) => `url("${url}")`);
+  const images = [clip.cornerPin?.length && raster.ready ? undefined : matte, transitionMask, lumaMask].filter(Boolean).map((url) => `url("${url}")`);
+  const plane = !sampling && clip.plane;
+  const tilt = plane ? ` perspective(max(${plane.perspective}cqh, calc(${cellWidth * .95}cqw + ${cellHeight * .95 + Math.max(0, plane.depth)}cqh)))` +
+    ` translateZ(${plane.depth}cqh) rotateY(${plane.yaw}deg) rotateX(${plane.pitch}deg)` : "";
   const style = {
-    transform: `translate(${pose.x + shift[0] + exiting[0] + inLeft + outLeft}%, ${pose.y + shift[1] + exiting[1] + inTop + outTop}%) rotate(${pose.rotation + inAngle + outAngle}deg) scale(${inX * outX * (scale / 100) * (clip.flipX ? -1 : 1)},${inY * outY * (scale / 100) * (clip.flipY ? -1 : 1)})`,
+    ...(cell ? { left: `${cell.x}%`, top: `${cell.y}%`, width: `${cellWidth}%`, height: `${cellHeight}%` } : {}),
+    transformOrigin: clip.anchor ? `${50 + clip.anchor.x}% ${50 + clip.anchor.y}%` : undefined,
+    transform: `translate(${100 / cellWidth * (pose.x + shift[0] + exiting[0] + inLeft + outLeft)}%, ${100 / cellHeight * (pose.y + shift[1] + exiting[1] + inTop + outTop)}%) rotate(${pose.rotation + inAngle + outAngle}deg) scale(${inX * outX * (scale / 100) * (clip.flipX ? -1 : 1)},${inY * outY * (scale / 100) * (clip.flipY ? -1 : 1)})${tilt}`,
     clipPath: sampling ? undefined : shape ??
       ((top || right || bottom || left) ? `inset(${top}% ${right}% ${bottom}% ${left}%)` : undefined),
     opacity: sampling ? 1 : alpha * (cut?.mode === "luma" && !lumaMask ? progress : 1),
-    mixBlendMode: !sampling && cut?.mode === "mix" && progress < 1 ? ("plus-lighter" as const) : undefined,
+    mixBlendMode: sampling ? undefined : cut?.mode === "mix" && progress < 1 ? "plus-lighter" as const : clip.blendMode,
     maskImage: images.length ? images.join(", ") : undefined,
     maskSize: images.length ? "100% 100%" : undefined,
     maskComposite: images.length > 1 ? "intersect" : undefined,
@@ -563,7 +596,7 @@ function Stream({
       <audio
         src={url}
         crossOrigin={cors ? "anonymous" : undefined}
-        onError={() => setCors(false)}
+        onError={mediaError}
         preload="auto"
         ref={attachMedia}
         onLoadedMetadata={() => synchronize(true)}
@@ -584,7 +617,7 @@ function Stream({
         draggable={false}
         src={url}
         crossOrigin={cors ? "anonymous" : undefined}
-        onError={() => setCors(false)}
+        onError={mediaError}
         style={sourceStyle}
         muted={!audible}
         playsInline
@@ -615,9 +648,12 @@ export function Viewer({
   sampleLook,
   selected,
   maskEdit,
+  motionPath,
   textDraft,
   onSelect,
   onMove,
+  compatibilitySources,
+  onPreviewError,
   bypassGrade,
   colorPicker,
   pointPicker,
@@ -642,6 +678,7 @@ export function Viewer({
     x?: number;
     y?: number;
     fontSize?: number;
+    scale?: number;
   }>();
   const [sampleError, setSampleError] = useState("");
   const picking = !!colorPicker;
@@ -656,7 +693,7 @@ export function Viewer({
     y: number;
     bounds: DOMRect;
     pose: { x: number; y: number };
-    resize?: { x: number; y: number; radius: number; size: number };
+    resize?: { x: number; y: number; radius: number; size: number; property: "fontSize" | "scale" };
     last?: Partial<Clip>;
   } | null>(null);
   const visibleEntries = new Map(
@@ -719,7 +756,8 @@ export function Viewer({
             1,
             Math.hypot(event.clientX - x, event.clientY - y),
           ),
-          size: entry.clip.fontSize,
+          size: entry.clip.textVisual?.svg || entry.clip.textVisual?.animation?.id === "vector-shape" ? entry.clip.scale : entry.clip.fontSize,
+          property: entry.clip.textVisual?.svg || entry.clip.textVisual?.animation?.id === "vector-shape" ? "scale" : "fontSize",
         },
       };
       return;
@@ -797,15 +835,15 @@ export function Viewer({
     if (!g.last && Math.hypot(dx, dy) < 2) return;
     g.last = g.resize
       ? {
-          fontSize: clamp(
+          [g.resize.property]: clamp(
             (g.resize.size *
               Math.hypot(
                 event.clientX - g.resize.x,
                 event.clientY - g.resize.y,
               )) /
               g.resize.radius,
-            1,
-            30,
+            g.resize.property === "scale" ? 5 : 1,
+            g.resize.property === "scale" ? 400 : 30,
           ),
         }
       : {
@@ -857,18 +895,19 @@ export function Viewer({
               const edited =
                 maskEdit?.clip.id === key ? maskEdit.clip : original;
               const moving = draft?.key === key ? draft : undefined;
-              const clip = moving
+              const clip = preserveTransformScope(original, moving
                 ? {
                     ...edited,
                     x: moving.x ?? edited.x,
                     y: moving.y ?? edited.y,
                     fontSize: moving.fontSize ?? edited.fontSize,
+                    scale: moving.scale ?? edited.scale,
                     keys:
                       moving.x == null
                         ? edited.keys
                         : edited.keys.map(({ x: _x, y: _y, ...key }) => key),
                   }
-                : edited;
+                : edited);
               const focused = selected === owner && !maskEdit && !playing;
               if (track.kind === "effect" && clip.letterbox) {
                 const height = barHeight(project.width, project.height, clip.length, offset, clip.letterbox);
@@ -878,7 +917,7 @@ export function Viewer({
               }
               if (track.kind === "effect") {
                 return track.hidden ? null : <OverlayEffect key={key} clip={clip} time={time} width={project.width}
-                  height={project.height} fps={project.fps} audio={signal} />;
+                  height={project.height} fps={project.fps} audio={signal} bypassGrade={bypassGrade} />;
               }
               if (track.kind === "text") {
                 const content =
@@ -888,15 +927,20 @@ export function Viewer({
                 const visual = clip.textVisual;
                 const motion = visual?.animation;
                 const originalProfile = titleAnimation(motion?.id);
-                if (originalProfile?.renderer === "canvas" && !project.reduceTextMotion) {
-                  const editedTitle = { ...clip, text: content };
+                const shape = motion?.id === "vector-shape";
+                if (visual?.svg || visual?.lottie || visual?.rich || (originalProfile?.renderer === "canvas" && (!project.reduceTextMotion || shape)) ||
+                    (!motion && (visual?.autoFit || complexTitle(content)))) {
+                  const editedTitle = preserveTransformScope(clip, { ...clip, text: content, textVisual: shape && project.reduceTextMotion
+                    ? { ...visual, animation: { ...motion, strength: 0 } } : visual });
                   const layer = entries.find((entry) => entry.key === key);
-                  return <div key={key} className="viewer-text-overlay">
+                  return <div key={key} className="viewer-text-overlay" style={{ mixBlendMode: clip.blendMode }}>
                     <TitlePreview clip={editedTitle} time={offset} width={project.width}
                       height={project.height} timing={layer ? titleTiming(project,entries,layer) : {}} quality={quality} />
                     <div className={`viewer-title viewer-title-hit ${focused ? "viewer-selected" : ""}`}
                       data-view-key={key} style={{
                         left: `${50 + pose.x}%`, top: `${50 + pose.y}%`, fontSize: `${clip.fontSize}cqh`,
+                        width: shape ? `${motion.parameters?.width ?? 46}%` : undefined,
+                        height: shape ? `${motion.parameters?.height ?? 24}%` : undefined,
                         transform: `translate(-50%,-50%) rotate(${pose.rotation}deg) scale(${pose.scale/100})`,
                       }}>
                       <span aria-hidden="true">{content}</span>
@@ -926,7 +970,7 @@ export function Viewer({
                 const travel = visual?.scrollPeriod
                   ? 110 - 220 * ((Math.max(0, offset) % visual.scrollPeriod) / visual.scrollPeriod)
                   : 0;
-                return <div key={key} className="viewer-text-overlay">
+                return <div key={key} className="viewer-text-overlay" style={{ mixBlendMode: clip.blendMode }}>
                   {visual?.plate && <div className="viewer-effect" style={{ background: visual.plate }} />}
                   <div className={revealMask ? "viewer-title-mask" : "viewer-text-overlay"} style={revealMask}>
                   <div
@@ -991,6 +1035,8 @@ export function Viewer({
                   clip={clip}
                   bypassGrade={picking || bypassGrade}
                   asset={asset}
+                  compatibilityCopy={compatibilityPreview(asset, compatibilitySources?.has(asset.path) ?? false)}
+                  onPreviewError={onPreviewError}
                   offset={offset}
                   playing={playing}
                   playbackRate={playbackRate}
@@ -1005,6 +1051,7 @@ export function Viewer({
                   projectAssets={project.assets}
                   reducedMotion={project.reduceClipMotion}
                   matteAsset={cut?.matteAsset ? assets.get(cut.matteAsset) : undefined}
+                  trackMatte={resolveTrackMatte(clip, entry, entries)}
                   audioTail={audioTail}
                   outgoingCut={outgoingCut}
                   width={project.width}
@@ -1046,6 +1093,8 @@ export function Viewer({
             height={project.height}
           />
         )}
+        {motionPath && !playing && !maskEdit && !picking && !pointPicker && <MotionPath key={motionPath.id}
+          clip={motionPath} fps={project.fps} time={time} setKeys={(keys) => onMove(motionPath.id, { keys })} />}
       </div>
     </div>
   );

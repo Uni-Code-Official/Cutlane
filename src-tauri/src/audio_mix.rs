@@ -12,6 +12,8 @@ pub struct AudioStrip {
     pub channel: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub fx: Option<AudioFx>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub surround: Option<String>,
 }
 
 #[derive(Clone, Default, Deserialize, Serialize)]
@@ -43,6 +45,39 @@ pub struct AudioFx {
     pub hum: Option<u32>,
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub declick: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub room_reduction: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reflection_ms: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reflection_depth: Option<f64>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub spectral_notches: Vec<SpectralNotch>,
+}
+
+// Invert a dominant delayed reflection by summing successive copies with alternating gain.
+pub fn compensate_reflection(graph: &mut Vec<String>, input: &str, index: usize, seconds: f64, fx: &AudioFx) -> Option<String> {
+    let ms = fx.reflection_ms?.clamp(5.0, 350.0);
+    let amount = fx.reflection_depth.unwrap_or(35.0).clamp(0.0, 75.0) / 100.0;
+    if amount <= 0.0 { return None; }
+    graph.push(format!("[{input}]aresample=48000,asplit=4[reflectionDry{index}][reflectionIn{index}a][reflectionIn{index}b][reflectionIn{index}c]"));
+    for (tap, suffix) in ["a", "b", "c"].iter().enumerate() {
+        let power = (tap + 1) as i32;
+        let samples = (ms * 48.0 * f64::from(power)).round();
+        let gain = (-amount).powi(power);
+        graph.push(format!("[reflectionIn{index}{suffix}]adelay={samples:.0}S:all=1,volume={gain:.8}[reflectionOut{index}{suffix}]"));
+    }
+    let name = format!("reflectionFixed{index}");
+    graph.push(format!("[reflectionDry{index}][reflectionOut{index}a][reflectionOut{index}b][reflectionOut{index}c]amix=inputs=4:duration=first:normalize=0,atrim=duration={seconds:.6}[{name}]"));
+    Some(name)
+}
+
+#[derive(Clone, Deserialize, Serialize)]
+pub struct SpectralNotch {
+    start: f64,
+    end: f64,
+    low: f64,
+    high: f64,
 }
 
 #[derive(Clone, Default, Deserialize, Serialize)]
@@ -73,6 +108,8 @@ pub struct AudioAutomation {
 struct AudioPoint {
     at: f64,
     value: f64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    curve: Option<[f64; 2]>,
 }
 
 fn envelope(points: &[AudioPoint], clock: &str, pan: bool) -> String {
@@ -93,6 +130,7 @@ fn envelope(points: &[AudioPoint], clock: &str, pan: bool) -> String {
     fn span(points: &[AudioPoint], clock: &str, value: &impl Fn(AudioPoint) -> f64) -> String {
         if points.len() == 2 {
             let (a, b) = (points[0], points[1]);
+            if let Some(handles) = b.curve { return super::masks::bezier_segment(clock, a.at, b.at, value(a), value(b), handles); }
             let start = value(a);
             return format!(
                 "({start:.6}+({:.6})*clip(({clock}-{:.6})/{:.6},0,1))",
@@ -189,6 +227,21 @@ impl AudioFx {
         if self.declick {
             filters.push("adeclick".into());
         }
+        if let Some(strength) = self.room_reduction.filter(|value| *value > 0.0) {
+            let wet = strength.clamp(0.0, 100.0) / 100.0;
+            // Reduce the low-level late reflections between spoken sounds.
+            let threshold = amplitude(-37.0 + 12.0 * wet);
+            let range = amplitude(-30.0 * wet);
+            filters.push(format!("agate=threshold={threshold:.6}:range={range:.6}:ratio=3:attack=7:release=130:knee=3"));
+        }
+        for cut in self.spectral_notches.iter().take(64) {
+            if [cut.start, cut.end, cut.low, cut.high].into_iter().all(f64::is_finite)
+                && cut.start >= 0.0 && cut.end > cut.start && cut.low >= 30.0 && cut.high <= 8000.0 && cut.high - cut.low >= 10.0 {
+                let middle = (cut.low + cut.high) / 2.0;
+                let width = cut.high - cut.low;
+                filters.push(format!("bandreject=f={middle:.3}:t=h:w={width:.3}:enable='between(t,{:.6},{:.6})'", cut.start, cut.end));
+            }
+        }
         if voice > 0.0 {
             filters.push(format!(
                 "highpass=f={:.1},equalizer=f=3300:t=q:w=1:g={:.3}",
@@ -227,6 +280,10 @@ impl AudioFx {
 }
 
 impl AudioStrip {
+    pub(crate) fn requires_stereo(&self) -> bool {
+        self.channel.is_some() || self.pan.unwrap_or_default() != 0.0
+    }
+
     pub(crate) fn append(&self, filters: &mut Vec<String>, channels: u64) {
         match self.channel.as_deref() {
             Some("mono") if channels > 1 => {
@@ -260,6 +317,15 @@ impl AudioStrip {
     }
 }
 
+pub(crate) fn route_surround(route: Option<&str>) -> &'static str {
+    match route {
+        Some("center") => "pan=5.1|FC=0.5*c0+0.5*c1",
+        Some("rear") => "pan=5.1|BL=c0|BR=c1",
+        Some("lfe") => "lowpass=f=120,pan=5.1|LFE=0.5*c0+0.5*c1",
+        _ => "pan=5.1|FL=c0|FR=c1",
+    }
+}
+
 fn mix(inputs: &[String]) -> String {
     format!(
         "{}amix=inputs={}:duration=longest:normalize=0",
@@ -276,6 +342,7 @@ pub(crate) fn finish(
     duration: f64,
     audio_trim: &str,
     loudness: Option<f64>,
+    surround: bool,
 ) {
     let mut tracks = BTreeMap::<&str, Vec<String>>::new();
     for (role, source) in audio {
@@ -289,7 +356,8 @@ pub(crate) fn finish(
     for (index, (role, inputs)) in tracks.into_iter().enumerate() {
         let mut chain = vec![mix(&inputs)];
         if let Some(bus) = mixer.and_then(|mix| mix.buses.get(role)) {
-            bus.append(&mut chain, 2);
+            bus.append(&mut chain, if surround { 6 } else { 2 });
+            if surround && bus.requires_stereo() { chain.push(route_surround(bus.surround.as_deref()).into()); }
         }
         let output = format!("[role{index}]");
         if duck_depth.is_some() && role == "dialogue" {
@@ -317,13 +385,14 @@ pub(crate) fn finish(
         outputs.push("[ducked]".into());
     }
     let mut chain = if outputs.is_empty() {
-        vec!["anullsrc=r=48000:cl=stereo".into()]
+        vec![if surround { "anullsrc=r=48000:cl=5.1" } else { "anullsrc=r=48000:cl=stereo" }.into()]
     } else {
         vec![mix(&outputs)]
     };
     if !stem {
         if let Some(master) = mixer.and_then(|mix| mix.master.as_ref()) {
-            master.append(&mut chain, 2);
+            master.append(&mut chain, if surround { 6 } else { 2 });
+            if surround && master.requires_stereo() { chain.push(route_surround(master.surround.as_deref()).into()); }
         }
     }
     if !outputs.is_empty() {

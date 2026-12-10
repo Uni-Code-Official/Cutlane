@@ -8,6 +8,16 @@ pub(crate) mod title_motion;
 #[serde(rename_all = "camelCase")]
 pub(crate) struct Visual {
     pub animation: Option<title_motion::Settings>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub svg: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub lottie: Option<serde_json::Value>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub svg_draw: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub rich: Option<serde_json::Value>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub auto_fit: Option<TextBoxFit>,
     pub style: Option<String>,
     pub layout: Option<String>,
     pub align: Option<String>,
@@ -21,6 +31,12 @@ pub(crate) struct Visual {
     pub blur_in: Option<bool>,
     pub scroll_period: Option<f64>,
     pub count: Option<String>,
+}
+
+#[derive(Deserialize, Serialize)]
+pub(crate) struct TextBoxFit {
+    pub width: f64,
+    pub height: f64,
 }
 
 pub(crate) fn hex(value: &str) -> Option<&str> {

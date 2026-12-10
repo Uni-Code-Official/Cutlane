@@ -1,4 +1,5 @@
 import { stockSounds } from "./stock-sounds";
+import { cropCurve, curveProgress } from "./transform-curves";
 import type { Asset, AudioRole, Clip, Project, Track } from "./model";
 
 export const audioPresets = {
@@ -19,6 +20,10 @@ export type AudioFx = {
   denoise?: number;
   hum?: 50 | 60;
   declick?: boolean;
+  roomReduction?: number;
+  reflectionMs?: number;
+  reflectionDepth?: number;
+  spectralNotches?: { start: number; end: number; low: number; high: number }[];
 };
 
 export const roleTools: Partial<Record<AudioRole, { name: string; fx: Partial<AudioFx> }>> = {
@@ -44,6 +49,7 @@ export type AudioStrip = {
   gain?: number;
   pan?: number;
   channel?: "mono" | "left" | "right";
+  surround?: "front" | "center" | "rear" | "lfe";
   fx?: AudioFx;
 };
 
@@ -55,7 +61,7 @@ export type AudioMix = {
   smoothEdges?: boolean;
 };
 
-export type AudioPoint = { at: number; value: number };
+export type AudioPoint = { at: number; value: number; curve?: import("./transform-curves").CurveHandles };
 export type AudioEnvelope = "gain" | "pan";
 export type AudioAutomation = Partial<Record<AudioEnvelope, AudioPoint[]>>;
 
@@ -72,7 +78,8 @@ export function readEnvelope(points: AudioPoint[] | undefined, at: number, fallb
     const next = points[i];
     if (at > next.at) continue;
     const prior = points[i - 1];
-    const weight = (at - prior.at) / Math.max(0.000001, next.at - prior.at);
+    const raw = (at - prior.at) / Math.max(0.000001, next.at - prior.at);
+    const weight = next.curve ? curveProgress(raw, next.curve) : raw;
     return prior.value + (next.value - prior.value) * weight;
   }
   return points[points.length - 1].value;
@@ -84,11 +91,21 @@ export function sliceAudioAutomation(automation: AudioAutomation | undefined, fr
     const points = automation[channel];
     if (!points?.length) return undefined;
     const fallback = envelopeBounds[channel].fallback;
-    return [
+    const trimmed: AudioPoint[] = [
       { at: 0, value: readEnvelope(points, from, fallback) },
-      ...points.filter(({ at }) => at > from && at < from + length).map((point) => ({ ...point, at: point.at - from })),
+      ...points.filter(({ at }) => at > from && at < from + length).map(({ at, value }) => ({ at: at - from, value })),
       { at: length, value: readEnvelope(points, from + length, fallback) },
     ];
+    for (let i = 1; i < trimmed.length; i++) {
+      const at = from + trimmed[i].at;
+      const index = points.findIndex((point) => point.at + 1e-8 >= at);
+      if (index <= 0 || !points[index].curve) continue;
+      const left = points[index - 1].at;
+      const span = points[index].at - left;
+      if (span > 0) trimmed[i].curve = cropCurve(points[index].curve!, Math.max(0, (from + trimmed[i - 1].at - left) / span),
+        Math.min(1, (at - left) / span));
+    }
+    return trimmed;
   };
   return { gain: slice("gain"), pan: slice("pan") };
 }

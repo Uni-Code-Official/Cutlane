@@ -4,7 +4,7 @@ import { createServer } from "vite";
 const vite = await createServer({ configFile: false, server: { middlewareMode: true }, appType: "custom" });
 try {
   const { emptyProject, newClip, endOf, sliceClip, renderClips } = await vite.ssrLoadModule("/src/model.ts");
-  const { advancedTrim, splitAudioDuration, deleteClips, fourPointEdit, styleSelectedCuts, transferKeyframes, chaptersFromMarkers, cutTime, dissolveCuts, editMarkedRange, matchCanvas, nudgeClips, parseTimecode,
+  const { advancedTrim, batchClipSpeed, splitAudioDuration, deleteClips, fourPointEdit, styleSelectedCuts, transferKeyframes, chaptersFromMarkers, cutTime, dissolveCuts, editMarkedRange, matchCanvas, nudgeClips, parseTimecode,
     pasteClipAttributes, placeSourceOnTrack, setClipLinks, sourcePatchClips, selectedExport, sourceReplace, splitAt, tidyTimeline, timelineGaps } =
     await vite.ssrLoadModule("/src/editor-tools.ts");
   const { parseSubtitles, writeSubtitles, captionClips, checkCaptions, formatCaptions } = await vite.ssrLoadModule("/src/subtitles.ts");
@@ -34,10 +34,148 @@ try {
   assert.equal(emphasized.clips[1], practice.clips[1]);
   assert.throws(() => emphasizeCaptions(captionProject, new Set([practice.clips[1].id]), "Classic"), /unlocked caption/);
 
+  const { colorLevels, matchColorLevels } = await vite.ssrLoadModule("/src/color-reference.ts");
+  const flat = (red, green, blue) => new Uint8ClampedArray([red, green, blue, 255, 255, 255, 255, 0]);
+  const originalLevels = colorLevels(flat(35, 75, 105));
+  const targetLevels = colorLevels(flat(61, 75, 85));
+  const match = matchColorLevels(originalLevels, targetLevels);
+  assert.deepEqual(match.gain, [1, 1, 1]);
+  assert.ok(Math.abs(match.lift[0] * 255 - 26) < 1e-8);
+  assert.equal(match.lift[1], 0);
+  assert.ok(Math.abs(match.lift[2] * 255 + 20) < 1e-8);
+
+  const { wrapTitleLines } = await vite.ssrLoadModule("/src/fitted-title.ts");
+  const { validTextVisual } = await vite.ssrLoadModule("/src/preset-text.ts");
+  assert.deepEqual(wrapTitleLines("two words\nlongword", 4, (line) => Array.from(line).length),
+    ["two", "word", "s", "long", "word"]);
+  assert.ok(validTextVisual({ font: "serif", align: "right", autoFit: { width: 60, height: 20 } }));
+  assert.ok(!validTextVisual({ autoFit: { width: 60, height: 0 } }));
+
+  const { resolveKeys } = await vite.ssrLoadModule("/src/shortcuts.tsx");
+  assert.equal(resolveKeys({ undo: "R" }).undo, "R");
+  assert.equal(resolveKeys({ undo: "R" }).toggleRipple, "");
+  assert.equal(resolveKeys({}).exportProject, "Ctrl+E");
+  assert.equal(resolveKeys({ exportProject: "" }).exportProject, "");
+
   const project = emptyProject();
   const [titles, , video, audio] = project.tracks;
   const asset = { id: "source", name: "Source", path: "source.webm", kind: "video",
     duration: 30, width: 3840, height: 2160, fps: 23.976, audio: true };
+  {
+    const { poseAt } = await vite.ssrLoadModule("/src/model.ts");
+    const { parseTransformExpression } = await vite.ssrLoadModule("/src/transform-expressions.ts");
+    const { mergeProjectRevisions } = await vite.ssrLoadModule("/src/project-collaboration.ts");
+    const { applyRetimeCurve } = await vite.ssrLoadModule("/src/speed-ramps.ts");
+    const driver = { ...newClip(video, 0, asset), length: 3, keys: [{ at: 3, x: 30 }] };
+    const follower = { ...newClip(titles, 0), length: 3, motionParent: driver.id,
+      transformExpressions: { y: parseTransformExpression("loop(1, 10)") } };
+    const base = { ...project, assets: [asset], clips: [driver, follower] };
+    const visible = renderClips(base).find(({ clip }) => clip.id === follower.id).clip;
+    assert.equal(poseAt(visible, 2).x, 20);
+    assert.equal(poseAt(visible, .25).y, 39);
+    const trimmed = sliceClip(follower, .25, 2);
+    assert.equal(poseAt(trimmed, 0).y, 39);
+    assert.throws(() => parseTransformExpression("eval(x)"), /Use wiggle/);
+    const local = { ...base, clips: [{ ...driver, scale: 80 }, follower] };
+    const remote = { ...base, clips: [driver, { ...follower, text: "Remote title" }] };
+    const merged = mergeProjectRevisions(base, local, remote);
+    assert.deepEqual(merged.conflicts, []);
+    assert.equal(merged.project.clips[0].scale, 80);
+    assert.equal(merged.project.clips[1].text, "Remote title");
+    assert.ok(mergeProjectRevisions(base, local, { ...base, clips: [{ ...driver, scale: 60 }, follower] }).conflicts.some(path => path.endsWith("scale")));
+    const source = { ...base, clips: [driver] };
+    const [ramp] = applyRetimeCurve(source, driver, [2, .25, .25, 2], "frameBlend").clips;
+    assert.equal(ramp.length, driver.length);
+    const parts = ramp.compound.clips;
+    assert.equal(parts[0].retimeInterpolation, "frameBlend");
+    assert.ok(parts[0].rate > parts[Math.floor(parts.length / 2)].rate);
+    assert.ok(Math.abs(parts.at(-1).source + parts.at(-1).rate * parts.at(-1).length - 3) < 1e-6);
+    const [updated] = applyRetimeCurve({ ...source, clips: [ramp] }, ramp, [1, 2, 2, 1], "opticalFlow").clips;
+    assert.equal(updated.retimeCurve.base.id, driver.id);
+  }
+  {
+    const { buildMulticam, switchMulticam, timecodeSeconds } = await vite.ssrLoadModule("/src/multicam.tsx");
+    const { arrangeSplitLayout } = await vite.ssrLoadModule("/src/layout-templates.ts");
+    const { readInterchange, writeInterchange, linkInterchange } = await vite.ssrLoadModule("/src/interchange.ts");
+    const { audioSampleEdit, fadeCurve } = await vite.ssrLoadModule("/src/audio-samples.tsx");
+    const { spectrum } = await vite.ssrLoadModule("/src/spectrogram.tsx");
+    const shot = { ...newClip(video, 1, asset), length: 4, source: 3 };
+    const alternate = { ...newClip(video, 9, asset), length: 5, source: 6 };
+    assert.equal(timecodeSeconds("01:00:00:00", 30), 3600);
+    assert.equal(timecodeSeconds("00:01:00;00", 30000 / 1001), undefined);
+    assert.ok(Math.abs(timecodeSeconds("00:10:00;00", 30000 / 1001) - 600) < .002);
+    const multicam = buildMulticam([shot, alternate], [0, -1], video, 30);
+    assert.equal(multicam.length, 4);
+    assert.equal(multicam.multicam.angles[1].clip.source, 7);
+    const live = switchMulticam(multicam, 2.5, 1, 30, false);
+    assert.deepEqual(live.compound.clips.map(({ source, length }) => [source, length]), [[3, 1.5], [8.5, 2.5]]);
+    const replaced = switchMulticam(live, 3, 0, 30, true);
+    assert.deepEqual(replaced.multicam.cuts, [{ at: 0, angle: 0 }, { at: 1.5, angle: 0 }]);
+    const source = { ...project, assets: [asset], clips: [shot, alternate] };
+    const layout = arrangeSplitLayout(source, new Set([shot.id, alternate.id]), "Two-up");
+    assert.deepEqual(layout.clips.map(({ start, layoutCell }) => [start, layoutCell.x, layoutCell.width]), [[1, 0, 50], [1, 50, 50]]);
+    for (const format of ["edl", "otio"]) {
+      const edit = readInterchange(writeInterchange(source, format), format, project.fps);
+      const linked = linkInterchange(edit, source);
+      assert.deepEqual(linked.sequence.clips.map(({ start, source, length, assetId }) => [start, source, length, assetId]),
+        [[1, 3, 4, asset.id], [9, 6, 5, asset.id]]);
+    }
+    const sample = { ...shot, audioStrip: { fx: { spectralNotches: [{ start: .5, end: 2, low: 410, high: 470 }] } } };
+    const [left, right] = audioSampleEdit(sample, 24001, 192000, true);
+    assert.equal(Math.round(left.length * 48000), 24001);
+    assert.equal(right.start, left.start + left.length);
+    assert.equal(right.audioStrip.fx.spectralNotches[0].start, 0);
+    assert.ok(fadeCurve(.5, "equalPower") > .7);
+    const tone = Float32Array.from({ length: 512 }, (_, i) => Math.sin(2 * Math.PI * i / 16));
+    const fft = spectrum(tone, 0);
+    assert.equal(fft.indexOf(Math.max(...fft)), 32);
+  }
+  {
+    const { speedRamps, rampSelectedClips } = await vite.ssrLoadModule("/src/speed-ramps.ts");
+    const { applyFinishingRecipe } = await vite.ssrLoadModule("/src/finishing-recipes.ts");
+    const { applyCutPresets } = await vite.ssrLoadModule("/src/cut-application.ts");
+    const { styleTitleRange, defaultRichTitle, validRichTitle } = await vite.ssrLoadModule("/src/rich-title.ts");
+    const { createMask, maskAt, sliceMask } = await vite.ssrLoadModule("/src/mask.ts");
+    const { readEnvelope, sliceAudioAutomation } = await vite.ssrLoadModule("/src/audio-mix.ts");
+    const picture = { ...newClip(video, 0, asset), source: 2, length: 4 };
+    const next = { ...newClip(video, 4, asset), source: 4, length: 4 };
+    const selected = new Set([picture.id, next.id]);
+    const edited = { ...project, assets: [asset], clips: [picture, next] };
+    for (const name of speedRamps) {
+      const ramp = rampSelectedClips(edited, selected, name, true, 2);
+      assert.deepEqual(ramp.clips.map(({ start, length }) => [start, length]), [[0, 4], [4, 4]]);
+      assert.ok(ramp.clips.every(({ compound }) => new Set(compound.clips.map(({ rate }) => rate)).size > 2));
+      for (const { compound } of ramp.clips) for (let i = 1; i < compound.clips.length; i++) {
+        const [a, b] = [compound.clips[i - 1], compound.clips[i]];
+        assert.ok(Math.abs(a.source + a.length * a.rate - b.source) < 1e-6);
+      }
+    }
+    const sound = { ...asset, id: "whoosh", name: "Whoosh", kind: "audio", duration: .5 };
+    const dressed = applyFinishingRecipe(edited, selected, "Warm film", sound);
+    assert.equal(dressed.clips.filter(({ letterbox }) => !!letterbox).length, 1);
+    assert.equal(dressed.clips.filter(({ assetId }) => assetId === sound.id).length, 2);
+    assert.equal(dressed.clips[0].look, "amber");
+    assert.equal(applyCutPresets(edited, selected, [{kind:"dissolve",duration:.6}]).count, 1);
+    const mask = createMask("rectangle");
+    mask.keys = [{ ...maskAt(mask, 0), at: 0, x: 20 }, { ...maskAt(mask, 0), at: 4, x: 100, curves: { x: [0, 0] } }];
+    assert.equal(maskAt(mask, 2).x, 30);
+    assert.ok(Math.abs(maskAt(sliceMask(mask, 1, 2), 1).x - 30) < 1e-8);
+    const gain = [{at:0,value:20},{at:4,value:100,curve:[0,0]}];
+    assert.equal(readEnvelope(gain, 2, 100), 30);
+    assert.ok(Math.abs(readEnvelope(sliceAudioAutomation({gain},1,2).gain, 1, 100) - 30) < 1e-8);
+    const rich = styleTitleRange(defaultRichTitle, "A👩‍💻B", {style:"Glow",color:"#889900",accent:"#778877"},2,4);
+    assert.deepEqual(rich.spans.map(({from,to}) => [from,to]), [[1,6]]);
+    assert.ok(validRichTitle(rich));
+  }
+  const { mayNeedPreviewCopy, compatibilityPreview } = await vite.ssrLoadModule("/src/preview-compatibility.ts");
+  const avi = { ...asset, path: "C:\\Media\\Archive.AVI", videoCodec: "mpeg4", proxy: "Preview.mp4" };
+  assert.equal(mayNeedPreviewCopy(avi), true);
+  assert.equal(compatibilityPreview(avi, false), "Preview.mp4");
+  const hevc = { ...asset, path: "Video.mp4", videoCodec: "hevc", proxy: "Video.preview.mp4" };
+  assert.equal(compatibilityPreview(hevc, false), undefined);
+  assert.equal(compatibilityPreview(hevc, true), "Video.preview.mp4");
+  assert.equal(mayNeedPreviewCopy({ ...asset, kind: "audio", path: "raw.aac" }), true);
+
   const first = { ...newClip(video, 0, asset), length: 4, source: 2,
     keys: [{ at: 0, x: 0 }, { at: 4, x: 100 }] };
   const second = { ...newClip(video, 4, asset), length: 4,
@@ -81,6 +219,14 @@ try {
 
   project.assets = [asset];
   project.clips = [first, second, bed];
+  const speedBatch = batchClipSpeed(project, new Set([first.id, second.id]), 2);
+  assert.deepEqual(speedBatch.clips.map(({ rate, length, start, source }) => [rate, length, start, source]),
+    [[2, 2, first.start, first.source], [2, 2, second.start, second.source], [bed.rate, bed.length, bed.start, bed.source]]);
+  const linkedBatch = { ...project, clips: [{ ...first, linkId: "example" }, second, { ...bed, linkId: "example" }],
+    tracks: project.tracks.map((track) => track.id === audio.id ? { ...track, locked: true } : track) };
+  const lockedBatch = batchClipSpeed(linkedBatch, new Set([first.id, second.id]), 2);
+  assert.deepEqual(lockedBatch.clips.map(({ rate }) => rate), [1, 2, 1]);
+  assert.equal(batchClipSpeed(project, new Set([first.id]), 0), project);
   const { audioEdgeTargets, trimQuietEdges } = await vite.ssrLoadModule("/src/batch-silence.tsx");
   assert.deepEqual(audioEdgeTargets(project, new Set(), new Set()).map(({ clipId }) => clipId), [bed.id]);
   const music = { ...bed, audioAutomation: { gain: [{ at: 0, value: 0 }, { at: 8, value: 100 }] } };
@@ -105,6 +251,12 @@ try {
   assert.deepEqual(closedGaps.clips.map(({ start }) => start), [0, 4]);
   const whooshCut = styleSelectedCuts(project, new Set([first.id, second.id]), [{ kind:"t041", duration:.4 }]);
   assert.equal(whooshCut.project.clips[1].transition.whoosh, true);
+  const overlap = { ...second, start: first.length - .5, transition: { from: first.id, kind: "dissolve", duration: .5, centered: false } };
+  const legacyBatch = styleSelectedCuts({ ...project, clips: [first, overlap] }, new Set([first.id, second.id]),
+    [{ kind: "wipe-left", duration: .8 }]);
+  assert.equal(legacyBatch.count, 1);
+  assert.equal(legacyBatch.project.clips[1].start, overlap.start);
+  assert.deepEqual(legacyBatch.project.clips[1].transition, { from: first.id, kind: "wipe-left", duration: .5, centered: false, whoosh: undefined });
 
   {
     const { searchSpeech } = await vite.ssrLoadModule("/src/speech-search.tsx");
@@ -212,6 +364,10 @@ try {
   assert.equal(byId(rippleSync, bed.id).start, 0);
   assert.equal(byId(rippleSync, bed.id).source, 4);
   assert.equal(byId(rippleSync, bed.id).length, 4);
+  const { trimViewerPair } = await vite.ssrLoadModule("/src/trim-viewers.tsx");
+  const trimPair = trimViewerPair(project, new Set([second.id]), "roll");
+  assert.equal(trimPair.outgoing.id, first.id);
+  assert.equal(trimPair.incoming.id, second.id);
   const rolled = advancedTrim(project, new Set([second.id]), "roll", 15);
   assert.equal(endOf(byId(rolled, first.id)), 4.5);
   assert.equal(byId(rolled, second.id).start, 4.5);
@@ -242,11 +398,26 @@ try {
   const replaced = fourPointEdit(project, { ...newClip(video, 0, asset), id: "cut", length: 1 }, ranges, "ripple");
   assert.equal(byId(replaced, second.id).start, 3);
 
-  const { parseExportProfile } = await vite.ssrLoadModule("/src/export-variants.ts");
+  const { estimatedExportBytes, parseExportProfile, resolveExportSize } = await vite.ssrLoadModule("/src/export-variants.ts");
   const profile = { id: "preset", name: "Review", format: "prores", size: "custom", fps: "24",
     quality: "high", width: "1920", height: "1080", bitrate: "" };
   assert.equal(parseExportProfile(profile).format, "prores");
   assert.throws(() => parseExportProfile({ ...profile, width: "1919" }), /unsupported/);
+  const { checkSocialExport } = await vite.ssrLoadModule("/src/social-export.ts");
+  const deliveryPortrait = resolveExportSize("vertical", project, "", "");
+  const social = { ...deliveryPortrait, seconds: 30, fps: 30, format: "h264", loudness: -14 };
+  for (const platform of ["shorts", "reels", "tiktok"]) assert.deepEqual(checkSocialExport(platform, social), []);
+  const warnings = checkSocialExport("reels", {
+    ...social, width: 3840, height: 2160, seconds: 901, fps: 15,
+    estimatedBytes: estimatedExportBytes(901, "h264", "balanced", 10000), loudness: -23,
+  });
+  assert.equal(warnings.length, 6);
+  assert.ok(warnings.some((warning) => warning.includes("1 GB")));
+  assert.ok(warnings.some((warning) => warning.includes("LUFS")));
+  assert.deepEqual(checkSocialExport("shorts", { ...social, width: 1080, height: 1080, seconds: 180 }), []);
+  assert.equal(checkSocialExport("tiktok", { ...social, seconds: 181 }).length, 1);
+  assert.equal(checkSocialExport("tiktok", { ...social, seconds: 601 }).length, 1);
+  assert.deepEqual(resolveExportSize("half", { width: 1922, height: 1080 }, "", ""), { width: 962, height: 540 });
   const { captureClipPreset, applyClipPreset, parseClipPreset } = await vite.ssrLoadModule("/src/clip-presets.ts");
   const style = captureClipPreset({ ...first, look: "blue", effects: ["glow"],
     motions: [{ id: "a001", asset: "external", speed: 2 }] }, "video", "Night", "Grade", ["cool"], ["contrast", "strength"]);
@@ -379,7 +550,45 @@ try {
   const tidyLocked = tidyTimeline({ ...laidOut, tracks: [titles, { ...video, locked: true }, audio] });
   assert.deepEqual(tidyLocked.clips.map(({ start }) => start), [3, 9, 4]);
 
-  const { clipboardMedia, resolveClipboardMedia, insertClips } = await vite.ssrLoadModule("/src/sequences.ts");
+  const { clipboardMedia, resolveClipboardMedia, insertClips, canLinkSequence, synchronizeSequenceInstances } =
+    await vite.ssrLoadModule("/src/sequences.ts");
+  const liveSource = { id: "liveSource", name: "Source timeline", tracks: [video], clips: [first] };
+  const live = { ...newClip(video, 0), sequenceId: liveSource.id,
+    length: 2, source: 0, compound: { tracks: liveSource.tracks, clips: liveSource.clips, duration: 2 } };
+  const trimmedLive = { ...live, id: "trimmed-live", source: 1, length: 1 };
+  const withLink = { ...project, clips: [live, trimmedLive], sequences: [liveSource] };
+  const synchronized = synchronizeSequenceInstances(withLink);
+  assert.deepEqual(synchronized.clips.map(({ length }) => length), [first.length, 1]);
+  assert.equal(synchronized.clips[0].compound.clips, liveSource.clips);
+  assert.equal(synchronizeSequenceInstances(synchronized), synchronized);
+  assert.equal(canLinkSequence(withLink, liveSource.id, liveSource.id), false);
+  const cycle = { ...withLink, sequences: [{ ...liveSource, clips: [live] }] };
+  assert.equal(canLinkSequence(cycle, liveSource.id), false);
+  const { vectorOverlay, vectorPresets } = await vite.ssrLoadModule("/src/vector-shapes.ts");
+  for (const name of Object.keys(vectorPresets)) assert.ok(validTitleAnimation(vectorOverlay(name).textVisual.animation));
+  const { addBrandTitle } = await vite.ssrLoadModule("/src/brand-titles.ts");
+  const logo = { ...asset, id: "logo", kind: "image", name: "Logo", path: "logo.png" };
+  const branded = addBrandTitle({ ...project, assets: [logo], brandKit: {
+    name: "Studio", logo: "logo", font: "serif", primary: "#262626", accent: "#ffe29b",
+  } }, 5, "outro");
+  assert.equal(branded.title.text, "Thanks for watching\nStudio");
+  assert.equal(branded.title.textVisual.font, "serif");
+  assert.ok(branded.project.clips.some((clip) => clip.label === "Brand logo" && clip.assetId === logo.id));
+  const { thumbnailProjects } = await vite.ssrLoadModule("/src/thumbnail-maker.tsx");
+  const thumbnails = thumbnailProjects(project, logo, { title: "Topic", sticker: "Arrow", layouts: ["headline", "left", "feature"] });
+  assert.equal(thumbnails.length, 3);
+  assert.ok(thumbnails.every((snapshot) => snapshot.width === 1280 && snapshot.fps === 30 &&
+    snapshot.clips.some((clip) => clip.label === "Arrow")));
+  const { formatCube, looks3d, updateLut } = await vite.ssrLoadModule("/src/color-luts.tsx");
+  const { readCube } = await vite.ssrLoadModule("/src/frame-effects.ts");
+  const colorSource = { ...first, effects: ["glow"] };
+  const gradedSource = { ...colorSource, ...updateLut(colorSource, "output-lut", { lut: looks3d[0].cube, amount: .7 }) };
+  assert.deepEqual(updateLut(gradedSource, "input-lut", { lut: looks3d[1].cube }).effects, ["input-lut", "glow", "output-lut"]);
+  assert.deepEqual(readCube(formatCube(looks3d[0].cube)), looks3d[0].cube);
+  const { applyMotionRecipe } = await vite.ssrLoadModule("/src/motion-recipes.tsx");
+  const movement = applyMotionRecipe(first, { recipe: "Slide", mode: "Ping-pong", easing: "Spring", strength: 100, speed: 2 });
+  assert.ok(movement.keys.length > 24 && movement.keys.some((key) => (key.x ?? 0) > 20));
+  assert.ok(movement.keys.every((key) => key.at <= first.length));
   const alternate = { ...asset, id: "alternate", path: "a different camera.webm", organization: { binId: "original bin", rating: 4 } };
   const dragCopy = { ...first, assetId: alternate.id, transition: { matteAsset: asset.id } };
   assert.deepEqual(clipboardMedia([dragCopy], [asset, alternate]), [asset, alternate]);

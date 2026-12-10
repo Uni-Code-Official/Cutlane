@@ -1,5 +1,6 @@
 use crate::media::{str_error, Asset, Project};
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 use std::collections::HashMap;
 use std::fs;
 use std::io::{BufReader, BufWriter, Write};
@@ -53,6 +54,20 @@ fn asset_relative_path(path: &Path) -> bool {
 pub fn read(file: &Path) -> Result<ProjectDocument> {
     let reader = BufReader::new(fs::File::open(file).map_err(str_error)?);
     let stored: FileProject = serde_json::from_reader(reader).map_err(str_error)?;
+    decode(file, stored)
+}
+
+fn revision(data: &[u8]) -> String {
+    Sha256::digest(data).iter().map(|byte| format!("{byte:02x}")).collect()
+}
+
+pub fn read_revision(file: &Path) -> Result<(ProjectDocument, String)> {
+    let data = fs::read(file).map_err(str_error)?;
+    let stored = serde_json::from_slice(&data).map_err(str_error)?;
+    Ok((decode(file, stored)?, revision(&data)))
+}
+
+fn decode(file: &Path, stored: FileProject) -> Result<ProjectDocument> {
     stored.project.validate()?;
     let mut document = ProjectDocument { project: stored.project, history: stored.history };
     let parent = file.parent().ok_or("Invalid project path.")?;
@@ -70,6 +85,24 @@ pub fn read(file: &Path) -> Result<ProjectDocument> {
         }
     }
     Ok(document)
+}
+
+pub fn write_checked(file: &Path, document: ProjectDocument, expected: Option<&str>) -> Result<String> {
+    let mut lock_name = file.as_os_str().to_os_string();
+    lock_name.push(".lock");
+    let lock = fs::File::options().read(true).write(true).create(true).truncate(false).open(lock_name).map_err(str_error)?;
+    lock.try_lock().map_err(|_| "The project is being saved by another Cutlane session. Try again.".to_owned())?;
+    let result = (|| {
+        if let Some(expected) = expected {
+            let disk = fs::read(file).map_err(|error| format!("Could not verify the saved project. {error}"))?;
+            if revision(&disk) != expected { return Err("Project changed on disk.".into()); }
+        }
+        write(file, document)?;
+        let updated = fs::read(file).map_err(str_error)?;
+        Ok(revision(&updated))
+    })();
+    let unlocked = lock.unlock().map_err(str_error);
+    result.and_then(|stamp| unlocked.map(|()| stamp))
 }
 
 pub fn write(file: &Path, mut document: ProjectDocument) -> Result<()> {
@@ -168,6 +201,26 @@ mod tests {
         assert_eq!(doc.history.unwrap().snapshots["future"][0]["name"], "after");
         let old: Project = serde_json::from_reader(fs::File::open(file).unwrap()).unwrap();
         assert_eq!(old.name, "Test project");
+    }
+
+    #[test]
+    fn stale_revision_cannot_overwrite_another_edit() {
+        let work = tempfile::tempdir().unwrap();
+        let file = work.path().join("shared.cutlane");
+        let original = write_checked(&file, ProjectDocument { project: project(), history: None }, None).unwrap();
+        let (mut first, loaded) = read_revision(&file).unwrap();
+        assert_eq!(original, loaded);
+        first.project.name = "First editor".into();
+        let current = write_checked(&file, first, Some(&loaded)).unwrap();
+        assert_ne!(current, loaded);
+        let mut stale = project();
+        stale.name = "Second editor's stale copy".into();
+        assert_eq!(write_checked(&file, ProjectDocument { project: stale, history: None }, Some(&loaded)).unwrap_err(),
+            "Project changed on disk.");
+        assert_eq!(read_revision(&file).unwrap().0.project.name, "First editor");
+        let lock = fs::File::options().read(true).write(true).open(work.path().join("shared.cutlane.lock")).unwrap();
+        lock.try_lock().unwrap();
+        assert!(write_checked(&file, ProjectDocument { project: project(), history: None }, Some(&current)).is_err());
     }
 
     #[test]

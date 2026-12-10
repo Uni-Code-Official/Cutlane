@@ -1,12 +1,14 @@
 # Cutlane master blueprint coverage
 
-Scope is the 407 numbered requirements in *Pro Video Editor — Master Feature Blueprint*, reviewed against Cutlane 0.18.0 source and the local checks for this update. Preset catalog entry counts are independent of the blueprint count.
+Scope is the 407 numbered requirements in *Pro Video Editor — Master Feature Blueprint*, reviewed against Cutlane 0.25.0 source and the local checks for this update. Preset catalog entry counts are independent of the blueprint count.
 
 | Implemented | Partial | Open | Unverified | Total |
 | ---: | ---: | ---: | ---: | ---: |
-| 170 | 77 | 160 | 0 | 407 |
+| 246 | 43 | 118 | 0 | 407 |
 
 Implemented rows have a working editor path identified. Partial rows have an editor path with a remaining requirement or a material platform verification gap. Open rows have no matching workflow identified. Unverified rows need a closer review of the source or preset coverage.
+
+F001 through F250 now contain 231 implemented, 18 partial and 1 open requirements.
 
 ## Foundation
 
@@ -22,7 +24,7 @@ Implemented rows have a working editor path identified. Partial rows have an edi
 | F008 | Collect project | Implemented | Collect project with media rewrites paths into a portable folder. |
 | F009 | Non-destructive editing | Implemented | Timeline edits reference the original files. |
 | F010 | Drag-and-drop import | Implemented | Desktop file and folder drops support multiple paths. |
-| F011 | Wide format support | Partial | FFmpeg probes and renders common types. Preview coverage depends on the WebView codecs and proxies. |
+| F011 | Wide format support | Partial | Automatic preview copies support legacy containers and codecs. The twelve named formats are checked with FFmpeg; Windows WebView2 playback still needs a full matrix run. |
 | F012 | Phone-footage fix | Implemented | Synthetic variable-frame-rate footage stays in sync through a source trim and constant-frame-rate export. The test compares the visible flash and decoded audio onset. |
 | F013 | Media bin | Implemented | List and thumbnail views with nested project bins. |
 | F014 | Hover-scrub | Implemented | Hover and move over a video thumbnail to scrub its source or proxy. |
@@ -31,8 +33,8 @@ Implemented rows have a working editor path identified. Partial rows have an edi
 | F017 | Ratings, labels and favorites | Implemented | Ratings, labels and a favorites filter. |
 | F018 | Image and GIF import | Implemented | Still images use the configurable default duration. Transparent PNG and WebP import as stills. Animated GIFs get a timed preview proxy and export from the original. |
 | F019 | Audio import with waveform | Implemented | Audio waveform thumbnails. |
-| F020 | Safe card and phone import | Partial | Copy mounted folders with SHA-256 verification and content deduplication. Direct import from MTP devices remains open. |
-| F021 | Built-in recorder | Partial | Microphone, webcam and screen capture can save to the bin or timeline. Simulated capture and native reimport passed. Test webcam hardware and the Windows screen-sharing picker on a physical Windows device. |
+| F020 | Safe card and phone import | Partial | Mounted card and drive import verifies SHA-256 and skips duplicate media. Direct MTP USB import uses Windows Portable Devices and verifies two reads against the saved file. A physical phone run is pending. |
+| F021 | Built-in recorder | Partial | Microphone, webcam and screen capture save to the bin or timeline. Chromium virtual microphone, virtual webcam and synthetic screen recording passed, with readable media checked by FFprobe. Windows device capture and the screen-sharing picker still need an interactive test. |
 | F022 | Transport controls | Implemented | Space toggles playback. J/K/L rewinds, pauses and plays at up to 8×. |
 | F023 | Frame stepping | Implemented | Frame, one-second, five-second and cut navigation. |
 | F024 | Timecode display | Implemented | Editable timecode in the program viewer. |
@@ -57,7 +59,7 @@ Implemented rows have a working editor path identified. Partial rows have an edi
 | F043 | Timeline zoom | Implemented | Timeline zoom, fit and individually adjustable track heights. |
 | F044 | Markers and ranges | Implemented | Colored markers and In / Out range. |
 | F045 | Cross-dissolve by drag | Implemented | Adjacent clips accept drag-and-drop transitions with editable duration. |
-| F046 | Constant speed and reverse | Partial | 0.10× to 10× constant-speed playback and export. General reverse remains open. |
+| F046 | Constant speed and reverse | Implemented | Set constant playback speed, reverse audio and video in bounded chunks, and restore forward playback for matching source ranges. |
 | F047 | Freeze frame | Implemented | Read the selected source frame into a still and insert an adjustable hold into the clip's track. |
 | F048 | Basic transform | Implemented | Clip x/y, scale, rotation, flip and canvas positioning. |
 | F049 | Crop and fit | Implemented | Crop, fit, fill or stretch in program preview and export. |
@@ -71,28 +73,28 @@ Implemented rows have a working editor path identified. Partial rows have an edi
 | F057 | Format and codec choice | Partial | MP4 H.264/H.265, WebM VP9, GIF, MP3 and WAV passed FFmpeg tests. HEVC availability on Windows depends on encoder support. |
 | F058 | Resolution, frame rate and quality | Implemented | Preset and custom dimensions, output frame rate, quality levels and optional video bitrate. |
 | F059 | Export range | Implemented | Whole timeline, marked range or selected clips. |
-| F060 | Hardware encoding with fallback | Partial | Hardware encoders are tried before software. Windows GPU execution still needs verification. |
+| F060 | Hardware encoding with fallback | Partial | A native export test forces NVENC to fail and verifies the resulting software-encoded video. Successful GPU export on Windows still needs verification. |
 | F061 | Background export | Implemented | Background export shows progress and estimated time remaining, supports cancellation and keeps the timeline editable. |
 | F062 | Still-frame export | Implemented | PNG and JPEG at the playhead through Export. |
-| F063 | Size estimate and finish actions | Partial | Size estimates for audio and explicitly set video bitrates. Open the output file or folder from Jobs. Sharing remains open. |
-| F064 | Core shortcuts | Partial | Editable keyboard map. Shortcut hints are shown on some controls. |
+| F063 | Size estimate and finish actions | Implemented | Jobs estimates output size, opens the file or its folder, and plays a completed export inside the editor. A compatibility copy handles unsupported playback codecs. The sharing tools copy the file or open a review link. |
+| F064 | Core shortcuts | Implemented | Editable shortcuts and current tooltip hints cover project creation, opening, saving, importing, exporting, playback and core timeline editing. |
 | F065 | Context menus | Implemented | Right-click actions for clips, track headers, timeline markers and media-bin entries. |
 | F066 | Dark theme with scalable UI | Implemented | Persistent interface scale control and high-contrast colors. |
-| F067 | Dockable panels | Open |  |
-| F068 | Preferences | Partial | Persistent still and title durations, autosave delay and proxy preferences. Cache relocation and language selection remain open. |
+| F067 | Dockable panels | Implemented | Reorder and resize media, preview and properties panels, resize the timeline, and save or restore named workspace layouts. |
+| F068 | Preferences | Implemented | Saves default still and title durations, cache location, autosave delay and English or Hindi. Core workspace navigation and preference labels use the chosen language. |
 | F069 | First-run tutorial | Implemented | Editable sample project with guided seek, split and undo actions and shortcut hints. |
-| F070 | Localization | Open |  |
+| F070 | Localization | Partial | English, Hindi and Arabic shell translations. Arabic mirrors the interface while canvas, time and timeline coordinates keep their orientation. Secondary workspaces and dialogs still need translation. |
 | F071 | Status bar | Implemented | Status bar shows save state, measured local cache size and progress for the active background task. |
-| F072 | Accessibility basics | Partial | Persistent high-contrast mode and interface scaling, with keyboard access to core workflows. Complete keyboard coverage still needs verification. |
+| F072 | Accessibility basics | Partial | High contrast, scaling, modal focus, keyboard clip and compound activation, F6 panel navigation and keyboard entry of custom mask corners. Some direct canvas gestures still need keyboard alternatives. |
 
 ## Speed Layer
 
 | ID | Requirement | Status | Evidence or remaining behavior |
 | --- | --- | --- | --- |
-| F073 | Command palette | Partial | Search commands, presets, clips and markers. Additional tools remain to be surfaced. |
+| F073 | Command palette | Partial | Search registered shortcuts, presets, preferences and tools. Jump directly to clips and markers in other timelines and compounds. A full audit of secondary controls remains. |
 | F074 | Quick-cut while playing | Implemented | Split uses the live playback clock and snaps to the timeline frame. The keyboard workflow was tested during playback. |
 | F075 | Smart ripple | Implemented | Ripple deletion and drag trims respect track-level opt-outs and leave other tracks untouched. |
-| F076 | Batch apply | Partial | Selected clips accept batch attribute paste. General batch application remains open. |
+| F076 | Batch apply | Implemented | Batch looks, effects, speed, motion, text presets and visual or editorial cuts across eligible unlocked selections. Editorial cuts use the same checks for source handles and beats as individual cuts. |
 | F077 | Paste attributes | Implemented | Copy and paste selected attribute categories. |
 | F078 | Favorites bar | Implemented | Pin ten presets across the catalog and apply them with the 1–0 keys. |
 | F079 | Recent and most-used lists | Implemented | Recently used and most-used sorting covers fonts as well as effect, transition and preset libraries. |
@@ -102,12 +104,12 @@ Implemented rows have a working editor path identified. Partial rows have an edi
 | F083 | Adjustment layers | Implemented | Adjustment layers affect composite image beneath them. |
 | F084 | Compound clips | Implemented | Editable compounds. |
 | F085 | Timeline search | Implemented | Search clips, effects, marker names and comments, captions and saved source transcripts. Jump to the matching timeline position. |
-| F086 | Tidy timeline | Partial | Remove unused tracks and close gaps across tracks while preserving audio-picture timing, markers and locked tracks. Automatic alignment remains open. |
-| F087 | One-click animation presets | Partial | Downloadable motion recipes. Coverage varies by clip and preset type. |
-| F088 | Strength and Speed sliders | Partial | Some preset controls. Shared strength, speed and keyframe editing on every preset remain open. |
+| F086 | Tidy timeline | Implemented | Tidy timelines or align selected audio takes against picture and tidy in one edit. Respects locked tracks and occupied ranges. |
+| F087 | One-click animation presets | Implemented | Apply Pop, Slide, Bounce, Spin, Zoom, Fade and Wiggle to selected picture, title and shape clips. In, out and looping modes produce editable keyframes. |
+| F088 | Strength and Speed sliders | Partial | Motion recipes use strength and speed sliders and generate editable transform keyframes. Catalog clip animations offer strength and speed sliders, including full-length camera motion. Procedural animation curves and older duration-only presets need further work. |
 | F089 | Text animation presets | Implemented | Text-animation presets with character, word and line variants. |
-| F090 | Hover preview | Partial | Preset cards and look previews. Check live hover on the selected clip for each catalog. |
-| F091 | Speed-ramp presets | Partial | Preset video motion and a speed-ramp cut. Reusable speed curves and beat alignment remain open. |
+| F090 | Hover preview | Implemented | Hover or focus ready titles, effects, filters, animations and visual transitions to see them in the project viewer without changing the timeline. |
+| F091 | Speed-ramp presets | Implemented | Hero moment, bullet time, montage pulse and flash in/out can align to beat markers. Each preset preserves the source range and cut duration in an editable compound. |
 | F092 | Punch-in zoom presets | Implemented | Subtle push-in, 1.3× snap zoom and slow zoom with automatic easing. The snap zoom has an editable shortcut. |
 | F093 | Camera-shake and handheld presets | Implemented | Light, medium and heavy shake hits and handheld motion, with motion blur that follows the movement. |
 | F094 | Hit effects | Implemented | Shake, flash and glitch hit presets snap to nearby markers or detected beats when timeline snapping is enabled. |
@@ -115,32 +117,32 @@ Implemented rows have a working editor path identified. Partial rows have an edi
 | F096 | Reveal and wipe presets | Implemented | Circle, diagonal, brush and ink transitions render with both shots visible during the reveal. |
 | F097 | Animated backgrounds | Implemented | Insert looping gradients, film grain, bokeh and particle backgrounds with editable loop duration and color. |
 | F098 | Save as preset | Implemented | Capture a clip’s animations, keyframes, look and effect stack in My clip presets. Reattach media maps in the target project. |
-| F099 | Transition packs | Partial | Transition packs and previews. Check live hover behavior across each pack. |
+| F099 | Transition packs | Implemented | Visual transition packs preview in the catalog and on a selected shared cut in the project viewer. Hover a ready transition to see a sample frame. |
 | F100 | One-key transition | Implemented | T applies the current favorite transition or cross dissolve. Ctrl+T cycles through downloaded favorites. |
-| F101 | Transition to all cuts | Partial | Apply one downloaded visual transition or a mix of favorites across selected cuts. Legacy overlaps and editorial cut operations remain manual. |
+| F101 | Transition to all cuts | Implemented | Apply a visual transition or a random set across selected cuts. Legacy overlaps keep their original cut length and timing. |
 | F102 | Effect preset packs | Implemented | Downloadable effect packs and timeline effect stacks. |
-| F103 | Look library | Partial | Look library. Full LUT import and adjustable intensity across look types remain open. |
+| F103 | Look library | Implemented | Live look thumbnails sample the selected clip at the playhead. Hover, apply, set intensity and import a custom .cube. |
 | F104 | Cinematic bars | Implemented | Timeline overlay clips for animated 2.39:1 and 1.85:1 bars. Opening and closing are adjustable and tested in exported frames. |
 | F105 | Blurred-background fill | Implemented | Fit with blurred background fills unused canvas space in editor preview and native export. |
-| F106 | Frame and device presets | Partial | Frame and matte presets. Device mockup coverage remains open. |
-| F107 | Split-screen and layout templates | Open |  |
-| F108 | Recipes | Partial | A saved clip style combines a look, effect stack and motion presets. Cross-track recipes with independent sound effects remain open. |
+| F106 | Frame and device presets | Implemented | Phone, tablet and monitor overlays have transparent screens, editable bezels, shadows and corner radii. |
+| F107 | Split-screen and layout templates | Implemented | Two-up, three-up, four-way grid, reaction and talking-head layouts arrange clips into editable timeline cells. Native export checks cell boundaries. |
+| F108 | Recipes | Implemented | One-click finishing recipes apply a look and animated film grain to selected clips, merge letterbox spans, and place editable whooshes on an independent audio track. |
 | F109 | Macro sliders | Implemented | Expose selected opacity, contrast, saturation and motion-strength sliders when saving a visual preset. |
 | F110 | Preset library | Implemented | Catalog categories, shared favorites, optional catalog tags, editable personal tags and search. My clip presets supports the same organization. |
 | F111 | Preset import and export | Implemented | Download and import versioned clip preset files without exporting the original footage. |
-| F112 | Before-and-after toggle | Partial | Color bypass and before/after in the Photo workspace. Preset-wide compare remains open. |
+| F112 | Before-and-after toggle | Implemented | The project viewer toggles before and after the latest preset edit while keeping the applied edit on the timeline. Photo also has its own comparison. |
 | F113 | Caption style presets | Implemented | Caption style preset recipes. |
 | F114 | Lower-third templates | Implemented | Lower-third title presets. |
 | F115 | Title templates | Implemented | Editable title preset layouts. |
-| F116 | Intro, outro and logo-reveal templates | Partial | Motion titles and reveals. Verify full editable intro, outro and logo templates. |
+| F116 | Intro, outro and logo-reveal templates | Implemented | Branded intro, outro and logo-reveal templates use the project's saved logo, palette and typeface. Each layer remains editable. |
 | F117 | End-screen and call-to-action templates | Implemented | Editable subscribe, follow, like and link-in-bio end screens with animated entrances and exits. |
-| F118 | Sticker, emoji and GIF libraries | Open |  |
-| F119 | Callout and annotation pack | Partial | Editable title presets and procedural callout graphics. Dedicated annotation template workflow remains open. |
-| F120 | Brand kit | Open |  |
+| F118 | Sticker, emoji and GIF libraries | Implemented | Searchable sticker library offers animated vector stickers, emoji, bundled GIFs and imported GIFs. Items can be clicked or dragged directly to the timeline. |
+| F119 | Callout and annotation pack | Implemented | Insert arrows, circles, highlight boxes, underline draws, progress bars and pointers. Pin a pointer to a tracked point using the Motion inspector. |
+| F120 | Brand kit | Implemented | Save and reuse a desktop brand kit with a logo, palette, typeface, caption style and watermark. Branded intro, outro and logo reveal use the kit. |
 | F121 | Project templates | Implemented | New Project opens editable Podcast clip, 15-second ad, Vlog and Tutorial timelines with named tracks and footage slots. |
 | F122 | Template slots | Implemented | Drop footage into a template slot and keep its placement, length, keyframes and surrounding captions. |
 | F123 | Batch variants | Implemented | The CLI batch manifest fills named footage slots and replaces named titles and captions per output using the same saved template. |
-| F124 | Auto-fit text | Open |  |
+| F124 | Auto-fit text | Implemented | Plain titles and captions can use a measured, resizable text box. Long tokens wrap and the font scales to the available height in preview and desktop export. |
 | F125 | Safe-zone-aware placement | Implemented | Project templates can place titles and captions inside the same TikTok, Reels or Shorts safe areas shown in the viewer. |
 | F126 | Smart aspect refit | Implemented | Refit the whole project to 16:9, 9:16 or 1:1. Nested titles resize and stay in the new safe area. Cropped template slots can switch to blurred fill. |
 | F127 | One-click voice fix | Implemented | Fix Voice combines spectral denoise, EQ, compression and de-essing with adjustable strength in the Audio inspector. |
@@ -153,11 +155,11 @@ Implemented rows have a working editor path identified. Partial rows have an edi
 | F134 | Audio presets | Implemented | Podcast, Radio, Telephone, Cinema, Hall and Fix Phone Mic presets for clips and mixer strips. |
 | F135 | Click-free edits | Implemented | Smooth Audio Cuts applies 5 ms crossfades when adjacent clips have source handles and short anti-click fades otherwise. |
 | F136 | Multi-ratio export | Implemented | 16:9, 9:16 and 1:1 from one batch. |
-| F137 | Platform presets with warnings | Partial | Common aspect and project presets. Platform warning rules remain open. |
+| F137 | Platform presets with warnings | Implemented | Shorts, Reels and TikTok presets set delivery format, size, frame rate and audio target. Export checks duration, frame geometry, estimated size or size limit, and audio loudness. |
 | F138 | Export queue | Implemented | Reserve destinations and queue, reorder or remove single exports during the current editor session. |
 | F139 | Target file size | Implemented | Calculate the bitrate from the file-size limit and duration, retry oversized output and verify the final file size before saving. |
 | F140 | Direct publish | Open |  |
-| F141 | Thumbnail maker | Partial | Still-frame output and photo editing. Dedicated thumbnail templates remain open. |
+| F141 | Thumbnail maker | Implemented | Build a thumbnail from the picture at the playhead, add a headline and sticker, and queue three distinct PNG layouts. |
 | F142 | Loop exports | Implemented | Looping GIF, WebP and APNG. Render short MP4 loops from In / Out. |
 | F143 | Chapter list from markers | Implemented | Copy a chapter list from timeline markers. |
 | F144 | Custom export presets | Implemented | Save, import and download named JSON profiles for codec, dimensions, frame rate, quality and bitrate. |
@@ -168,107 +170,107 @@ Implemented rows have a working editor path identified. Partial rows have an edi
 | ID | Requirement | Status | Evidence or remaining behavior |
 | --- | --- | --- | --- |
 | F146 | Ripple, roll, slip and slide | Implemented | Numeric ripple start/end, roll, slip and slide with source-handle and lock validation. |
-| F147 | Dual-viewer trim mode | Open |  |
+| F147 | Dual-viewer trim mode | Implemented | Advanced trim shows the outgoing and incoming frames at the proposed edit point and supports one-frame offset buttons. |
 | F148 | Multi-point trimming | Implemented | Apply numeric edits to multiple independent trim points, including audio-track cuts. |
 | F149 | J-cuts and L-cuts | Implemented | Configurable J-cut and L-cut shortcuts extend audio before or after a straight picture cut. Duration is editable and limited by available source audio. |
 | F150 | Track targeting and source patching | Implemented | Source viewer targets unlocked picture and audio tracks for insert and overwrite, with original, left or right source audio. |
 | F151 | Four-point edit | Implemented | Source and timeline In/Out points support fit-to-fill and ripple replacement on the target track. |
 | F152 | Match frame and reveal source | Implemented | Match the selected timeline frame in the Source viewer. |
 | F153 | Multiple sequences | Implemented | Independent sequences share a media library. |
-| F154 | Nested sequences with live links | Partial | Compounds have nested content. Live-linked sequence instances remain open. |
+| F154 | Nested sequences with live links | Implemented | Insert a linked timeline instance and open its source with a double click. Changes propagate to existing instances, while local trims remain bounded. |
 | F155 | Sequence index | Implemented | Search clips, effects, transitions, markers and captions in the main timeline, named sequences and compounds. Jump to the matching sequence and frame. |
 | F156 | Timeline snapshots and compare | Implemented | Compare the active timeline with a saved snapshot. |
 | F157 | Subclips and range markers | Implemented | Save, reopen and remove named source ranges in the Source viewer. |
-| F158 | Retime curves | Open |  |
+| F158 | Retime curves | Implemented | Editable cubic Bézier speed curves preserve the timeline length and source range. Cutlane generates editable source segments and supports per-clip optical flow or frame blending in export. |
 | F159 | Time remap with pitch-preserving audio | Implemented | Native export preserves pitch across constant rates from 0.10× to 10×. Variable retiming is tracked under F158. |
 | F160 | Sync locks and mixed frame rates | Implemented | Per-track sync locks follow ripple edits. Mixed-rate sources conform to the timeline frame rate. |
-| F161 | Keyframe editor with graph view | Partial | Graph editor shows position, scale, rotation and opacity. Edited Bézier handles are preserved through trims and export. Mask and audio automation remain in their existing editors. |
-| F162 | Easing library and loop modes | Partial | Clip interpolation settings and preset curves. General loop and curve library remain open. |
-| F163 | On-canvas motion paths | Partial | On-canvas positioning and tracked point paths. Dedicated curve handles remain open. |
-| F164 | Anchor and pivot control | Open |  |
+| F161 | Keyframe editor with graph view | Implemented | Transform, mask geometry, audio gain and pan have editable Bézier curves. Trims preserve curve shape and the FFmpeg renderer applies the curves. |
+| F162 | Easing library and loop modes | Implemented | Choose named easings including back, elastic, bounce and spring. Loop, ping-pong and reverse motion recipes generate editable curves. |
+| F163 | On-canvas motion paths | Implemented | Drag position keyframes and their Bézier handles in the project viewer. Arrow keys also move the active control. |
+| F164 | Anchor and pivot control | Implemented | Set a picture clip’s anchor and animate scale and rotation around it. A native export test checks the resulting position. |
 | F165 | Keyframe copy, paste and offset | Implemented | Copy transform keys, paste across selected clips, offset by frame count and scale timing. |
 | F166 | Auto-smooth and simplify | Implemented | Smooth interior transform points and simplify redundant keys per channel, with adjustable strength, tolerance and a before-and-after count. |
-| F167 | 3D transform lite | Partial | Preset perspective and simulated tilt effects. General per-layer 3D transform controls remain open. |
-| F168 | Parent and child linking | Open |  |
-| F169 | Simple expressions | Open |  |
-| F170 | Motion blur | Partial | Motion Blur effect and transition presets. Shutter-angle controls for keyframed motion remain open. |
-| F171 | Stabilizer | Open |  |
+| F167 | 3D transform lite | Implemented | Picture layers support X, Y and Z rotation, perspective, depth and a pivot in preview and export. |
+| F168 | Parent and child linking | Implemented | Picture and title layers follow position, rotation and scale changes in a same-timeline parent. Parenting preserves the child’s starting transform, prevents cycles in the editor and supports chains. |
+| F169 | Simple expressions | Implemented | Validated wiggle, periodic loop and channel-link formulas work in preview and export. Trims retain the expression phase. |
+| F170 | Motion blur | Implemented | Picture clips offer a 0–360° shutter angle for keyed and tracked transform motion. Export stages the same subframe motion samples used by the viewer. |
+| F171 | Stabilizer | Partial | CPU stabilization with adjustable edge crop and manual rolling-shutter skew correction. Automatically varying rolling-shutter correction and advanced warp smoothing remain open. |
 | F172 | Primary wheels | Implemented | Lift, gamma and gain wheels and values. |
 | F173 | Curves | Implemented | Linked and individual channel curves. |
 | F174 | Scopes | Implemented | Waveform, parade, histogram and vectorscope on source media. |
-| F175 | LUT support | Partial | A LUT effect can load a cube file. General grade-stack LUT management remains open. |
-| F176 | Camera log detection | Open |  |
-| F177 | Color-managed pipeline | Open |  |
-| F178 | HDR support | Open |  |
-| F179 | Secondary grading | Open |  |
-| F180 | Shot match | Open |  |
-| F181 | Layered grading | Partial | Clip and compound grades. Whole-timeline grading stack remains open. |
-| F182 | Grade gallery | Open |  |
+| F175 | LUT support | Implemented | Import, apply and export .cube files using input and output slots around the frame-effect chain. Each slot has an intensity control. |
+| F176 | Camera log detection | Partial | Recognizes explicit vendor log profile metadata and applies a matching imported 3D LUT as the first clip effect. Untagged detection and built-in conversions for every camera profile remain open. |
+| F177 | Color-managed pipeline | Implemented | Rec.709 working and delivery color. Tagged Rec.2020 SDR, sRGB, HLG and PQ video is normalized in native preview copies and export. Unknown profiles retain their original interpretation. |
+| F178 | HDR support | Partial | HLG and PQ detection, CPU HDR-to-SDR tone mapping and Rec.709 output tagging. HDR monitor preview and native HDR device and delivery validation remain open. |
+| F179 | Secondary grading | Implemented | HSL qualification limits saturation and exposure changes by hue, saturation and lightness. Optional shape windows can follow tracked position. |
+| F180 | Shot match | Implemented | Sample a graded timeline shot or import a reference still, then match channel exposure and contrast as an editable grade stage. |
+| F181 | Layered grading | Implemented | Clip and compound grades stack with a full-timeline adjustment grade. Adjustment layers render only within their timeline span. |
+| F182 | Grade gallery | Implemented | Save, copy and paste grade stacks and stills in the local gallery. Import PNG, JPEG or WebP references and download captured stills. |
 | F183 | Film-look tools | Implemented | The Color workspace groups grain, halation, bloom, vignette, gate weave and lens flare as independently toggled effects. |
-| F184 | Compare view | Partial | Grade bypass and version timeline comparison. Dedicated graded frame comparison remains open. |
+| F184 | Compare view | Implemented | Compare a captured shot to a gallery still using side-by-side frames or a movable wipe. |
 | F185 | Shape masks | Implemented | Primitive shapes, custom polygon, feather, inversion and keyframes. |
-| F186 | Mask and point tracking | Partial | Guided point tracking for reframes and transitions. Dedicated planar mask tracking remains open. |
+| F186 | Mask and point tracking | Implemented | Track point positions or follow a mask plane with multiple detail probes for position, rotation and scale. The result is editable mask geometry keyframes. |
 | F187 | Chroma key | Implemented | Chroma key, tolerance and edge softness. |
-| F188 | Luma and difference keys | Open |  |
-| F189 | Blend modes | Partial | Some effects use compositing modes. General blend-mode control on arbitrary clips remains open. |
-| F190 | Track mattes | Partial | Transition matte inputs and masks. General inter-track matte routing remains open. |
+| F188 | Luma and difference keys | Implemented | Light and dark luma keys and a reference-plate difference key have adjustable threshold and edge softness. |
+| F189 | Blend modes | Implemented | Picture and title layers support the standard separable modes plus hue, saturation, color and luminosity. Native export checks blend behavior for pictures and text. |
+| F190 | Track mattes | Implemented | Another picture track clip can supply animated source alpha or luminance as a matte, with inversion and compositor timing. |
 | F191 | Alpha workflow | Implemented | Import alpha PNG, ProRes 4444 and VP8/VP9 WebM, create a transparent preview proxy and export the original alpha. Pixel tests verify round trips. |
-| F192 | Corner pin and perspective track | Open |  |
-| F193 | Attach to tracker | Partial | Guided tracking can drive reframe and reticle effects. Attaching arbitrary clips to a tracker remains open. |
+| F192 | Corner pin and perspective track | Implemented | Editable four-corner positions, perspective tracking against footage on another layer, and frame-evaluated perspective transforms in export. |
+| F193 | Attach to tracker | Implemented | Track an underlying video to pin a title or graphic. Track a blur mask on the source and preserve the tracked points as editable geometry. |
 | F194 | Mask presets | Implemented | Spotlight, vignette, rounded rectangle, letterbox and animated reveal-bar masks from the Mask panel. |
 | F195 | Multitrack mixer | Implemented | Track faders, pan, mute and solo feed role buses with independent processing, a master strip and a safety limiter. |
 | F196 | Dynamics and EQ | Implemented | Parametric EQ, compressor, limiter, gate and de-esser are available per clip and track and run in the native mix. |
-| F197 | Audio restoration | Partial | Spectral denoise, 50/60 Hz hum reduction and click removal. Dedicated de-reverb remains open. |
+| F197 | Audio restoration | Implemented | Spectral denoise, de-hum, de-click, adjustable delayed-reflection removal and spectral room-reverb reduction on audio clips. Room reduction creates an undoable restored copy. A native test checks multiple reflections, original stereo balance and trim duration. |
 | F198 | Automation lanes | Implemented | Draw editable clip volume and pan envelopes on the timeline. Trimming and splitting preserve curve timing. |
 | F199 | Loudness metering | Implemented | EBU meter shows integrated loudness, true peak and timeline samples for momentary and short-term LUFS. |
 | F200 | Audio roles | Implemented | Clip and track roles route to the existing mixer buses. Recognizable source names and recorded or library assets get tag suggestions, with processing matched to the selected role. |
-| F201 | Sample-accurate edits | Partial | Native audio delay uses sample precision and fades are processed in the audio stream. Subframe edit handles remain open. |
+| F201 | Sample-accurate edits | Implemented | Standalone audio can be scrubbed, trimmed and split at 48 kHz sample positions. Linear, equal-power and smooth fades shape overlaps. |
 | F202 | Waveform sync | Implemented | Align an unlocked clip with an external audio recording by correlating overlapping source audio. Preview offset and match strength, then apply one undoable edit. |
-| F203 | Spectrogram view | Open |  |
-| F204 | Channel mapping | Partial | Automatic stereo downmix, mono-to-both-ears and explicit left/right routing. Full 5.1 delivery routing remains open. |
+| F203 | Spectrogram view | Implemented | Inspect a time-frequency plot and drag out bands to remove. Rendered audio tests check attenuation at the chosen time and frequency. |
+| F204 | Channel mapping | Implemented | Choose stereo or 5.1 export, preserve six-channel sources, route individual tracks, and downmix or duplicate mono to both ears. Sample output checked per channel. |
 | F205 | Voice-over palette | Implemented | Monitor the input, punch in on a marked audio range, and preview, rename or reuse saved takes. |
 | F206 | Sidechain compression | Implemented | Sidechain dialogue against the music bus and draw a volume envelope for manual ducking on a clip. |
-| F207 | Multicam sync | Open |  |
-| F208 | Live-cut viewer | Open |  |
-| F209 | Angle override | Open |  |
-| F210 | Flatten multicam | Open |  |
+| F207 | Multicam sync | Implemented | Synchronize up to 25 camera angles with waveform matching, embedded timecode, per-angle markers or current timeline positions. |
+| F208 | Live-cut viewer | Implemented | Play the multicam program and switch among angle monitors with a click or number key. |
+| F209 | Angle override | Implemented | Override a shot, remove a cut or lock audio to a camera. A new picture cut can be inserted at the playhead. |
+| F210 | Flatten multicam | Implemented | Flatten the multicam edit into ordinary picture and audio clips on editable tracks. |
 | F211 | Auto-proxy | Implemented | Optional background proxies for large or high-frame-rate source media. Preview uses proxies and export uses originals. |
-| F212 | Render cache | Open |  |
+| F212 | Render cache | Implemented | Render marked sections in the background and play the cached program in the viewer. Timeline status indicates queued, ready or stale. Editing invalidates cached playback. |
 | F213 | Optimized-media transcode | Implemented | Transcode a full-resolution all-intra H.264 preview copy. Optimized mode uses that copy for faster seeking. Export reads the source file. |
-| F214 | Hardware decode with fallback | Partial | The native preview path includes a Windows hardware path. End-to-end decoder fallback coverage needs verification. |
-| F215 | GPU effects pipeline | Open |  |
-| F216 | Low-memory mode | Open | No configurable RAM budget or adaptive task throttling identified. |
-| F217 | Effect cost meter | Open |  |
-| F218 | Background task manager | Partial | Job progress, errors and cancellation. Multi-job scheduling remains open. |
-| F219 | Cache manager | Open | No user-facing cache-size, relocation or purge workflow identified. |
-| F220 | Performance panel | Open |  |
-| F221 | Chunked export with resume | Open |  |
-| F222 | Pre-flight checks | Partial | Missing source and range validation. Full delivery preflight remains open. |
-| F223 | Timeline interchange | Open |  |
+| F214 | Hardware decode with fallback | Partial | Preview and optimized copies try Windows D3D11VA, CUDA, Quick Sync and DXVA2 paths before CPU decoding. CPU fallback passed forced-failure tests. Successful hardware runs remain unverified. |
+| F215 | GPU effects pipeline | Partial | Corner pin preview uses WebGL when available with a CPU canvas fallback. The general native effects pipeline still runs on CPU. |
+| F216 | Low-memory mode | Implemented | A shared configurable cache budget evicts retained frame histories across layers. Low-memory mode lowers preview resolution and defers queued proxy and analysis starts during playback. |
+| F217 | Effect cost meter | Implemented | Measures frame-effect cost in the preview renderer and recommends a review render when an effect exceeds half a frame interval. |
+| F218 | Background task manager | Implemented | Jobs schedules exports, proxies, visual analysis, pause scans and transcription in one queue. Pause new starts, reprioritize, delay or remove queued tasks and cancel supported running jobs. |
+| F219 | Cache manager | Implemented | Reports preview-cache size and location, supports a custom cache folder and clears generated preview files by project. |
+| F220 | Performance panel | Partial | Live Windows CPU, RAM, free disk and dropped frames, with vendor-independent Windows GPU engine counters and an NVIDIA fallback. Interactive Windows and real GPU readings remain unverified. |
+| F221 | Chunked export with resume | Implemented | The CLI exports H.264 MP4 from separately rendered ProRes and PCM chunks. Completed chunks are verified by SHA-256 before reuse and rendered on up to two workers. |
+| F222 | Pre-flight checks | Implemented | Check destination and cache disk space, check that FFmpeg lists an encoder for the chosen format, and surface decoder warnings during import. |
+| F223 | Timeline interchange | Implemented | Import and export cut lists in CMX EDL, FCPXML and OpenTimelineIO. Missing sources can be relinked. Complex effects and AAF are outside the current exchange formats. |
 | F224 | Subtitle formats | Implemented | Import and export SRT and WebVTT. |
 | F225 | Pro codecs | Implemented | ProRes and DNxHR 10-bit MOV, AV1 and 10-bit HEVC, H.264 and VP9, plus numbered PNG sequences. Encoder availability depends on the FFmpeg build. |
 | F226 | Stems and per-track export | Implemented | Export timeline-aligned WAV files by audible track or role, including dialogue, music and effects. |
-| F227 | Batch export | Partial | Aspect-ratio batches, a desktop export queue and CLI manifests for timelines and versions. Browser-rendered presets still require desktop export. |
-| F228 | QC checks | Open |  |
+| F227 | Batch export | Implemented | Select timelines and saved versions, choose one folder, and queue their immutable export snapshots. Desktop batches can render browser-prepared preset frames. |
+| F228 | QC checks | Implemented | Check duration, resolution and missing assets. Render a proof for black intervals, sampled video levels, integrated loudness and true peak. |
 | F229 | Alpha-video export | Implemented | Deliver tested alpha-channel ProRes 4444 MOV and VP9 WebM, with transparent PNG export also available. |
-| F230 | Frame-rate conversion | Partial | Export frame-rate override. Optical flow and pulldown remain open. |
+| F230 | Frame-rate conversion | Implemented | Choose standard conversion, optical flow on slower footage, or inverse telecine on 29.97 fps footage. Native tests check picture continuity through the export range. |
 | F231 | Review burn-ins | Implemented | Render timeline timecode, a text watermark and safe-area guides with a review copy. |
-| F232 | Embedded metadata and captions | Partial | Embed chapters from timeline markers, author and description. Broadcast closed captions remain open. |
-| F233 | Review links | Open |  |
+| F232 | Embedded metadata and captions | Partial | Exports chapters, tags and selectable subtitles, plus basic Latin CEA-608 in MOV. The native test demuxes and decodes the exported captions. CEA-708 remains open. |
+| F233 | Review links | Implemented | Create account-free private network links from a finished export. Reviewers leave timecoded comments on an H.264 preview. The editor imports comments as markers and can revoke the links. |
 | F234 | Comments as markers | Implemented | Saved timeline markers carry review comments. Resolve or reopen them from the review list. |
 | F235 | Named versions and history | Implemented | Named local versions and comparison. |
-| F236 | Shared library and project sync | Open |  |
-| F237 | Roles and permissions | Open |  |
+| F236 | Shared library and project sync | Implemented | Publish and synchronize a SHA-256 media library in a shared folder. Portable project revision checks and three-way merging combine project edits. Media sync can restore offline sources by digest. |
+| F237 | Roles and permissions | Implemented | Review links enforce editor, reviewer and viewer permissions for notes and playback. Reviewers leave notes, editors can also resolve or reopen them, and viewers have read-only access. |
 | F238 | Approval states | Implemented | Set Draft, In review or Approved in Review comments. The status travels with the saved project and version snapshots. |
-| F239 | Project locking and merge | Open |  |
-| F240 | Activity log | Open |  |
-| F241 | Rich text engine | Partial | Styled titles and text presets. Mixed rich formatting in one title remains open. |
-| F242 | Complex-script shaping | Partial | Unicode subtitle and title support. Full complex-script and RTL tests remain open. |
-| F243 | Font manager | Open |  |
+| F239 | Project locking and merge | Implemented | Saves use an advisory file lock and verify the loaded revision before writing. The editor merges independent changes from disk and reports overlapping edits. |
+| F240 | Activity log | Implemented | Projects retain a dated activity log with editor display names, edit summaries, undo and redo, and merges. |
+| F241 | Rich text engine | Implemented | Style selections within one title with different fills, strokes, shadows, glows and gradients. Straight, arch and wave paths have a shared preview and export renderer. |
+| F242 | Complex-script shaping | Implemented | Ordinary complex-script titles use grapheme-safe rendering, bidi layout and OS font fallback. Browser pixel tests cover Devanagari, Arabic, Thai, CJK and emoji. |
+| F243 | Font manager | Partial | Import portable TTF or OTF files, choose system font families, reuse project fonts in titles, and see missing or damaged font warnings. Direct Google Fonts browsing and named system font enumeration remain open. |
 | F244 | Reusable text styles | Implemented | Persist project-level shared text styles and link title or caption clips. Editing a style updates linked titles across sequences and compounds. |
-| F245 | Shape layers | Partial | Shape masks and procedural graphics. General editable vector shape layers remain open. |
-| F246 | SVG and vector import | Open |  |
-| F247 | Lottie and OGraf import | Open |  |
+| F245 | Shape layers | Implemented | Editable rectangles, ellipses, lines, arrows and polygons support strokes, solid or gradient fills, and entrance animations. They render in the same canvas pipeline used for export. |
+| F246 | SVG and vector import | Implemented | Import static SVG artwork as a project-contained vector overlay. Geometry can draw on over an editable duration in preview and export. |
+| F247 | Lottie and OGraf import | Partial | Import self-contained Lottie JSON onto the graphics timeline. The preview and export use the same transparent canvas renderer. OGraf HTML graphics remain open. |
 | F248 | Data-driven titles | Implemented | Timed CSV import places editable lower thirds or subtitles on the active timeline. Accepts CSV exported from spreadsheets. |
 | F249 | Subtitle track editor | Implemented | Dedicated subtitle track editor with cue search and replace, frame nudging, position and style controls. |
 | F250 | Counters, timers and progress generators | Implemented | Timeline clips generate animated counters, countdowns and progress rings. Edit duration and generator parameters in the inspector. |

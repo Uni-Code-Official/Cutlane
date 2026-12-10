@@ -2,6 +2,7 @@ import { useState } from "react";
 import type { Clip, Project } from "./model";
 import { Select } from "./select";
 import { TitleAppearance } from "./title-appearance";
+import type { ProjectFont } from "./project-fonts";
 import type { TextVisual } from "./preset-text";
 
 type Appearance = Pick<Clip, "fontSize" | "color" | "textBox" | "textOutline"> &
@@ -34,10 +35,11 @@ export function updateSharedTextStyle(project: Project, style: SharedTextStyle):
     sequences: project.sequences?.map((sequence) => ({ ...sequence, clips: sequence.clips.map(visit) })) };
 }
 
-export function SharedTextStyles({ styles, clip, count, save, link }: {
+export function SharedTextStyles({ styles, clip, count, save, link, projectFonts }: {
   styles: SharedTextStyle[];
   clip?: Clip;
   count: number;
+  projectFonts: ProjectFont[];
   save: (style: SharedTextStyle, linkSelection?: boolean) => void;
   link: (style: SharedTextStyle) => void;
 }) {
@@ -68,7 +70,7 @@ export function SharedTextStyles({ styles, clip, count, save, link }: {
       </label>
       <label className="field"><span>Color</span><input type="color" value={editing.color} onChange={(event) =>
         change({ color: event.currentTarget.value })} /></label>
-      <TitleAppearance clip={preview} change={change} />
+      <TitleAppearance clip={preview} change={change} projectFonts={projectFonts} />
       <label className="field-check"><input type="checkbox" checked={!!editing.textOutline} onChange={(event) =>
         change({ textOutline: event.currentTarget.checked })} /> Outline</label>
       <button className="primary" disabled={!draft || !editing.name.trim()} onClick={() => {
