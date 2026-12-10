@@ -106,6 +106,28 @@ try {
             throw "Installer did not write $relative to the requested location."
         }
     }
+    $application = Start-Process -FilePath (Join-Path $installTo 'cutlane.exe') -WorkingDirectory $installTo -PassThru
+    try {
+        $deadline = [DateTime]::UtcNow.AddSeconds(30)
+        do {
+            $application.Refresh()
+            if ($application.HasExited) {
+                throw "The installed editor exited with code $($application.ExitCode)."
+            }
+            if ($application.MainWindowHandle -ne [IntPtr]::Zero -and $application.MainWindowTitle -eq 'Cutlane') { break }
+            Start-Sleep -Milliseconds 250
+        } while ([DateTime]::UtcNow -lt $deadline)
+        if ($application.MainWindowHandle -eq [IntPtr]::Zero -or $application.MainWindowTitle -ne 'Cutlane') {
+            throw 'The installed editor did not open its main window.'
+        }
+        Write-Host 'Verified the installed editor launches.'
+    } finally {
+        if (-not $application.HasExited) {
+            [void]$application.CloseMainWindow()
+            if (-not $application.WaitForExit(5000)) { Stop-Process -Id $application.Id -Force }
+        }
+    }
+
     $desktop = [System.Environment]::GetFolderPath('DesktopDirectory')
     if (Test-Path -LiteralPath (Join-Path $desktop 'Cutlane.lnk')) {
         throw 'The setup ignored the desktop shortcut option.'
