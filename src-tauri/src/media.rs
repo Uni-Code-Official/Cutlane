@@ -1893,7 +1893,10 @@ impl ExportFormat {
                 else { command.args(["-crf", quality, "-b:v", "0"]); }
             } else if codec == "libkvazaar" {
                 let (preset, qp) = match quality { "fast" => ("ultrafast", 32), "high" => ("fast", 20), _ => ("superfast", 26) };
-                let parameters = format!("preset={preset},threads=2,qp={qp}");
+                // The bundled Windows build's optimized Kvazaar routines can
+                // access invalid memory on hosted and older Windows CPUs.
+                let cpu = if cfg!(windows) { ",cpuid=0" } else { "" };
+                let parameters = format!("preset={preset},threads=2,qp={qp}{cpu}");
                 command.args(["-kvazaar-params", &parameters]);
                 if let Some(bitrate) = bitrate { command.args(["-b:v", &format!("{bitrate}k")]); }
             } else if let Some(bitrate) = bitrate {
@@ -3395,7 +3398,8 @@ fn export_with_candidates(
         (_, Some(file)) => file.to_path_buf(),
         _ => unreachable!(),
     };
-    let mut last_error = format!("FFmpeg has no available encoder for {}.", format.label());
+    let mut errors = Vec::new();
+    let mut size_error = None;
     let mut published_progress = 0.0_f64;
     'encoders: for codec in encoders {
         let mut bitrate = starting_bitrate;
@@ -3486,7 +3490,7 @@ fn export_with_candidates(
                 }
                 if let (Some(limit), Some(rate)) = (limit, bitrate) {
                     if written > limit {
-                        last_error = format!("Could not fit the complete video under {:.2} MB. Try a smaller resolution or a higher size limit.", limit as f64 / 1_000_000.0);
+                        size_error = Some(format!("Could not fit the complete video under {:.2} MB. Try a smaller resolution or a higher size limit.", limit as f64 / 1_000_000.0));
                         let next_rate = (rate as f64 * limit as f64 / written as f64 * 0.9).floor().max(100.0) as u32;
                         if attempt < 2 && next_rate < rate {
                             bitrate = Some(next_rate);
@@ -3521,12 +3525,16 @@ fn export_with_candidates(
                     else { format!("{} · {codec}", format.label()) });
             }
             let detail = error_tail(&fs::read(work.path().join("render.log")).unwrap_or_default());
-            last_error = if detail.is_empty() { format!("{codec} did not produce an output file.") }
-                else { format!("{codec}: {detail}") };
+            errors.push(if detail.is_empty() { format!("{codec} did not produce an output file.") }
+                else { format!("{codec}: {detail}") });
             continue 'encoders;
         }
     }
-    Err(last_error)
+    Err(size_error.unwrap_or_else(|| if errors.is_empty() {
+        format!("FFmpeg has no available encoder for {}.", format.label())
+    } else {
+        errors.join("\n\n")
+    }))
 }
 
 pub fn export_still(tools: &Ffmpeg, project: &Project, output: &Path, at: f64) -> Result<()> {
