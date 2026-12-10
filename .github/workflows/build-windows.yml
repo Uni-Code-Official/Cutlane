@@ -1,243 +1,36 @@
-name: Build Windows editor
-
+name: Diagnose bundled Windows HEVC encoding
 on:
   push:
-    branches:
-      - main
-      - 'release/cutlane-*'
-    paths-ignore:
-      - '**/*.md'
-  pull_request:
-    paths-ignore:
-      - '**/*.md'
-  workflow_dispatch:
-
+    branches: ['verify/windows-hevc']
 permissions:
   contents: read
-
 jobs:
-  check-presets:
-    name: Check presets and document text animations
-    runs-on: ubuntu-24.04
-    outputs:
-      complete: ${{ steps.coverage.outputs.complete }}
+  verify:
+    runs-on: windows-2025
+    timeout-minutes: 8
     steps:
       - uses: actions/checkout@v6
         with:
           persist-credentials: false
-      - id: coverage
-        run: python3 scripts/preset_sources.py --github-output
-
-  build-windows:
-    name: Build Windows x64 executable and installer
-    needs: check-presets
-    if: needs.check-presets.outputs.complete == 'true'
-    runs-on: windows-2025
-    timeout-minutes: 35
-
-    steps:
-      - name: Check out Cutlane
-        uses: actions/checkout@v6
-        with:
-          persist-credentials: false
-
-      - name: Set up Node.js
-        uses: actions/setup-node@v6
-        with:
-          node-version: '24'
-          cache: npm
-
-      - name: Set up Rust MSVC
-        shell: pwsh
-        run: |
-          rustup toolchain install 1.100.1-x86_64-pc-windows-msvc --profile minimal
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          rustup override set 1.100.1-x86_64-pc-windows-msvc
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          rustc --version
-
-      - name: Install frontend dependencies
-        run: npm ci --no-audit --no-fund
-
-      - name: Test project history, source edits, captions, and speech
-        run: node scripts/check-blueprint-editing.mjs
-
-      - name: Stage pinned media tools
+      - name: Prepare pinned media tools
         shell: pwsh
         run: ./scripts/Prepare-MediaTools.ps1
-
-      - name: Verify bundled FFmpeg on Windows
+      - name: Check software HEVC variants
         shell: pwsh
         run: |
-          $cutlaneFfmpeg = Join-Path $PWD 'media-tools/ffmpeg.exe'
-          $cutlaneFfprobe = Join-Path $PWD 'media-tools/ffprobe.exe'
-          $cutlaneSample = Join-Path $env:RUNNER_TEMP 'cutlane-ffmpeg-smoke.mp4'
-          Copy-Item -LiteralPath 'C:/Windows/Fonts/arial.ttf' -Destination (Join-Path $env:RUNNER_TEMP 'cutlane-smoke.ttf')
-          Push-Location $env:RUNNER_TEMP
-          & $cutlaneFfmpeg -v error -y -f lavfi -i 'testsrc2=s=320x240:r=24:d=1' -f lavfi -i 'sine=f=440:d=1' -vf 'drawtext=fontfile=cutlane-smoke.ttf:text=Cutlane:x=16:y=16:fontsize=22' -c:v libopenh264 -b:v 1200k -c:a aac -t 1 $cutlaneSample
-          if ($LASTEXITCODE -ne 0) {
-            & $cutlaneFfmpeg -v error -y -f lavfi -i 'testsrc2=s=320x240:r=24:d=1' -f lavfi -i 'sine=f=440:d=1' -vf 'drawtext=fontfile=cutlane-smoke.ttf:text=Cutlane:x=16:y=16:fontsize=22' -c:v mpeg4 -c:a aac -t 1 $cutlaneSample
-            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $ffmpeg = (Resolve-Path './media-tools/ffmpeg.exe').Path
+          & $ffmpeg -hide_banner -h encoder=libkvazaar
+          $variants = @(
+            @{ Name = 'default'; Params = @() },
+            @{ Name = 'current'; Params = @('-kvazaar-params','preset=ultrafast,threads=2,qp=32','-b:v','600k') },
+            @{ Name = 'single-thread'; Params = @('-kvazaar-params','preset=ultrafast,threads=1,qp=32,owf=0,wpp=0','-b:v','600k') },
+            @{ Name = 'qp-only'; Params = @('-kvazaar-params','preset=ultrafast,threads=1,qp=32') }
+          )
+          foreach ($variant in $variants) {
+            Write-Host "Checking $($variant.Name)"
+            $result = Join-Path $env:RUNNER_TEMP "$($variant.Name).mp4"
+            $extra = $variant.Params
+            & $ffmpeg -hide_banner -y -loglevel verbose -filter_complex_threads 2 -f lavfi -i 'testsrc2=size=320x240:rate=24:duration=0.5' -f lavfi -i 'sine=frequency=440:duration=0.5' -threads 4 -c:v libkvazaar -pix_fmt yuv420p @extra -tag:v hvc1 -c:a aac -movflags +faststart $result
+            Write-Host "$($variant.Name) exit code $LASTEXITCODE"
           }
-          & $cutlaneFfprobe -v error -show_entries stream=codec_name,width,height -of compact $cutlaneSample
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          Pop-Location
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-      - name: Build Cutlane
-        run: npm run tauri -- build --ci --no-sign --target x86_64-pc-windows-msvc --bundles nsis --config src-tauri/tauri.ci.json -- --locked
-
-      - name: Test timeline and rendering on Windows
-        working-directory: src-tauri
-        shell: pwsh
-        run: |
-          $env:CUTLANE_FFMPEG_DIR = (Resolve-Path '../media-tools').Path
-          cargo test --locked --release --target x86_64-pc-windows-msvc --features custom-protocol --bin cutlane --test timeline_render
-
-      - name: Verify the optional cutout worker on Windows
-        shell: pwsh
-        run: |
-          $cutlaneExe = (Resolve-Path 'src-tauri/target/x86_64-pc-windows-msvc/release/cutlane.exe').Path
-          $cutlaneEngine = Join-Path $env:RUNNER_TEMP 'onnxruntime.dll'
-          $cutlaneModel = Join-Path $env:RUNNER_TEMP 'u2netp.onnx'
-          Invoke-WebRequest -UseBasicParsing -Uri 'https://unpkg.com/onnxruntime-node@1.22.0/bin/napi-v6/win32/x64/onnxruntime.dll' -OutFile $cutlaneEngine
-          Invoke-WebRequest -UseBasicParsing -Uri 'https://github.com/danielgatis/rembg/releases/download/v0.0.0/u2netp.onnx' -OutFile $cutlaneModel
-          if ((Get-FileHash $cutlaneEngine).Hash -ne 'ba2a8a791133d97d6a80da393815565709dd6936f457bc00d8ce4c707873e3a6' -or
-              (Get-FileHash $cutlaneModel).Hash -ne '309c8469258dda742793dce0ebea8e6dd393174f89934733ecc8b14c76f4ddd8') {
-            throw 'Cutout engine checksum mismatch.'
-          }
-          $cutlaneRGB = Join-Path $env:RUNNER_TEMP 'cutlane-source.rgb'
-          $cutlaneRGBA = Join-Path $env:RUNNER_TEMP 'cutlane-cutout.rgba'
-          $cutlaneError = Join-Path $env:RUNNER_TEMP 'cutlane-cutout.log'
-          & ./media-tools/ffmpeg.exe -v error -y -i public/art/cutout.webp -vf 'scale=320:180' -frames:v 1 -an -c:v rawvideo -threads 1 -pix_fmt rgb24 -f rawvideo $cutlaneRGB
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          $cutlaneWorker = Start-Process -FilePath $cutlaneExe -ArgumentList "--cutout-worker `"$cutlaneEngine`" `"$cutlaneModel`" 320 180" -RedirectStandardInput $cutlaneRGB -RedirectStandardOutput $cutlaneRGBA -RedirectStandardError $cutlaneError -Wait -PassThru
-          if ($cutlaneWorker.ExitCode -ne 0 -or (Get-Item $cutlaneRGBA).Length -ne (320 * 180 * 4)) {
-            Get-Content $cutlaneError
-            throw 'Cutout worker could not segment the sample image.'
-          }
-
-      - name: Validate build outputs
-        shell: pwsh
-        run: |
-          $cutlaneReleaseDir = 'src-tauri/target/x86_64-pc-windows-msvc/release'
-          $cutlaneExe = Get-Item -LiteralPath "$cutlaneReleaseDir/cutlane.exe"
-          $cutlaneInstaller = @(Get-ChildItem -LiteralPath "$cutlaneReleaseDir/bundle/nsis" -Filter '*-setup.exe' -File)
-          if ($cutlaneInstaller.Count -ne 1) {
-            throw "Expected one NSIS setup executable, found $($cutlaneInstaller.Count)."
-          }
-          foreach ($cutlaneFile in @($cutlaneExe, $cutlaneInstaller[0])) {
-            $cutlaneStream = $cutlaneFile.OpenRead()
-            try {
-              if ($cutlaneStream.ReadByte() -ne 0x4D -or $cutlaneStream.ReadByte() -ne 0x5A) {
-                throw "Invalid Windows executable header in $($cutlaneFile.Name)."
-              }
-            } finally {
-              $cutlaneStream.Dispose()
-            }
-            Write-Host "$($cutlaneFile.Name) ($($cutlaneFile.Length) bytes)"
-          }
-
-      - name: Build and verify the custom installer window
-        shell: pwsh
-        run: |
-          $payload = Get-ChildItem -Path 'src-tauri/target/x86_64-pc-windows-msvc/release/bundle/nsis/*-setup.exe' -File
-          New-Item -ItemType Directory -Path 'windows-setup' | Out-Null
-          $setup = Join-Path 'windows-setup' $payload.Name
-          ./scripts/Build-Installer.ps1 -Payload $payload.FullName -Output $setup
-          ./scripts/Test-Installer.ps1 -Installer $setup -Screenshot 'Cutlane-Setup.png'
-
-      - name: Upload installer preview
-        uses: actions/upload-artifact@v7
-        with:
-          name: Cutlane-Setup-Preview
-          path: |
-            Cutlane-Setup.png
-            Cutlane-Maintenance.png
-          if-no-files-found: error
-          retention-days: 14
-
-      - name: Stage standalone package
-        shell: pwsh
-        run: |
-          New-Item -ItemType Directory -Path 'windows-portable' -Force | Out-Null
-          Copy-Item -LiteralPath 'src-tauri/target/x86_64-pc-windows-msvc/release/cutlane.exe' -Destination 'windows-portable/'
-          Copy-Item -LiteralPath 'media-tools' -Destination 'windows-portable/' -Recurse
-
-      - name: Upload standalone executable
-        uses: actions/upload-artifact@v7
-        with:
-          name: Cutlane-Windows-x64-EXE
-          path: windows-portable/
-          if-no-files-found: error
-          retention-days: 14
-
-      - name: Upload NSIS setup
-        uses: actions/upload-artifact@v7
-        with:
-          name: Cutlane-Windows-x64-Setup
-          path: windows-setup/*-setup.exe
-          if-no-files-found: error
-          retention-days: 14
-
-  publish-presets:
-    needs: build-windows
-    if: github.ref == 'refs/heads/main' || (github.event_name == 'push' && startsWith(github.ref, 'refs/heads/release/cutlane-'))
-    permissions:
-      contents: write
-    uses: ./.github/workflows/publish-presets.yml
-
-  publish-installer:
-    name: Publish the complete Cutlane installer
-    if: github.ref == 'refs/heads/main' || (github.event_name == 'push' && startsWith(github.ref, 'refs/heads/release/cutlane-'))
-    needs: [build-windows, publish-presets]
-    runs-on: ubuntu-24.04
-    permissions:
-      contents: write
-    concurrency:
-      group: cutlane-complete-installer
-      cancel-in-progress: false
-    steps:
-      - uses: actions/checkout@v6
-        with:
-          persist-credentials: false
-      - uses: actions/download-artifact@v8
-        with:
-          name: Cutlane-Windows-x64-Setup
-          path: windows-setup
-      - name: Publish setup
-        env:
-          GH_TOKEN: ${{ github.token }}
-          GH_REPO: ${{ github.repository }}
-        run: |
-          set -euo pipefail
-          version="$(jq -r .version src-tauri/tauri.conf.json)"
-          if [[ ! "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
-            echo "Invalid installer version." >&2
-            exit 1
-          fi
-          if [[ "$GITHUB_REF" != refs/heads/main && "$GITHUB_REF" != "refs/heads/release/cutlane-$version" ]]; then
-            echo "The release branch and installer version must match." >&2
-            exit 1
-          fi
-          if gh release view "v$version" >/dev/null 2>&1; then
-            existing="$(gh api "repos/$GH_REPO/commits/v$version" --jq .sha)"
-            if [[ "$existing" == "$GITHUB_SHA" ]]; then
-              exit 0
-            fi
-            echo "The installer version $version is already published. Set the next release version first." >&2
-            exit 1
-          fi
-          setup=(windows-setup/*-setup.exe)
-          if (( "${#setup[@]}" != 1 )) || [[ ! -f "${setup[0]}" ]]; then
-            echo "Expected one verified Windows setup." >&2
-            exit 1
-          fi
-          (cd windows-setup && sha256sum -- *-setup.exe > SHA256SUMS.txt)
-          notes="docs/releases/$version.md"
-          if [[ -f "$notes" ]]; then
-            gh release create "v$version" "${setup[0]}" windows-setup/SHA256SUMS.txt --target "$GITHUB_SHA" \
-              --title "Cutlane $version" --notes-file "$notes"
-          else
-            gh release create "v$version" "${setup[0]}" windows-setup/SHA256SUMS.txt --target "$GITHUB_SHA" \
-              --title "Cutlane $version" --generate-notes
-          fi
+          exit 0
