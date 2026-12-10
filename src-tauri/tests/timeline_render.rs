@@ -1361,7 +1361,7 @@ fn delivery_formats_encode_the_requested_streams() {
         (ExportFormat::Mp3, None, Some("mp3"), None),
         (ExportFormat::Wav, None, Some("pcm_s16le"), None),
     ] {
-        if encoder.is_some_and(|encoder| !has_encoder(encoder)) { continue; }
+        if encoder.is_some_and(|encoder| !has_encoder(encoder) && !has_encoder("libkvazaar")) { continue; }
         let path = work.path().join(format!("{}.{}", format.label(), format.extension()));
         let options = ExportOptions { format, bitrate: video.filter(|_| format.video()).map(|_| 600), legacy_fallback: false, ..ExportOptions::default() };
         export_with_options(&tools, &project, &path, "fast", range, &frames, &stop, false, options, |_| {})

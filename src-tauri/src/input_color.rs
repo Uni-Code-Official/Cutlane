@@ -2,11 +2,13 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::process::Command;
 
+pub const REC709_FRAME_TAG: &str = "setparams=color_primaries=bt709:color_trc=bt709:colorspace=bt709:range=limited";
+
 pub fn tag_rec709(command: &mut Command, codec: &str, mp4_or_mov: bool) {
     command.args(["-color_primaries", "bt709", "-color_trc", "bt709", "-colorspace", "bt709", "-color_range", "tv"]);
     if mp4_or_mov { command.args(["-movflags", "+faststart+write_colr"]); }
     let header = if codec.starts_with("h264_") || matches!(codec, "libx264" | "libopenh264") { Some("h264_metadata") }
-        else if codec.starts_with("hevc_") || codec == "libx265" { Some("hevc_metadata") }
+        else if codec.starts_with("hevc_") || matches!(codec, "libx265" | "libkvazaar") { Some("hevc_metadata") }
         else { None };
     if let Some(filter) = header {
         // Some encoders emit unspecified VUI values even when the container is tagged.

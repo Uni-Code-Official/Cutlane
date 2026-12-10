@@ -4,11 +4,11 @@ Scope is the 407 numbered requirements in *Pro Video Editor — Master Feature B
 
 | Implemented | Partial | Open | Unverified | Total |
 | ---: | ---: | ---: | ---: | ---: |
-| 247 | 42 | 118 | 0 | 407 |
+| 248 | 41 | 118 | 0 | 407 |
 
 Implemented rows have a working editor path identified. Partial rows have an editor path with a remaining requirement or a material platform verification gap. Open rows have no matching workflow identified. Unverified rows need a closer review of the source or preset coverage.
 
-F001 through F250 now contain 232 implemented, 17 partial and 1 open requirements.
+F001 through F250 now contain 233 implemented, 16 partial and 1 open requirements.
 
 ## Foundation
 
@@ -70,7 +70,7 @@ F001 through F250 now contain 232 implemented, 17 partial and 1 open requirement
 | F054 | Voice-over recording | Implemented | Microphone recording with countdown and automatic insertion at the playhead. |
 | F055 | Basic color correction | Implemented | Clip brightness, contrast, saturation, temperature and tint controls render in preview and export. The native test verifies tinted pixels. |
 | F056 | One-click export presets | Implemented | YouTube HD/4K, vertical and square delivery sizes in the Export resolution menu. |
-| F057 | Format and codec choice | Partial | MP4 H.264/H.265, WebM VP9, GIF, MP3 and WAV passed FFmpeg tests. HEVC availability on Windows depends on encoder support. |
+| F057 | Format and codec choice | Implemented | Export MP4 H.264 and H.265, WebM VP9, GIF, MP3 and WAV. The bundled Windows media tools include software H.265 via Kvazaar. The delivery test probes each output to check its codecs. |
 | F058 | Resolution, frame rate and quality | Implemented | Preset and custom dimensions, output frame rate, quality levels and optional video bitrate. |
 | F059 | Export range | Implemented | Whole timeline, marked range or selected clips. |
 | F060 | Hardware encoding with fallback | Partial | A native export test forces NVENC to fail and verifies the resulting software-encoded video. Successful GPU export on Windows still needs verification. |
@@ -201,7 +201,7 @@ F001 through F250 now contain 232 implemented, 17 partial and 1 open requirement
 | F175 | LUT support | Implemented | Import, apply and export .cube files using input and output slots around the frame-effect chain. Each slot has an intensity control. |
 | F176 | Camera log detection | Partial | Recognizes explicit vendor log profile metadata and applies a matching imported 3D LUT as the first clip effect. Untagged detection and built-in conversions for every camera profile remain open. |
 | F177 | Color-managed pipeline | Implemented | Rec.709 working and delivery color. Tagged Rec.2020 SDR, sRGB, HLG and PQ video is normalized in native preview copies and export. Unknown profiles retain their original interpretation. |
-| F178 | HDR support | Partial | HLG and PQ detection, CPU HDR-to-SDR tone mapping and Rec.709 output tagging. HDR monitor preview and native HDR device and delivery validation remain open. |
+| F178 | HDR support | Partial | HLG and PQ detection, CPU HDR-to-SDR tone mapping and Rec.709 frame and stream tagging, checked with the LGPL media tools. HDR monitor preview and native HDR device and delivery validation remain open. |
 | F179 | Secondary grading | Implemented | HSL qualification limits saturation and exposure changes by hue, saturation and lightness. Optional shape windows can follow tracked position. |
 | F180 | Shot match | Implemented | Sample a graded timeline shot or import a reference still, then match channel exposure and contrast as an editable grade stage. |
 | F181 | Layered grading | Implemented | Clip and compound grades stack with a full-timeline adjustment grade. Adjustment layers render only within their timeline span. |

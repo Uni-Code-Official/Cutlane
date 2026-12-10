@@ -310,21 +310,23 @@ impl FlatPlane {
         let lens = (frame * self.perspective.clamp(80.0, 400.0) / 100.0).max(0.95 * (w + h) + depth.max(0.0) + 4.0);
         let (sx, cx) = self.pitch.clamp(-60.0, 60.0).to_radians().sin_cos();
         let (sy, cy) = self.yaw.clamp(-60.0, 60.0).to_radians().sin_cos();
-        let targets = [(-2.0, -2.0), (w + 2.0, -2.0), (-2.0, h + 2.0), (w + 2.0, h + 2.0)];
-        let corners = targets.iter().enumerate().map(|(i, &(x, y))| {
+        let targets = [(0.0, 0.0), (w, 0.0), (0.0, h), (w, h)];
+        let corners = std::array::from_fn(|i| {
+            let (x, y) = targets[i / 2];
             let (x, y) = (x - ox, y - oy);
             let scale = lens / (lens - depth - y * sx * cy + x * sy);
-            let target_x = ox + 2.0 + (x * cy + y * sx * sy) * scale;
-            let target_y = oy + 2.0 + y * cx * scale;
-            format!("x{i}={target_x:.5}:y{i}={target_y:.5}")
-        }).collect::<Vec<_>>().join(":");
+            let target = if i % 2 == 0 {
+                (ox + (x * cy + y * sx * sy) * scale) / w
+            } else {
+                (oy + y * cx * scale) / h
+            };
+            format!("{target:.8}")
+        });
         filters.push("format=yuva444p".into());
         if !fit {
             filters.push(format!("pad={width}:{height}:(ow-iw)/2:(oh-ih)/2:color=black@0"));
         }
-        filters.push("pad=iw+4:ih+4:2:2:color=black@0".into());
-        filters.push(format!("perspective=sense=destination:{corners}"));
-        filters.push(format!("crop={width}:{height}:2:2"));
+        filters.push(corner_pin::warp_filter(&corners));
     }
 }
 
@@ -1805,6 +1807,11 @@ impl ExportFormat {
         matches!(self, Self::Frames)
     }
 
+    fn tags_rec709(self, project: &Project) -> bool {
+        self.video() && !self.alpha() && project.assets.iter().any(|asset|
+            asset.input_color.as_ref().and_then(input_color::InputColor::rec709).is_some())
+    }
+
     pub fn accepts_bitrate(self) -> bool {
         self.video() && !matches!(self, Self::Prores | Self::Prores4444 | Self::Dnxhr)
     }
@@ -1843,7 +1850,7 @@ impl ExportFormat {
         match self {
             Self::H264 if legacy_fallback => &["h264_nvenc", "h264_qsv", "h264_amf", "libx264", "libopenh264", "h264_mf", "mpeg4"],
             Self::H264 => &["h264_nvenc", "h264_qsv", "h264_amf", "libx264", "libopenh264", "h264_mf"],
-            Self::Hevc => &["hevc_nvenc", "hevc_qsv", "hevc_amf", "libx265", "hevc_mf"],
+            Self::Hevc => &["hevc_nvenc", "hevc_qsv", "hevc_amf", "libx265", "libkvazaar", "hevc_mf"],
             Self::Hevc10 => &["hevc_nvenc", "hevc_qsv", "hevc_amf", "libx265"],
             Self::Webm => &["vp9_qsv", "libvpx-vp9"],
             Self::Webmalpha => &["libvpx-vp9"],
@@ -1884,6 +1891,11 @@ impl ExportFormat {
                 }
                 if let Some(bitrate) = bitrate { command.args(["-b:v", &format!("{bitrate}k")]); }
                 else { command.args(["-crf", quality, "-b:v", "0"]); }
+            } else if codec == "libkvazaar" {
+                let (preset, qp) = match quality { "fast" => ("ultrafast", 32), "high" => ("fast", 20), _ => ("superfast", 26) };
+                let parameters = format!("preset={preset},threads=2,qp={qp}");
+                command.args(["-kvazaar-params", &parameters]);
+                if let Some(bitrate) = bitrate { command.args(["-b:v", &format!("{bitrate}k")]); }
             } else if let Some(bitrate) = bitrate {
                 command.args(["-b:v", &format!("{bitrate}k")]);
                 if matches!(codec, "libx264" | "libx265") {
@@ -3093,7 +3105,15 @@ impl Graph {
             }
             ExportFormat::Apng | ExportFormat::Png | ExportFormat::Frames => graph.push(format!("[{previous}]{video_trim}format=rgba[vout]")),
             ExportFormat::Jpg => graph.push(format!("[{previous}]{video_trim}format=yuvj444p[vout]")),
-            _ if format.picture() => graph.push(format!("[{previous}]{video_trim}format={}[vout]", format.pixel_format())),
+            _ if format.picture() => {
+                let pixel_format = format.pixel_format();
+                if format.tags_rec709(project) {
+                    let signal = input_color::REC709_FRAME_TAG;
+                    graph.push(format!("[{previous}]{video_trim}format={pixel_format},{signal}[vout]"));
+                } else {
+                    graph.push(format!("[{previous}]{video_trim}format={pixel_format}[vout]"));
+                }
+            }
             _ => {}
         }
         if format.sound() {
@@ -3412,7 +3432,7 @@ fn export_with_candidates(
                 "-threads", "4",
             ]);
             format.configure(&mut command, codec, quality, bitrate, surround);
-            if format.video() && !format.alpha() && project.assets.iter().any(|asset| asset.input_color.as_ref().and_then(input_color::InputColor::rec709).is_some()) {
+            if format.tags_rec709(project) {
                 input_color::tag_rec709(&mut command, codec, matches!(format.extension(), "mp4" | "mov"));
             }
             #[cfg(test)]
