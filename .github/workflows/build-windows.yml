@@ -22,15 +22,15 @@ jobs:
           & $ffmpeg -hide_banner -h encoder=libkvazaar
           $variants = @(
             @{ Name = 'default'; Params = @() },
-            @{ Name = 'current'; Params = @('-kvazaar-params','preset=ultrafast,threads=2,qp=32','-b:v','600k') },
-            @{ Name = 'single-thread'; Params = @('-kvazaar-params','preset=ultrafast,threads=1,qp=32,owf=0,wpp=0','-b:v','600k') },
+            @{ Name = 'current'; Params = @('-kvazaar-params','preset=ultrafast,threads=2,qp=32,cpuid=0','-b:v','600k') },
+            @{ Name = 'single-thread'; Params = @('-kvazaar-params','preset=ultrafast,threads=1,qp=32,cpuid=0,owf=0,wpp=0','-b:v','600k') },
             @{ Name = 'qp-only'; Params = @('-kvazaar-params','preset=ultrafast,threads=1,qp=32') }
           )
           foreach ($variant in $variants) {
             Write-Host "Checking $($variant.Name)"
             $result = Join-Path $env:RUNNER_TEMP "$($variant.Name).mp4"
             $extra = $variant.Params
-            & $ffmpeg -hide_banner -y -loglevel verbose -filter_complex_threads 2 -f lavfi -i 'testsrc2=size=320x240:rate=24:duration=0.5' -f lavfi -i 'sine=frequency=440:duration=0.5' -threads 4 -c:v libkvazaar -pix_fmt yuv420p @extra -tag:v hvc1 -c:a aac -movflags +faststart $result
+            & $ffmpeg -hide_banner -y -loglevel verbose -filter_complex_threads 2 -f lavfi -i 'testsrc2=size=320x240:rate=24:duration=2' -f lavfi -i 'sine=frequency=440:duration=2' -threads 4 -c:v libkvazaar -pix_fmt yuv420p @extra -tag:v hvc1 -c:a aac -movflags +faststart $result
             Write-Host "$($variant.Name) exit code $LASTEXITCODE"
           }
           exit 0
