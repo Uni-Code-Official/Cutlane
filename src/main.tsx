@@ -8076,7 +8076,7 @@ function App() {
                 </div>
               ) : dialog === "project-fonts" ? (
                 <>
-                  <ProjectFonts fonts={rootProject.fonts ?? []} add={addProjectFont} remove={removeProjectFont} failures={fontFailures} />
+                  <ProjectFonts fonts={rootProject.fonts ?? []} add={addProjectFont} remove={removeProjectFont} failures={fontFailures} localOnly={localOnly} />
                   {notice && <p role="alert">{notice}</p>}
                 </>
               ) : dialog === "camera-lut" && clip && !isLocked ? (

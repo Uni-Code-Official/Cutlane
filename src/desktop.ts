@@ -23,6 +23,8 @@ export const mediaUrl = (path?: string) =>
       : desktop
         ? convertFileSrc(path)
         : undefined;
+export const systemFontFamilies = () => invoke<string[]>("system_font_families");
+export const downloadGoogleFont = (id: string) => invoke<ArrayBuffer>("google_font", { id });
 export const localMedia = () => invoke<Asset[]>("import_media");
 export const localMediaFolder = () => invoke<Asset[]>("import_media_folder");
 export const importBundledGif = (id: string) => invoke<Asset>("import_bundled_gif", { id });

@@ -16,6 +16,7 @@ mod cutout;
 mod media;
 #[cfg(target_os = "windows")]
 mod preset_assets;
+mod system_fonts;
 #[cfg(target_os = "windows")]
 mod speech;
 
@@ -223,6 +224,8 @@ mod windows {
                 crate::editor::create_proxy,
                 crate::editor::create_optimized_media,
                 crate::preset_assets::preset_asset,
+            preset_assets::google_font,
+            system_fonts::system_font_families,
                 crate::editor::start_pause_scan,
                 crate::editor::start_visual_scan,
                 crate::editor::align_audio,

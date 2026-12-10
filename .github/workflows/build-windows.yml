@@ -4,6 +4,7 @@ on:
   push:
     branches:
       - main
+      - 'release/cutlane-*'
     paths-ignore:
       - '**/*.md'
   pull_request:
@@ -180,14 +181,14 @@ jobs:
 
   publish-presets:
     needs: build-windows
-    if: github.ref == 'refs/heads/main'
+    if: github.ref == 'refs/heads/main' || (github.event_name == 'push' && startsWith(github.ref, 'refs/heads/release/cutlane-'))
     permissions:
       contents: write
     uses: ./.github/workflows/publish-presets.yml
 
   publish-installer:
     name: Publish the complete Cutlane installer
-    if: github.ref == 'refs/heads/main'
+    if: github.ref == 'refs/heads/main' || (github.event_name == 'push' && startsWith(github.ref, 'refs/heads/release/cutlane-'))
     needs: [build-windows, publish-presets]
     runs-on: ubuntu-24.04
     permissions:
@@ -214,6 +215,10 @@ jobs:
             echo "Invalid installer version." >&2
             exit 1
           fi
+          if [[ "$GITHUB_REF" != refs/heads/main && "$GITHUB_REF" != "refs/heads/release/cutlane-$version" ]]; then
+            echo "The release branch and installer version must match." >&2
+            exit 1
+          fi
           if gh release view "v$version" >/dev/null 2>&1; then
             existing="$(gh api "repos/$GH_REPO/commits/v$version" --jq .sha)"
             if [[ "$existing" == "$GITHUB_SHA" ]]; then
@@ -222,5 +227,17 @@ jobs:
             echo "The installer version $version is already published. Set the next release version first." >&2
             exit 1
           fi
-          gh release create "v$version" windows-setup/*-setup.exe --target "$GITHUB_SHA" \
-            --title "Cutlane $version" --notes 'Adds professional trim tools, saved subclips, subtitle review, 10-bit export, audio stems, and an export queue.'
+          setup=(windows-setup/*-setup.exe)
+          if (( "${#setup[@]}" != 1 )) || [[ ! -f "${setup[0]}" ]]; then
+            echo "Expected one verified Windows setup." >&2
+            exit 1
+          fi
+          (cd windows-setup && sha256sum -- *-setup.exe > SHA256SUMS.txt)
+          notes="docs/releases/$version.md"
+          if [[ -f "$notes" ]]; then
+            gh release create "v$version" "${setup[0]}" windows-setup/SHA256SUMS.txt --target "$GITHUB_SHA" \
+              --title "Cutlane $version" --notes-file "$notes"
+          else
+            gh release create "v$version" "${setup[0]}" windows-setup/SHA256SUMS.txt --target "$GITHUB_SHA" \
+              --title "Cutlane $version" --generate-notes
+          fi

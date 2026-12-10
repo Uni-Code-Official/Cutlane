@@ -1,7 +1,37 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
+import { desktop, downloadGoogleFont, systemFontFamilies } from "./desktop";
+
+const googleFonts = {
+  inter: "Inter",
+  "dm-sans": "DM Sans",
+  "dm-serif-text": "DM Serif Text",
+  "space-grotesk": "Space Grotesk",
+  "noto-sans-devanagari": "Noto Sans Devanagari",
+  "noto-sans-arabic": "Noto Sans Arabic",
+} as const;
+type GoogleFont = keyof typeof googleFonts;
 
 export type ProjectFont = { id: string; name: string; data: string };
-export type FontChoice = "mono" | "sans" | "serif" | `project:${string}`;
+export type FontChoice = "mono" | "sans" | "serif" | `project:${string}` | `system:${string}`;
+export function installedFont(choice?: string) {
+  const name = choice?.startsWith("system:") ? choice.slice(7) : "";
+  return name && name.length <= 100 && !/[\u0000-\u001f\u007f]/.test(name) ? name : undefined;
+}
+let listedFonts: Promise<string[]> | undefined;
+export function useSystemFonts() {
+  const [names, setNames] = useState<string[]>();
+  useEffect(() => {
+    if (!desktop) return;
+    let active = true;
+    listedFonts ??= systemFontFamilies().catch(() => {
+      listedFonts = undefined;
+      return [];
+    });
+    void listedFonts.then((names) => { if (active) setNames(names); });
+    return () => { active = false; };
+  }, []);
+  return names;
+}
 const instances = new Map<string, Promise<FontFace>>();
 export const customFont = (choice?: string) => choice && /^project:[a-f0-9]{24}$/.test(choice) ? choice.slice(8) : undefined;
 export const faceName = (id: string) => `CutlaneProject-${id}`;
@@ -38,11 +68,26 @@ export function loadProjectFont(font: ProjectFont) {
   return face;
 }
 
-export function ProjectFonts({ fonts, add, remove, failures }: {
-  fonts: ProjectFont[]; add: (font: ProjectFont) => void; remove: (id: string) => void; failures: ReadonlySet<string>;
+export function ProjectFonts({ fonts, add, remove, failures, localOnly }: {
+  fonts: ProjectFont[]; add: (font: ProjectFont) => void; remove: (id: string) => void; failures: ReadonlySet<string>; localOnly: boolean;
 }) {
   const [busy, setBusy] = useState(false);
   const [notice, setNotice] = useState("");
+  const [family, setFamily] = useState<GoogleFont>("inter");
+  async function importFont(file: File) {
+    const font = await readProjectFont(file);
+    add(font);
+    setNotice(`${font.name} is available in this project.`);
+  }
+  async function download() {
+    if (busy || localOnly || fonts.length >= 8) return;
+    setBusy(true); setNotice("");
+    try {
+      const data = await downloadGoogleFont(family);
+      await importFont(new File([data], `${googleFonts[family]}.ttf`));
+    } catch (error) { setNotice(error instanceof Error ? error.message : String(error)); }
+    finally { setBusy(false); }
+  }
   return <div className="editor-form">
     <label className="field"><span>Import a font file</span>
       <input type="file" aria-label="Import a font file" accept=".ttf,.otf" disabled={busy || fonts.length >= 8}
@@ -51,11 +96,22 @@ export function ProjectFonts({ fonts, add, remove, failures }: {
           event.currentTarget.value = "";
           if (!file || busy) return;
           setBusy(true); setNotice("");
-          try { add(await readProjectFont(file)); }
+          try { await importFont(file); }
           catch (error) { setNotice(error instanceof Error ? error.message : String(error)); }
           finally { setBusy(false); }
         }} /></label>
-    <p className="minor-copy">Add local font files, including fonts downloaded from Google Fonts. Imported fonts travel with the project file.</p>
+    {desktop && <div className="field">
+      <label>Google Fonts
+        <select value={family} disabled={busy || localOnly} onChange={(event) => setFamily(event.currentTarget.value as GoogleFont)}>
+          {Object.entries(googleFonts).map(([id, name]) => <option key={id} value={id}>{name}</option>)}
+        </select>
+      </label>
+      <button type="button" disabled={busy || localOnly || fonts.length >= 8} onClick={() => void download()}>
+        Download to this project
+      </button>
+      {localOnly && <small>Font downloads are disabled in Local-only mode.</small>}
+    </div>}
+    <p className="minor-copy">Imported fonts travel with the project file.</p>
     {fonts.map((font) => <article className="job" key={font.id}>
       <strong style={{ fontFamily: faceName(font.id) }}>{font.name}</strong>
       {failures.has(font.id) && <small role="status">Font could not be loaded</small>}

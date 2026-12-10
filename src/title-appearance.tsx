@@ -2,7 +2,7 @@ import { useState } from "react";
 import type { Clip } from "./model";
 import { Select } from "./select";
 import type { TextVisual } from "./preset-text";
-import { customFont, type ProjectFont } from "./project-fonts";
+import { customFont, installedFont, useSystemFonts, type ProjectFont } from "./project-fonts";
 
 type Font = NonNullable<TextVisual["font"]>;
 const fonts = { sans: "Sans serif", serif: "Serif", mono: "Monospace" };
@@ -11,7 +11,7 @@ type Usage = { count: number; recent: number };
 function readFontUsage(): Partial<Record<Font, Usage>> {
   try {
     const value = JSON.parse(localStorage.getItem(storageKey) ?? "{}");
-    return Object.fromEntries(Object.keys(value ?? {}).filter((name) => name in fonts || !!customFont(name)).flatMap((name) => {
+    return Object.fromEntries(Object.keys(value ?? {}).filter((name) => name in fonts || !!customFont(name) || !!installedFont(name)).flatMap((name) => {
       const item = value?.[name];
       return item && Number.isFinite(item.count) && Number.isFinite(item.recent) ? [[name, item]] : [];
     }));
@@ -23,8 +23,10 @@ export function TitleAppearance({ clip, change, projectFonts }: {
 }) {
   const [usage, setUsage] = useState(readFontUsage);
   const [sort, setSort] = useState("family");
+  const systemFonts = useSystemFonts();
   const names = new Map<Font, string>(Object.entries(fonts) as [Font, string][]);
   for (const { id, name } of projectFonts) names.set(`project:${id}`, name);
+  for (const name of systemFonts ?? []) names.set(`system:${name}`, name);
   const options = [...names.keys()].sort((a, b) => sort === "family" ? 0
     : (usage[b]?.[sort === "recent" ? "recent" : "count"] ?? 0) - (usage[a]?.[sort === "recent" ? "recent" : "count"] ?? 0));
   const visual = clip.textVisual;
@@ -44,6 +46,9 @@ export function TitleAppearance({ clip, change, projectFonts }: {
         change({ textVisual: { ...visual, font } });
       }}>{options.map((font) => <option key={font} value={font}>{names.get(font)}</option>)}
         {visual?.font && customFont(visual.font) && !names.has(visual.font) && <option value={visual.font}>Missing project font</option>}
+        {visual?.font && installedFont(visual.font) && !names.has(visual.font) && <option value={visual.font}>
+          {installedFont(visual.font)}{systemFonts ? " (missing system font)" : ""}
+        </option>}
       </Select>
     </label>
     <label className="field"><span>Alignment</span>

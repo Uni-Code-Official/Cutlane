@@ -110,7 +110,10 @@ export function paintAdvancedTitle(ctx: CanvasContext, clip: Clip, time: number,
     return;
   }
   const profile = titleAnimation(settings?.id);
-  if (!settings || profile?.renderer !== "canvas") return;
+  if (!settings || profile?.renderer !== "canvas") {
+    if (clip.textVisual?.font?.startsWith("system:")) paintRichTitle(ctx, clip, time);
+    return;
+  }
   const text = (clip.text ?? clip.label).slice(0,1000);
   if (!text.trim()) return;
   const originalPreset = settings.id.startsWith("x");

@@ -2,7 +2,7 @@ import type { CSSProperties } from "react";
 import type { Key } from "./model";
 import { validTitleAnimation, type TitleAnimation } from "./title-motion";
 import { validRichTitle, type RichTitle } from "./rich-title";
-import { customFont, faceName, type FontChoice } from "./project-fonts";
+import { customFont, faceName, installedFont, type FontChoice } from "./project-fonts";
 import type { LottieGraphic } from "./lottie-graphic";
 
 export const textStyles = [
@@ -38,6 +38,8 @@ export function titleFont(font: TextVisual["font"]) {
   const fallback = "'Nirmala UI', 'Leelawadee UI', 'Yu Gothic UI', 'Microsoft YaHei UI', 'Malgun Gothic', 'Segoe UI Emoji', 'Noto Color Emoji'";
   const id = customFont(font);
   if (id) return `'${faceName(id)}', ${fallback}, sans-serif`;
+  const name = installedFont(font);
+  if (name) return `${JSON.stringify(name)}, ${fallback}, sans-serif`;
   return font === "mono" ? `'Cascadia Mono', Consolas, ${fallback}, monospace` : font === "serif"
     ? `Georgia, 'Times New Roman', ${fallback}, serif` : `'Segoe UI', Arial, ${fallback}, sans-serif`;
 }

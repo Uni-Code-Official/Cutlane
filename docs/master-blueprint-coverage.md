@@ -4,11 +4,11 @@ Scope is the 407 numbered requirements in *Pro Video Editor — Master Feature B
 
 | Implemented | Partial | Open | Unverified | Total |
 | ---: | ---: | ---: | ---: | ---: |
-| 246 | 43 | 118 | 0 | 407 |
+| 247 | 42 | 118 | 0 | 407 |
 
 Implemented rows have a working editor path identified. Partial rows have an editor path with a remaining requirement or a material platform verification gap. Open rows have no matching workflow identified. Unverified rows need a closer review of the source or preset coverage.
 
-F001 through F250 now contain 231 implemented, 18 partial and 1 open requirements.
+F001 through F250 now contain 232 implemented, 17 partial and 1 open requirements.
 
 ## Foundation
 
@@ -266,11 +266,11 @@ F001 through F250 now contain 231 implemented, 18 partial and 1 open requirement
 | F240 | Activity log | Implemented | Projects retain a dated activity log with editor display names, edit summaries, undo and redo, and merges. |
 | F241 | Rich text engine | Implemented | Style selections within one title with different fills, strokes, shadows, glows and gradients. Straight, arch and wave paths have a shared preview and export renderer. |
 | F242 | Complex-script shaping | Implemented | Ordinary complex-script titles use grapheme-safe rendering, bidi layout and OS font fallback. Browser pixel tests cover Devanagari, Arabic, Thai, CJK and emoji. |
-| F243 | Font manager | Partial | Import portable TTF or OTF files, choose system font families, reuse project fonts in titles, and see missing or damaged font warnings. Direct Google Fonts browsing and named system font enumeration remain open. |
+| F243 | Font manager | Implemented | Choose Windows font families or import portable TTF and OTF files. Download six checksum-verified Google Fonts inside the editor. Titles flag missing system fonts and the project font manager reports unreadable embedded files. |
 | F244 | Reusable text styles | Implemented | Persist project-level shared text styles and link title or caption clips. Editing a style updates linked titles across sequences and compounds. |
 | F245 | Shape layers | Implemented | Editable rectangles, ellipses, lines, arrows and polygons support strokes, solid or gradient fills, and entrance animations. They render in the same canvas pipeline used for export. |
 | F246 | SVG and vector import | Implemented | Import static SVG artwork as a project-contained vector overlay. Geometry can draw on over an editable duration in preview and export. |
-| F247 | Lottie and OGraf import | Partial | Import self-contained Lottie JSON onto the graphics timeline. The preview and export use the same transparent canvas renderer. OGraf HTML graphics remain open. |
+| F247 | Lottie and OGraf import | Partial | Import self-contained Lottie JSON onto the graphics timeline. The preview and export use the same transparent canvas renderer. Chromium verified that distinct keyframes retain alpha. OGraf HTML graphics remain open. |
 | F248 | Data-driven titles | Implemented | Timed CSV import places editable lower thirds or subtitles on the active timeline. Accepts CSV exported from spreadsheets. |
 | F249 | Subtitle track editor | Implemented | Dedicated subtitle track editor with cue search and replace, frame nudging, position and style controls. |
 | F250 | Counters, timers and progress generators | Implemented | Timeline clips generate animated counters, countdowns and progress rings. Edit duration and generator parameters in the inspector. |
