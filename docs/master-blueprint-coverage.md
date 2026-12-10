@@ -83,15 +83,15 @@ F001 through F250 now contain 232 implemented, 17 partial and 1 open requirement
 | F067 | Dockable panels | Implemented | Reorder and resize media, preview and properties panels, resize the timeline, and save or restore named workspace layouts. |
 | F068 | Preferences | Implemented | Saves default still and title durations, cache location, autosave delay and English or Hindi. Core workspace navigation and preference labels use the chosen language. |
 | F069 | First-run tutorial | Implemented | Editable sample project with guided seek, split and undo actions and shortcut hints. |
-| F070 | Localization | Partial | English, Hindi and Arabic shell translations. Arabic mirrors the interface while canvas, time and timeline coordinates keep their orientation. Secondary workspaces and dialogs still need translation. |
+| F070 | Localization | Partial | English, Hindi and Arabic shell translations. Arabic mirrors the interface while canvas, time and timeline coordinates keep their orientation. Dialog headings and key export and queue commands are localized. Some workspace controls and dialog content still need translation. |
 | F071 | Status bar | Implemented | Status bar shows save state, measured local cache size and progress for the active background task. |
-| F072 | Accessibility basics | Partial | High contrast, scaling, modal focus, keyboard clip and compound activation, F6 panel navigation and keyboard entry of custom mask corners. Some direct canvas gestures still need keyboard alternatives. |
+| F072 | Accessibility basics | Partial | High contrast, scaling, modal focus, keyboard clip and compound activation, F6 panel navigation and keyboard entry of custom mask corners. Keyboard control moves clips, resizes titles and operates the point and color pickers. Remaining pointer-only controls still need an audit. |
 
 ## Speed Layer
 
 | ID | Requirement | Status | Evidence or remaining behavior |
 | --- | --- | --- | --- |
-| F073 | Command palette | Partial | Search registered shortcuts, presets, preferences and tools. Jump directly to clips and markers in other timelines and compounds. A full audit of secondary controls remains. |
+| F073 | Command palette | Partial | Search registered shortcuts, presets, preferences and tools. Jump directly to clips and markers in other timelines and compounds. Track settings, marker editing, export playback and review jobs are discoverable. A full audit of secondary controls remains. |
 | F074 | Quick-cut while playing | Implemented | Split uses the live playback clock and snaps to the timeline frame. The keyboard workflow was tested during playback. |
 | F075 | Smart ripple | Implemented | Ripple deletion and drag trims respect track-level opt-outs and leave other tracks untouched. |
 | F076 | Batch apply | Implemented | Batch looks, effects, speed, motion, text presets and visual or editorial cuts across eligible unlocked selections. Editorial cuts use the same checks for source handles and beats as individual cuts. |

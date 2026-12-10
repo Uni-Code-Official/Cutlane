@@ -43,6 +43,7 @@ import {
   useRef,
   useState,
   type PointerEvent,
+  type KeyboardEvent,
 } from "react";
 import { mediaUrl } from "./desktop";
 import {
@@ -149,6 +150,10 @@ type Props = {
   bypassGrade?: boolean;
   pointPicker?: { clipId: string; choose: (x: number, y: number) => void; cancel: () => void };
   colorPicker?: { clipId: string; choose: (color: string) => void; cancel: () => void };
+};
+
+const canvasArrows: Record<string, readonly [number, number]> = {
+  ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, -1], ArrowDown: [0, 1],
 };
 
 function Stream({
@@ -682,9 +687,18 @@ export function Viewer({
   }>();
   const [sampleError, setSampleError] = useState("");
   const picking = !!colorPicker;
+  const pickingPoint = !!pointPicker;
+  const viewerSurface = useRef<HTMLDivElement>(null);
+  const [pickerPosition, setPickerPosition] = useState({ x: .5, y: .5 });
+  const [showPickerPosition, setShowPickerPosition] = useState(false);
   useEffect(() => {
-    if (picking) setSampleError("");
-  }, [picking]);
+    if (picking || pickingPoint) {
+      setSampleError("");
+      setPickerPosition({ x: .5, y: .5 });
+      setShowPickerPosition(false);
+      viewerSurface.current?.focus({ preventScroll: true });
+    }
+  }, [picking, pickingPoint]);
   const gesture = useRef<{
     key: string;
     id: string;
@@ -704,27 +718,75 @@ export function Viewer({
       .map((entry) => [entry.key, entry]),
   );
 
-  function startMove(event: PointerEvent<HTMLDivElement>) {
-    if (event.button !== 0) return;
-    if (colorPicker) {
-      event.preventDefault();
-      const viewer = event.currentTarget;
-      const source = viewer.querySelector<HTMLImageElement | HTMLVideoElement>("[data-chroma-source]");
-      try {
-        const color = source && sampleFrameColor(source, viewer, event.clientX, event.clientY);
-        if (color) colorPicker.choose(color);
-        else setSampleError("Click inside the visible clip once the frame loads.");
-      } catch {
-        setSampleError("Could not read this frame. Try another frame or use the color picker.");
+
+  function selectPoint(viewer: HTMLDivElement, x: number, y: number) {
+    if (pointPicker) {
+      pointPicker.choose((x - .5) * 100, (y - .5) * 100);
+      return;
+    }
+    const bounds = viewer.getBoundingClientRect();
+    const source = viewer.querySelector<HTMLImageElement | HTMLVideoElement>("[data-chroma-source]");
+    try {
+      const color = source && sampleFrameColor(source, viewer, bounds.left + x * bounds.width, bounds.top + y * bounds.height);
+      if (color) colorPicker?.choose(color);
+      else setSampleError("Move to the visible clip once the frame loads.");
+    } catch {
+      setSampleError("Could not read this frame. Try another frame or use the color picker.");
+    }
+  }
+
+  function onCanvasKey(event: KeyboardEvent<HTMLDivElement>) {
+    if (event.target !== event.currentTarget || event.ctrlKey || event.metaKey || event.altKey) return;
+    const delta = canvasArrows[event.key];
+    const stop = () => { event.preventDefault(); event.stopPropagation(); };
+    if (colorPicker || pointPicker) {
+      if (event.key === "Escape") {
+        stop();
+        (colorPicker ?? pointPicker)?.cancel();
+      } else if (event.key === "Enter") {
+        stop();
+        selectPoint(event.currentTarget, pickerPosition.x, pickerPosition.y);
+      } else if (delta) {
+        stop();
+        const step = event.shiftKey ? .05 : .01;
+        setPickerPosition(({ x, y }) => ({ x: clamp(x + step * delta[0], .001, .999), y: clamp(y + step * delta[1], .001, .999) }));
+        setShowPickerPosition(true);
       }
       return;
     }
+    if (!delta || playing || maskEdit?.draw) return;
+    const entry = [...visibleEntries.values()].find((item) => item.owner === selected && item.clip.id === selected
+      && !item.groups.length && !item.track.locked && !item.track.hidden && ["video", "text"].includes(item.track.kind)
+      && time >= item.from && time < item.to);
+    if (!entry) return;
+    const step = event.shiftKey ? 10 : 1;
+    const pose = poseAt(entry.clip, time - entry.clip.start);
+    stop();
+    onMove(entry.owner, { x: clamp(pose.x + step * delta[0], -150, 150), y: clamp(pose.y + step * delta[1], -150, 150) });
+  }
+
+  function resizeTitle(event: KeyboardEvent<HTMLButtonElement>, entry: RenderClip) {
+    const delta = canvasArrows[event.key];
+    if (!delta || event.altKey || event.ctrlKey || event.metaKey) return;
+    event.preventDefault();
+    event.stopPropagation();
+    const step = (delta[0] - delta[1]) * (event.shiftKey ? 1 : .25);
+    const visual = entry.clip.textVisual;
+    if (visual?.svg || visual?.lottie || visual?.animation?.id === "vector-shape") {
+      onMove(entry.owner, { scale: clamp(entry.clip.scale + step * 4, 5, 400) });
+    } else {
+      onMove(entry.owner, { fontSize: clamp(entry.clip.fontSize + step, 1, 30) });
+    }
+  }
+
+  function startMove(event: PointerEvent<HTMLDivElement>) {
+    if (event.button !== 0) return;
     const bounds = event.currentTarget.getBoundingClientRect();
     const x = (event.clientX - bounds.left) / bounds.width;
     const y = (event.clientY - bounds.top) / bounds.height;
-    if (pointPicker) {
+    if (colorPicker || pointPicker) {
       event.preventDefault();
-      pointPicker.choose((x - 0.5) * 100, (y - 0.5) * 100);
+      selectPoint(event.currentTarget, x, y);
       return;
     }
     if (maskEdit?.draw) return;
@@ -866,6 +928,13 @@ export function Viewer({
       <div
         className={`viewer-canvas ${draft ? "moving" : ""} ${picking || pointPicker ? "picking-chroma" : ""}`}
         data-background={background}
+        ref={viewerSurface}
+        tabIndex={0}
+        role="group"
+        aria-label={picking || pickingPoint
+          ? "Preview picker. Arrow keys move the target and Enter selects."
+          : "Program preview. Arrow keys move the selected clip while paused."}
+        onKeyDown={onCanvasKey}
         style={{
           aspectRatio: `${project.width} / ${project.height}`,
           backgroundColor: background === "color" ? backgroundColor : undefined,
@@ -945,7 +1014,8 @@ export function Viewer({
                       }}>
                       <span aria-hidden="true">{content}</span>
                       {focused && !track.locked && owner === original.id && (
-                        <button type="button" className="title-resize" data-title-resize aria-label="Drag to resize title">
+                        <button type="button" className="title-resize" data-title-resize aria-label="Resize title with arrow keys"
+                          onKeyDown={(event) => resizeTitle(event, entry)}>
                           <MoveDiagonal2 size={12} />
                         </button>
                       )}
@@ -1008,8 +1078,9 @@ export function Viewer({
                         type="button"
                         className="title-resize"
                         data-title-resize
-                        aria-label="Drag to resize title"
-                        title="Drag to resize title"
+                        aria-label="Resize title with arrow keys"
+                        title="Resize title"
+                        onKeyDown={(event) => resizeTitle(event, entry)}
                       >
                         <MoveDiagonal2 size={12} />
                       </button>
@@ -1071,16 +1142,18 @@ export function Viewer({
           {guide === "title" && <><i /><i /></>}
           {viewerSafeZones[guide] && <i className="viewer-safe-zone" style={{ inset: viewerSafeZones[guide] }} />}
         </div>}
+        {(picking || pickingPoint) && showPickerPosition && <span className="viewer-picker-reticle" aria-hidden="true"
+          style={{ left: `${pickerPosition.x * 100}%`, top: `${pickerPosition.y * 100}%` }} />}
         {colorPicker && (
           <div className="chroma-picker-guide">
-            <div role="status"><Pipette size={14} /> {sampleError || "Click a color in the preview"}</div>
+            <div role="status"><Pipette size={14} /> {sampleError || "Click a color or use arrow keys and Enter"}</div>
             <button type="button" onPointerDown={(event) => event.stopPropagation()}
               onClick={colorPicker.cancel} title="Cancel color picking (Esc)">Cancel</button>
           </div>
         )}
         {pointPicker && (
           <div className="chroma-picker-guide">
-            <div role="status">Click a detailed point on the subject</div>
+            <div role="status">Click a point or use arrow keys and Enter</div>
             <button type="button" onPointerDown={(event) => event.stopPropagation()} onClick={pointPicker.cancel}>Cancel</button>
           </div>
         )}

@@ -3743,3 +3743,19 @@ button.home-create:is(:hover, :focus-visible):not(:disabled) {
   white-space: nowrap;
   text-overflow: ellipsis;
 }
+
+.viewer-canvas:focus-visible {
+  outline: 2px solid var(--accent, #d9bd80);
+  outline-offset: 2px;
+}
+.viewer-picker-reticle {
+  position: absolute;
+  z-index: 15;
+  width: 16px;
+  height: 16px;
+  border: 2px solid white;
+  border-radius: 50%;
+  box-shadow: 0 0 0 1px black;
+  transform: translate(-50%, -50%);
+  pointer-events: none;
+}

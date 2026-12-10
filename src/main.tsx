@@ -2964,6 +2964,24 @@ function App() {
     setDialog(null);
   }
 
+  function openTrackProperties(id: string) {
+    setEditTrackId(id);
+    setDialog("track");
+  }
+
+  function openCompletedExport(id: string) {
+    void withBusy("Preparing export playback", async () => {
+      const media = await io.previewExportOutput(id);
+      setExportPlayback(media);
+      setDialog("export-playback");
+    });
+  }
+
+  function reviewCompletedExport(id: string) {
+    setReviewExport(id);
+    setDialog("review-share");
+  }
+
   function searchEntries(commands: boolean): SearchEntry[] {
     const entries: SearchEntry[] = [];
     const add = (id: string, label: string, category: string, run: () => void, detail?: string, keywords?: string, timeline?: string) => {
@@ -2972,7 +2990,7 @@ function App() {
     const listedShortcuts = new Set<keyof KeyMap>();
     const action = (id: string, label: string, run: () => void, shortcut?: keyof KeyMap, keywords?: string) => {
       if (shortcut) listedShortcuts.add(shortcut);
-      add(id, label, "Command", run, shortcut && shortcuts[shortcut], keywords);
+      add(id, t(label), "Command", run, shortcut && shortcuts[shortcut], `${label} ${keywords ?? ""}`);
     };
     const effectName = (id: string) => effectStyle(id)?.name
       ?? effects.find((item) => item.id === id)?.name ?? looks.find((item) => item.id === id)?.name ?? id;
@@ -2994,6 +3012,21 @@ function App() {
       }
       action("import", "Import media", importMedia, "importMedia");
       action("jobs", "Open background jobs", () => setDialog("jobs"), undefined, "queue proxy analysis transcribe export");
+      for (const track of project.tracks) {
+        action(`track-properties/${track.id}`, `Edit track · ${track.name}`, () => openTrackProperties(track.id),
+          undefined, `${track.kind} track properties name lock solo role mixer`);
+      }
+      for (const marker of project.markers ?? []) {
+        action(`edit-marker/${marker.id}`, `Edit marker · ${marker.name}`, () => openMarker(marker),
+          undefined, "rename change color timecode comment");
+      }
+      for (const job of jobs.filter((job) => job.deliverable === "file")) {
+        action(`preview-export/${job.id}`, `Preview export · ${job.name}`, () => openCompletedExport(job.id),
+          undefined, "finished export play file");
+        action(`review-export/${job.id}`, `Share a review · ${job.name}`, () => reviewCompletedExport(job.id),
+          undefined, "client low resolution review link editor viewer");
+      }
+
       action("plugins", "Manage plugins", () => setDialog("plugins"), undefined, "extensions install enable remove");
       for (const { label } of tabs) action(`library/${label}`, `Open ${label.toLowerCase()} library`, () => {
         setMode("Edit"); setQuery(""); setTab(label);
@@ -6923,10 +6956,7 @@ function App() {
               change={changeClip}
               reorderTrack={reorderTrack}
               editMarker={openMarker}
-              editTrack={(id) => {
-                setEditTrackId(id);
-                setDialog("track");
-              }}
+              editTrack={openTrackProperties}
               libraryDragging={!!drag.preview}
               selectedTransition={transitionSelected}
               selectTransition={(id) => {
@@ -7128,7 +7158,7 @@ function App() {
             tabIndex={-1}
             role="dialog"
             aria-modal="true"
-            aria-label={dialogNames[dialog]}
+            aria-label={t(dialogNames[dialog])}
             onKeyDown={(event) => {
               if (event.key !== "Tab") return;
               const stops = [...event.currentTarget.querySelectorAll<HTMLElement>(
@@ -7142,9 +7172,9 @@ function App() {
             }}
           >
             <header>
-              <h2>{dialogNames[dialog]}</h2>
+              <h2>{t(dialogNames[dialog])}</h2>
               <IconButton
-                label="Close dialog"
+                label={t("Close dialog")}
                 onClick={() => setDialog(null)}
               >
                 <X />
@@ -8398,27 +8428,27 @@ function App() {
                   {!!notice && <p className="error">{notice}</p>}
                   {exportMode === "single" && (exportKind === "video" || exportKind === "sequence") &&
                     <button type="button" className="wide" disabled={!io.desktop || !!busy || !exportSeconds}
-                      onClick={() => { setNotice(""); setDialog("delivery-qc"); }}>Check delivery quality</button>}
+                      onClick={() => { setNotice(""); setDialog("delivery-qc"); }}>{t("Check delivery quality")}</button>}
                   {exportMode === "single" && <button type="button" className="wide"
-                    disabled={!!busy || invalidBitrate || invalidExportSize || invalidSizeLimit} onClick={() => void exportVideo(true)}>Add to export queue</button>}
+                    disabled={!!busy || invalidBitrate || invalidExportSize || invalidSizeLimit} onClick={() => void exportVideo(true)}>{t("Add to export queue")}</button>}
                   <button
                     className="primary wide"
                     disabled={!!busy || activeJob || !!queuedRunning || invalidBitrate || invalidExportSize || invalidSizeLimit ||
                       (exportMode === "batch" && !variants.length) || (exportMode === "timelines" && !batchTimelines.length)}
                     onClick={() => void exportVideo()}
                   >
-                    <Download size={16} /> {exportMode === "timelines" ? "Choose folder and queue batch" :
-                      exportMode !== "single" || exportKind === "sequence" ? "Choose folder and export" : "Choose destination and export"}
+                    <Download size={16} /> {t(exportMode === "timelines" ? "Choose folder and queue batch" :
+                      exportMode !== "single" || exportKind === "sequence" ? "Choose folder and export" : "Choose destination and export")}
                   </button>
                 </>
               ) : (
                 <>
                   {!jobs.length && !exportQueue.length && !queuedRunning && (
-                    <p className="quiet">No background jobs.</p>
+                    <p className="quiet">{t("No background jobs.")}</p>
                   )}
                   {io.desktop && <div className="job-actions">
                     <button type="button" aria-pressed={queuePaused} onClick={() => setQueuePaused((value) => !value)}>
-                      {queuePaused ? "Resume queue" : "Pause queue"}
+                      {t(queuePaused ? "Resume queue" : "Pause queue")}
                     </button>
                   </div>}
                   {exportQueue.map((item, index) => (
@@ -8458,17 +8488,14 @@ function App() {
                       {job.state === "running" && job.eta !== undefined && job.eta > 0 &&
                         <small>{`About ${job.eta >= 60 ? `${Math.ceil(job.eta / 60)} min` : `${job.eta} s`} remaining`}</small>}
                       {job.deliverable && <div className="job-actions">
-                        <button onClick={() => void io.openExportOutput(job.id, true).catch((error) => setNotice(errorMessage(error)))}>Open folder</button>
+                        <button onClick={() => void io.openExportOutput(job.id, true).catch((error) => setNotice(errorMessage(error)))}>{t("Open folder")}</button>
                         {job.deliverable === "file" && <button onClick={() => void io.openExportOutput(job.id, false)
-                          .catch((error) => setNotice(errorMessage(error)))}>Open file</button>}
-                        {job.deliverable === "file" && <button type="button" disabled={!!busy} onClick={() => void withBusy("Preparing export playback", async () => {
-                          const media = await io.previewExportOutput(job.id);
-                          setExportPlayback(media); setDialog("export-playback");
-                        })}>Preview file</button>}
-                        {job.deliverable === "file" && <button type="button" onClick={() => { setReviewExport(job.id); setDialog("review-share"); }}>Review links</button>}
+                          .catch((error) => setNotice(errorMessage(error)))}>{t("Open file")}</button>}
+                        {job.deliverable === "file" && <button type="button" disabled={!!busy} onClick={() => openCompletedExport(job.id)}>{t("Preview file")}</button>}
+                        {job.deliverable === "file" && <button type="button" onClick={() => reviewCompletedExport(job.id)}>{t("Review links")}</button>}
                         {job.deliverable === "file" && <button onClick={() => void io.copyExportForSharing(job.id)
                           .then(() => setNotice("Export copied. Paste the file into a chat or email."))
-                          .catch((error) => setNotice(errorMessage(error)))}>Copy file to share</button>}
+                          .catch((error) => setNotice(errorMessage(error)))}>{t("Copy file to share")}</button>}
                       </div>}
                       {job.detail && (
                         <p className={job.state === "failed" ? "error" : ""}>
