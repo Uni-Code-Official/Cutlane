@@ -36,17 +36,25 @@ export function PresetPreview({ preview, load }: {
   const columns = atlas.columns * atlas.frames;
   const percent = (index: number, count: number) => count === 1 ? "0%" : `${index / (count - 1) * 100}%`;
   const from = tile % atlas.columns * atlas.frames;
-  return <span className={`catalog-preview${atlas.frames > 1 ? " motion-preview" : ""}`}
-    style={{
-      backgroundImage: `url("${url}")`,
-      backgroundSize: `${columns * 100}% ${atlas.rows * 100}%`,
-      "--atlas-start": percent(from, columns),
-      "--atlas-still": percent(from + Math.floor(atlas.frames / 2), columns),
-      "--atlas-end": percent(from + atlas.frames - 1, columns),
-      "--atlas-row": percent(Math.floor(tile / atlas.columns), atlas.rows),
-      "--atlas-steps": Math.max(1, atlas.frames - 1),
-    } as CSSProperties}
-  />;
+  const tileStyle = {
+    backgroundImage: `url("${url}")`,
+    backgroundSize: `${columns * 100}% ${atlas.rows * 100}%`,
+    "--atlas-start": percent(from, columns),
+    "--atlas-still": percent(from + Math.floor(atlas.frames / 2), columns),
+    "--atlas-end": percent(from + atlas.frames - 1, columns),
+    "--atlas-row": percent(Math.floor(tile / atlas.columns), atlas.rows),
+    "--atlas-steps": Math.max(1, atlas.frames - 1),
+  } as CSSProperties;
+  if (atlas.frames <= 1) {
+    return (
+      <span className="catalog-preview effect-preview">
+        <span className="effect-preview-base" style={tileStyle} />
+        <span className="effect-preview-styled" style={tileStyle} />
+        <span className="effect-preview-beam" aria-hidden="true" />
+      </span>
+    );
+  }
+  return <span className="catalog-preview motion-preview" style={tileStyle} />;
 }
 
 export function Presets({

@@ -1,9 +1,11 @@
 import {
   ArrowRight,
+  Check,
   Clapperboard,
   ScanLine,
   Film,
   FolderOpen,
+  GraduationCap,
   History,
   House,
   Image as ImageIcon,
@@ -11,13 +13,17 @@ import {
   LayoutGrid,
   List,
   Plus,
+  Pencil,
   Pin,
   Search,
   Settings2,
   SlidersHorizontal,
   Sparkles,
+  Trash2,
+  X,
 } from "lucide-react";
 import { useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import { formatRelativeTime } from "./drafts";
 
 export type Recent = {
   name: string;
@@ -101,6 +107,16 @@ export async function projectCover(
   }
 }
 
+export type DashboardDraft = {
+  id: string;
+  name: string;
+  updatedAt: number;
+  clipCount: number;
+  assetCount: number;
+  duration: number;
+  cover?: string;
+};
+
 function ProjectTile({
   name,
   detail,
@@ -111,6 +127,8 @@ function ProjectTile({
   disabled,
   pinned,
   pin,
+  rename,
+  remove,
 }: {
   name: string;
   detail: string;
@@ -121,14 +139,19 @@ function ProjectTile({
   disabled: boolean;
   pinned?: boolean;
   pin?: () => void;
+  rename?: (nextName: string) => void | Promise<void>;
+  remove?: () => void | Promise<void>;
 }) {
   const [failedCover, setFailedCover] = useState<string>();
+  const [renaming, setRenaming] = useState(false);
+  const [draftName, setDraftName] = useState(name);
+  const [confirmRemove, setConfirmRemove] = useState(false);
   return (
     <div className="home-project-tile">
     <button
       type="button"
       className={`home-project ${draft ? "home-project-draft" : ""}`}
-      aria-label={draft ? `Restore draft ${name}` : `Open project ${name}`}
+      aria-label={draft ? `Edit draft ${name}` : `Edit project ${name}`}
       onClick={open}
       disabled={disabled}
       title={title ?? name}
@@ -156,12 +179,108 @@ function ProjectTile({
     </button>
     {pin && <button type="button" className="home-project-pin" title={pinned ? "Unpin project" : "Pin project"}
       aria-label={`${pinned ? "Unpin" : "Pin"} ${name}`} aria-pressed={!!pinned} disabled={disabled} onClick={pin}><Pin size={14} /></button>}
+    <div className="home-tile-footer">
+      {renaming && rename ? (
+        <form
+          className="home-tile-rename"
+          onSubmit={(event) => {
+            event.preventDefault();
+            const clean = draftName.trim();
+            if (!clean) return;
+            setRenaming(false);
+            void rename(clean);
+          }}
+        >
+          <input
+            autoFocus
+            value={draftName}
+            maxLength={80}
+            aria-label={`Rename ${name}`}
+            onChange={(event) => setDraftName(event.currentTarget.value)}
+            onKeyDown={(event) => {
+              if (event.key === "Escape") {
+                setRenaming(false);
+                setDraftName(name);
+              }
+            }}
+          />
+          <button type="submit" aria-label="Save name" title="Save name" disabled={!draftName.trim() || disabled}>
+            <Check size={12} />
+          </button>
+          <button
+            type="button"
+            aria-label="Cancel rename"
+            title="Cancel"
+            onClick={() => {
+              setRenaming(false);
+              setDraftName(name);
+            }}
+          >
+            <X size={12} />
+          </button>
+        </form>
+      ) : confirmRemove && remove ? (
+        <div className="home-tile-confirm">
+          <span>Delete {draft ? "draft" : "project"}?</span>
+          <button
+            type="button"
+            className="danger"
+            disabled={disabled}
+            onClick={() => {
+              setConfirmRemove(false);
+              void remove();
+            }}
+          >
+            Delete
+          </button>
+          <button type="button" onClick={() => setConfirmRemove(false)}>
+            Cancel
+          </button>
+        </div>
+      ) : (
+        <div className="home-tile-actions">
+          <button type="button" disabled={disabled} onClick={open} title={`Open ${name} in editor`}>
+            Edit
+          </button>
+          {rename && (
+            <button
+              type="button"
+              disabled={disabled}
+              aria-label={`Rename ${name}`}
+              title="Rename"
+              onClick={() => {
+                setDraftName(name);
+                setConfirmRemove(false);
+                setRenaming(true);
+              }}
+            >
+              <Pencil size={12} /> Rename
+            </button>
+          )}
+          {remove && (
+            <button
+              type="button"
+              disabled={disabled}
+              aria-label={`Delete ${name}`}
+              title="Delete"
+              onClick={() => {
+                setRenaming(false);
+                setConfirmRemove(true);
+              }}
+            >
+              <Trash2 size={12} /> Delete
+            </button>
+          )}
+        </div>
+      )}
+    </div>
     </div>
   );
 }
 
 export function Dashboard({
   recent,
+  drafts = [],
   recover,
   resume,
   notice,
@@ -171,6 +290,11 @@ export function Dashboard({
   open,
   openRecent,
   pinRecent,
+  renameRecent,
+  deleteRecent,
+  openDraft,
+  renameDraft,
+  deleteDraft,
   restore,
   continueEdit,
   settings,
@@ -178,6 +302,7 @@ export function Dashboard({
   tool,
 }: {
   recent: Recent[];
+  drafts?: DashboardDraft[];
   recover?: { name: string; cover?: string };
   resume?: string;
   notice?: string;
@@ -187,6 +312,11 @@ export function Dashboard({
   open: () => void;
   openRecent: (path: string) => void;
   pinRecent: (path: string) => void;
+  renameRecent?: (path: string, name: string) => void | Promise<void>;
+  deleteRecent?: (path: string) => void | Promise<void>;
+  openDraft?: (id: string) => void;
+  renameDraft?: (id: string, name: string) => void | Promise<void>;
+  deleteDraft?: (id: string) => void | Promise<void>;
   restore: () => void;
   continueEdit: () => void;
   settings: () => void;
@@ -201,7 +331,8 @@ export function Dashboard({
   const navigationUsed = useRef(false);
   const filter = query.trim().toLocaleLowerCase();
   const matches = (name: string) => name.toLocaleLowerCase().includes(filter);
-  const draft = recover && matches(recover.name) ? recover : undefined;
+  const visibleDrafts = drafts.filter((item) => matches(item.name));
+  const draft = !visibleDrafts.length && recover && matches(recover.name) ? recover : undefined;
   const filtered = recent.filter((item) => matches(item.name));
 
   useLayoutEffect(() => {
@@ -297,8 +428,10 @@ export function Dashboard({
                 </span>
               </button>
               <div className="home-quick">
-                <button type="button" className="home-quick-card" onClick={tutorial} disabled={!!busy}>
+                <button type="button" className="home-quick-card home-quick-practice" onClick={tutorial} disabled={!!busy}>
+                  <GraduationCap size={19} />
                   <span><strong>Practice editing</strong><small>Open a guided sample project</small></span>
+                  <ArrowRight size={15} className="home-open-arrow" />
                 </button>
                 <button
                   type="button" className="home-quick-card home-quick-open"
@@ -361,7 +494,7 @@ export function Dashboard({
                     <button className="primary" onClick={create} disabled={!!busy}><Plus size={16} /> New project</button>
                   </div>
                 )}
-                {(recover || recent.length > 0) && (
+                {(recover || drafts.length > 0 || recent.length > 0) && (
                   <div className="home-project-controls">
                     <label className="home-project-search">
                       <Search size={15} />
@@ -400,8 +533,21 @@ export function Dashboard({
                   </div>
                 )}
               </div>
-              {draft || filtered.length ? (
+              {draft || visibleDrafts.length || filtered.length ? (
                 <div className={`home-projects home-projects-${layout}`}>
+                  {visibleDrafts.map((item) => (
+                    <ProjectTile
+                      key={`draft-${item.id}`}
+                      name={item.name}
+                      detail={`Draft · ${formatRelativeTime(item.updatedAt)} · ${item.assetCount} media`}
+                      cover={item.cover}
+                      draft
+                      open={() => (openDraft ? openDraft(item.id) : restore())}
+                      rename={renameDraft ? (nextName) => renameDraft(item.id, nextName) : undefined}
+                      remove={deleteDraft ? () => deleteDraft(item.id) : undefined}
+                      disabled={!!busy}
+                    />
+                  ))}
                   {draft && (
                     <ProjectTile
                       name={draft.name}
@@ -422,6 +568,8 @@ export function Dashboard({
                       open={() => openRecent(item.path)}
                       pinned={item.pinned}
                       pin={() => pinRecent(item.path)}
+                      rename={renameRecent ? (nextName) => renameRecent(item.path, nextName) : undefined}
+                      remove={deleteRecent ? () => deleteRecent(item.path) : undefined}
                       disabled={!!busy}
                     />
                   ))}

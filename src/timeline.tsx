@@ -442,7 +442,7 @@ export function Timeline({
             openCompound(clip.id);
             return;
           }
-          if (event.key === "Enter" || event.key === " ") {
+          if (event.key === "Enter") {
             event.preventDefault();
             event.stopPropagation();
             select(clip.id, event.shiftKey || event.ctrlKey);
