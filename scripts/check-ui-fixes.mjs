@@ -179,7 +179,29 @@ try {
   assert.equal(listBrowserDrafts().length, 1);
   assert.equal(listBrowserDrafts()[0].id, "draft-1");
 
-  console.log("Workspace, folder navigation, and multi-draft checks passed.");
+  // Offline bundled preset resolution checks
+  const { bundledRecipe, validRecipe } = await vite.ssrLoadModule("/src/preset-downloads.ts");
+  const { looks, effects } = await vite.ssrLoadModule("/src/model.ts");
+  const { default: presetCuts } = await vite.ssrLoadModule("/src/preset-cuts.json");
+  const { default: presetEffects } = await vite.ssrLoadModule("/src/preset-effects.json");
+  const { default: clipMotionStyles } = await vite.ssrLoadModule("/src/clip-motion-styles.json");
+  const { default: baseRecipes } = await vite.ssrLoadModule("/preset-packs/v2/recipes.json");
+
+  const offlineSamples = [
+    ["filter", looks.find((l) => l.id !== "none")?.id],
+    ["effect", effects.find((e) => e.id !== "none")?.id],
+    ["effect", Object.keys(presetEffects).find((id) => /^fx\d+/i.test(id))],
+    ["transition", Object.keys(presetCuts)[0]],
+    ["animation", Object.keys(clipMotionStyles)[0]],
+    ["text", Object.keys(baseRecipes.text ?? {})[0]],
+  ].filter(([, id]) => Boolean(id));
+  assert.ok(offlineSamples.length >= 5, "Expected bundled preset ids across kinds");
+  for (const [kind, id] of offlineSamples) {
+    const recipe = bundledRecipe(kind, id);
+    assert.ok(recipe && validRecipe(kind, recipe), `Expected valid offline bundledRecipe for ${kind}/${id}`);
+  }
+
+  console.log("Workspace, folder navigation, offline presets, and multi-draft checks passed.");
 } finally {
   await vite.close();
 }

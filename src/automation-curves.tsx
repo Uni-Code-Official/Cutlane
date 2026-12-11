@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { envelopeBounds, readEnvelope, type AudioEnvelope } from "./audio-mix";
 import { geometryKeys, maskAt, type Geometry, type Mask } from "./mask";
 import { clamp, roundTime, type Clip } from "./model";
@@ -20,6 +20,8 @@ export function AutomationCurves({ clip, mask, audio, fps, playhead, seek, chang
   ];
   const [channel, setChannel] = useState<string>();
   const [requested, setRequested] = useState<number>();
+  const draggingAt = useRef<number | null>(null);
+  const svgRef = useRef<SVGSVGElement>(null);
   if (!options.length) return null;
   const option = options.find(({ key }) => key === channel) ?? options[0];
   const key = option.key;
@@ -34,8 +36,9 @@ export function AutomationCurves({ clip, mask, audio, fps, playhead, seek, chang
     const at = clip.length * i / 144;
     return `${x(at)},${y(valueAt(at))}`;
   }).join(" ");
-  function update(at: number, value: number, curve?: CurveHandles, remove = false) {
-    const remain = (item: { at: number }) => Math.abs(item.at - at) > .000001;
+  function update(at: number, value: number, curve?: CurveHandles, remove = false, replaceAt?: number) {
+    const remain = (item: { at: number }) =>
+      Math.abs(item.at - at) > .000001 && (replaceAt === undefined || Math.abs(item.at - replaceAt) > .000001);
     if (isAudio) {
       const items = envelope.filter(remain);
       if (!remove) items.push({ at, value, curve });
@@ -57,10 +60,38 @@ export function AutomationCurves({ clip, mask, audio, fps, playhead, seek, chang
       <Select aria-label="Automation graph parameter" value={key} onChange={(value) => { setChannel(value); setRequested(undefined); }}>
         {options.map(({ key, label }) => <option value={key} key={key}>{label}</option>)}
       </Select>
-      <svg role="img" aria-label={`${option.label} curve`} viewBox="0 0 400 160">
+      <svg
+        ref={svgRef}
+        className="interactive-curve-svg"
+        role="img"
+        aria-label={`${option.label} curve — drag points directly`}
+        viewBox="0 0 400 160"
+        onPointerMove={(event) => {
+          if (draggingAt.current === null || !event.currentTarget.hasPointerCapture(event.pointerId)) return;
+          const rect = svgRef.current?.getBoundingClientRect();
+          if (!rect || rect.width <= 0 || rect.height <= 0) return;
+          const sx = ((event.clientX - rect.left) / rect.width) * 400;
+          const sy = ((event.clientY - rect.top) / rect.height) * 160;
+          const nextAt = clamp(roundTime(((sx - 15) / 370) * clip.length, fps), 0, clip.length);
+          const nextValue = Number(clamp(option.min + ((145 - sy) / 135) * (option.max - option.min), option.min, option.max).toFixed(2));
+          const origin = draggingAt.current;
+          const originPoint = points.find((item) => Math.abs(item.at - origin) < 0.000001);
+          draggingAt.current = nextAt;
+          update(nextAt, nextValue, originPoint?.curve, false, origin);
+          seek(clip.start + nextAt);
+        }}
+        onPointerUp={() => { draggingAt.current = null; }}
+        onPointerCancel={() => { draggingAt.current = null; }}
+      >
         <polyline className="graph-curve" points={curve} />
-        {points.map((item) => <circle className={item === selected ? "graph-point selected" : "graph-point"} key={item.at}
-          cx={x(item.at)} cy={y(item.value)} r="5" onClick={() => { setRequested(item.at); seek(clip.start + item.at); }} />)}
+        {points.map((item) => <circle className={`${item === selected ? "graph-point selected" : "graph-point"} is-draggable`} key={item.at}
+          cx={x(item.at)} cy={y(item.value)} r="6" onPointerDown={(event) => {
+            event.stopPropagation();
+            setRequested(item.at);
+            seek(clip.start + item.at);
+            draggingAt.current = item.at;
+            svgRef.current?.setPointerCapture(event.pointerId);
+          }} />)}
       </svg>
       <button type="button" onClick={() => {
         const at = clamp(roundTime(playhead - clip.start, fps), 0, clip.length);

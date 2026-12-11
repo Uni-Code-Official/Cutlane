@@ -71,7 +71,7 @@ import { Select } from "./select";
 import { mergeTranscript, transcriptEntries } from "./timeline-index";
 import { EditorSearch, type SearchEntry } from "./editor-search";
 import { PlayheadTimecode, ProjectStart } from "./editor-dialogs";
-import { SourceViewer, type SourceEdit } from "./source-viewer";
+import { SourceViewer, type SourceEdit, type SourcePlaybackControl } from "./source-viewer";
 import { ChapterDraft, insertChapters } from "./chapter-draft";
 import { SubtitleEditor } from "./subtitle-editor";
 import { CaptionFormatting, ReviewMarkers, SubtitleCheck } from "./review-tools";
@@ -81,7 +81,7 @@ import { WaveformSync } from "./waveform-sync";
 import { buildMulticam, MulticamMonitor, MulticamSetup } from "./multicam";
 import { arrangeSplitLayout, splitLayouts, type SplitLayout } from "./layout-templates";
 import { Spectrogram } from "./spectrogram";
-import { AudioCardWavePreview, AudioSourceDock, audioPreviewHub } from "./audio-previewer";
+import { AudioCardWavePreview, audioPreviewHub } from "./audio-previewer";
 import { audioSampleEdit, SampleAudioTools } from "./audio-samples";
 import { configureCacheBudget, PerformancePanel, ProjectCachePanel } from "./performance-panel";
 import { interchangeFormats, linkInterchange, readInterchange, writeInterchange, type InterchangeFormat } from "./interchange";
@@ -171,13 +171,14 @@ import {
   ArrowUp,
   AudioLines,
   AudioWaveform,
+  Captions,
   ChevronDown,
   ChevronLeft,
   ChevronRight,
   ChevronUp,
   Columns3,
   Compass,
-  CornerUpLeft,
+  Home,
   Keyboard,
   Command,
   ListFilter,
@@ -191,6 +192,7 @@ import {
   Diamond,
   Download,
   RotateCcw,
+  RotateCw,
   Film,
   FlipHorizontal2,
   FlipVertical2,
@@ -228,6 +230,7 @@ import {
   Scissors,
   Search,
   Settings2,
+  Sliders,
   SlidersHorizontal,
   Star,
   Sparkles,
@@ -316,13 +319,15 @@ import "./styles.css";
 
 const tabs = [
   { label: "Media" as const, icon: Film },
+  { label: "Audio" as const, icon: Music2 },
   { label: "Text" as const, icon: Type },
   { label: "Stickers" as const, icon: Star },
-  { label: "Audio" as const, icon: Music2 },
-  { label: "Transitions" as const, icon: Workflow },
-  { label: "Animations" as const, icon: Play },
   { label: "Effects" as const, icon: Sparkles },
+  { label: "Transitions" as const, icon: Workflow },
+  { label: "Captions" as const, icon: Captions },
   { label: "Filters" as const, icon: SlidersHorizontal },
+  { label: "Adjustment" as const, icon: Sliders },
+  { label: "Animations" as const, icon: Play },
 ];
 const formats = [
   { name: "Landscape 16:9", w: 1920, h: 1080 },
@@ -524,7 +529,7 @@ function dragPreview(item: Payload, project: Project, library: PresetLibrary) {
   return (
     <>
       <div className="drag-art">
-        {entry ? <PresetPreview preview={library.preview(entry)} />
+        {entry ? <PresetPreview preview={library.preview(entry)} entry={entry} recipe={library.recipe(entry.kind, entry.id)} />
           : asset?.poster ? <img src={io.mediaUrl(asset.poster)} alt="" />
           : asset?.kind === "video" ? <video src={io.mediaUrl(asset.path)} muted preload="metadata" />
           : asset?.kind === "audio" ? (
@@ -682,40 +687,54 @@ function Inspector({
   if (!clip)
     return (
       <>
-        <header className="panel-header">Project details</header>
-        <dl className="details">
-          <div>
-            <dt>Name</dt>
-            <dd title={project.name}>{project.name}</dd>
-          </div>
-          <div>
-            <dt>Storage</dt>
-            <dd>Local files</dd>
-          </div>
-          <div>
-            <dt>Canvas</dt>
-            <dd>
-              {project.width} × {project.height}
-            </dd>
-          </div>
-          <div>
-            <dt>Frame rate</dt>
-            <dd>{project.fps} fps</dd>
-          </div>
-          <div>
-            <dt>Color space</dt>
-            <dd>Rec. 709 SDR</dd>
-          </div>
-          <div>
-            <dt>Proxies</dt>
-            <dd>
-              {project.assets.filter((asset) => asset.proxy).length || "None"}
-            </dd>
-          </div>
-        </dl>
+        <header className="panel-header">Details</header>
+        <div className="inspector-scroll">
+          <dl className="details">
+            <div>
+              <dt>Name</dt>
+              <dd title={project.name}>{project.name}</dd>
+            </div>
+            <div>
+              <dt>Aspect ratio</dt>
+              <dd>
+                {project.width === project.height
+                  ? "1:1"
+                  : project.width * 9 === project.height * 16
+                    ? "16:9"
+                    : project.width * 16 === project.height * 9
+                      ? "9:16"
+                      : `${project.width}:${project.height}`}
+              </dd>
+            </div>
+            <div>
+              <dt>Resolution</dt>
+              <dd>{project.width} × {project.height}</dd>
+            </div>
+            <div>
+              <dt>Frame rate</dt>
+              <dd>{project.fps} fps</dd>
+            </div>
+            <div>
+              <dt>Color space</dt>
+              <dd>Rec. 709 SDR</dd>
+            </div>
+            <div>
+              <dt>Duration</dt>
+              <dd>{timecode(durationOf(project), project.fps)}</dd>
+            </div>
+            <div>
+              <dt>Storage</dt>
+              <dd>Local files</dd>
+            </div>
+            <div>
+              <dt>Proxies</dt>
+              <dd>{project.assets.filter((item) => item.proxy).length ? "Turned on" : "Turned off"}</dd>
+            </div>
+          </dl>
+        </div>
         <div className="details-footer">
-          <button type="button" onClick={openSettings}>
-            <Settings2 size={14} /> Project settings
+          <button type="button" className="subtle wide" onClick={openSettings}>
+            <Settings2 size={14} /> Modify
           </button>
         </div>
       </>
@@ -800,6 +819,80 @@ function Inspector({
       </div>
     );
   };
+  const sliderRow = (
+    label: string,
+    key: keyof Clip,
+    min: number,
+    max: number,
+    step = 1,
+    suffix = "",
+    extraClass = "",
+    fallback?: number,
+  ) => {
+    const channel = keyChannels.find((channel) => channel === key);
+    const exact =
+      channel &&
+      clip.keys.some(
+        (frame) =>
+          Math.abs(frame.at - relative) < 0.0001 &&
+          typeof frame[channel] === "number",
+      );
+    const value =
+      fallback ?? (channel ? pose[channel] : Number(clip[key] ?? 0));
+    return (
+      <div className={`field slider-field ${channel ? "has-key" : ""}`} key={`${key}-slider`}>
+        <span>{label}</span>
+        <div className="slider-control-pack">
+          <input
+            type="range"
+            aria-label={`${label} slider`}
+            className={extraClass}
+            min={min}
+            max={max}
+            step={step}
+            value={clamp(value, min, max)}
+            onChange={(event) => {
+              const next = event.currentTarget.valueAsNumber;
+              if (Number.isFinite(next) && next !== value) patch({ [key]: next });
+            }}
+          />
+          <input
+            type="number"
+            aria-label={label}
+            min={min}
+            max={max}
+            step={step}
+            defaultValue={Number(value.toFixed(2))}
+            key={`${clip.id}-${key}-${value}`}
+            onBlur={(event) => {
+              const raw = event.currentTarget.value;
+              if (!raw.trim() || !Number.isFinite(+raw)) {
+                event.currentTarget.value = String(Number(value.toFixed(2)));
+                return;
+              }
+              const next = clamp(+raw, min, max);
+              if (next !== value) patch({ [key]: next });
+              event.currentTarget.value = String(next);
+            }}
+            onKeyDown={(event) => {
+              if (event.key === "Enter") event.currentTarget.blur();
+            }}
+          />
+          {suffix && <small className="field-unit">{suffix}</small>}
+          {channel && (
+            <IconButton
+              label={`${exact ? "Remove" : "Add"} ${label} keyframe`}
+              active={!!exact}
+              disabled={relative < 0 || relative >= clip.length}
+              onClick={() => toggleKey(channel)}
+            >
+              <Diamond />
+            </IconButton>
+          )}
+        </div>
+      </div>
+    );
+  };
   const trackRole = project.tracks.find(({ id }) => id === clip.trackId)?.audioRole;
   const role = clip.audioRole ?? trackRole;
   const standard = role && roleTools[role];
@@ -832,21 +925,24 @@ function Inspector({
               ? "Text"
               : item === "Video" && asset?.kind === "image"
                 ? "Transform"
-                : item}
+                : item === "Color"
+                  ? "Adjust"
+                  : item}
           </button>
         ))}
       </nav>
       <div className="clip-title" title={clip.label}>
-        {clip.label}
-        {locked ? <span>Locked</span> : null}
+        <strong>{clip.label}</strong>
+        {locked ? <span className="clip-locked-pill">Locked</span> : null}
       </div>
+      <div className="inspector-scroll">
       <fieldset disabled={locked} className="inspector-fields" key={clip.id}>
         {tab === "Mask" && maskTools}
         {tab === "Cutout" && cutoutTools}
         {tab === "Video" && (
           <>
             <div className="section-label property-heading">
-              Position &amp; size
+              Transform
               <IconButton
                 label="Reset transform"
                 onClick={() =>
@@ -869,7 +965,7 @@ function Inspector({
             {clip.textVisual?.svg ? null : isText ? (
               <>
                 <label className="field title-field">
-                  <span>Title text</span>
+                  <span>Text</span>
                   <textarea
                     value={textValue ?? clip.text ?? ""}
                     placeholder="Enter text"
@@ -882,7 +978,7 @@ function Inspector({
                     }
                   />
                 </label>
-                {numeric("Size", "fontSize", 1, 30, 1)}
+                {sliderRow("Font size", "fontSize", 1, 30, 0.5)}
                 <TitleAppearance clip={clip} change={patch} projectFonts={project.fonts ?? []} />
                 <label className="field">
                   <span>Color</span>
@@ -902,92 +998,129 @@ function Inspector({
                 >
                   <option value="contain">Fit</option>
                   <option value="cover">Fill / crop</option>
-                  <option value="blur">Fit with blurred background</option>
-                  <option value="stretch">Stretch</option>
+                  <option value="blur">Fit with blurred bg</option>
+                  <option value="stretch">Free stretch</option>
                 </Select>
               </label>
             )}
             {clip.sourceCrop && (
               <button type="button" className="wide inspector-action" onClick={() => patch({ sourceCrop: undefined })}>
-                <RotateCcw size={14} /> Reset source border crop
+                <RotateCcw size={13} /> Reset source border crop
               </button>
             )}
-            {numeric("X position (%)", "x", -150, 150)}
-            {numeric("Y position (%)", "y", -150, 150)}
-            {numeric("Scale (%)", "scale", 5, 400)}
-            {(!isText || !!clip.textVisual?.svg) && numeric("Rotation (°)", "rotation", -360, 360)}
+            {sliderRow("Scale", "scale", 5, 400, 1, "%")}
             {!isText && (
-              <>
-                <div className="property-tools">
-                  <button
-                    className={clip.flipX ? "on" : ""}
-                    onClick={() => patch({ flipX: !clip.flipX })}
-                  >
-                    <FlipHorizontal2 size={13} /> Flip horizontal
-                  </button>
-                  <button
-                    className={clip.flipY ? "on" : ""}
-                    onClick={() => patch({ flipY: !clip.flipY })}
-                  >
-                    <FlipVertical2 size={13} /> Flip vertical
-                  </button>
+              <label className="field uniform-scale-field">
+                <span>Uniform scale</span>
+                <input
+                  type="checkbox"
+                  className="capcut-switch"
+                  aria-label="Uniform scale"
+                  checked={clip.fit !== "stretch"}
+                  onChange={(event) =>
+                    patch({ fit: event.currentTarget.checked ? "contain" : "stretch" })
+                  }
+                />
+              </label>
+            )}
+            {numeric("Position X (%)", "x", -150, 150)}
+            {numeric("Position Y (%)", "y", -150, 150)}
+            {(!isText || !!clip.textVisual?.svg) && sliderRow("Rotate", "rotation", -360, 360, 1, "°")}
+            {sliderRow("Opacity", "opacity", 0, 100, 1, "%")}
+            {!isText && (
+              <div className="inspector-icon-strip" role="group" aria-label="Orientation and align">
+                <button
+                  type="button"
+                  title="Flip horizontal"
+                  aria-label="Flip horizontal"
+                  className={clip.flipX ? "on" : ""}
+                  onClick={() => patch({ flipX: !clip.flipX })}
+                >
+                  <FlipHorizontal2 size={14} />
+                </button>
+                <button
+                  type="button"
+                  title="Flip vertical"
+                  aria-label="Flip vertical"
+                  className={clip.flipY ? "on" : ""}
+                  onClick={() => patch({ flipY: !clip.flipY })}
+                >
+                  <FlipVertical2 size={14} />
+                </button>
+                <button
+                  type="button"
+                  title="Rotate 90° clockwise"
+                  aria-label="Rotate 90°"
+                  onClick={() => patch({ rotation: ((clip.rotation ?? 0) + 90) % 360 })}
+                >
+                  <RotateCw size={14} />
+                </button>
+                <button type="button" title="Align left quarter" aria-label="Left quarter" onClick={() => patch({ x: -25 })}>
+                  <ArrowLeft size={14} />
+                </button>
+                <button type="button" title="Center position" aria-label="Center" onClick={() => patch({ x: 0, y: 0 })}>
+                  <AlignCenter size={14} />
+                </button>
+                <button type="button" title="Align right quarter" aria-label="Right quarter" onClick={() => patch({ x: 25 })}>
+                  <ArrowRight size={14} />
+                </button>
+              </div>
+            )}
+            {!isText && sliderRow("Crop", "crop", 0, 45, 0.5, "%")}
+            {(isText || (asset && asset.kind !== "audio")) && (
+              <label className="field">
+                <span>Blend</span>
+                <Select aria-label="Blend mode" value={clip.blendMode ?? "normal"} onChange={(value) =>
+                  patch({ blendMode: value as Clip["blendMode"] })}>
+                  {Object.entries(layerBlendModes).map(([id, label]) => <option key={id} value={id}>{label}</option>)}
+                </Select>
+              </label>
+            )}
+            {asset && asset.kind !== "audio" && (
+              <details className="inspector-accordion">
+                <summary>3D, anchor &amp; corner tracking</summary>
+                <div className="inspector-accordion-body">
+                  {(["x", "y"] as const).map((axis) => (
+                    <label className="field" key={axis}>
+                      <span>Anchor {axis.toUpperCase()} (%)</span>
+                      <input type="number" min={-50} max={50}
+                        aria-label={`Anchor ${axis.toUpperCase()} (%)`} value={clip.anchor?.[axis] ?? 0}
+                        onChange={(event) => patch({ anchor: { ...(clip.anchor ?? { x: 0, y: 0 }),
+                          [axis]: clamp(Number(event.target.value), -50, 50) } })} />
+                    </label>
+                  ))}
+                  {openCornerPin && (
+                    <button type="button" className="wide inspector-action" onClick={openCornerPin}>
+                      <Compass size={14} /> Corner pin &amp; perspective
+                    </button>
+                  )}
+                  {([ ["pitch", "X rotation (°)", -60, 60], ["yaw", "Y rotation (°)", -60, 60],
+                    ["depth", "Depth (%)", -60, 35], ["perspective", "Perspective (%)", 80, 400],
+                  ] as const).map(([axis, label, min, max]) => (
+                    <label className="field" key={axis}>
+                      <span>{label}</span>
+                      <input type="range" aria-label={label} min={min} max={max} value={clip.plane?.[axis] ?? (axis === "perspective" ? 200 : 0)}
+                        onChange={(event) => patch({ plane: { pitch: 0, yaw: 0, depth: 0, perspective: 200,
+                          ...clip.plane, [axis]: event.currentTarget.valueAsNumber } })} />
+                    </label>
+                  ))}
+                  <div className="property-tools">
+                    <button type="button" onClick={() => patch({ anchor: undefined })}>Center anchor</button>
+                    <button type="button" onClick={() => patch({ plane: undefined })}>Reset 3D</button>
+                  </div>
                 </div>
-                {numeric("Crop edges (%)", "crop", 0, 45, 0.5)}
-              </>
+              </details>
             )}
-            {numeric("Opacity (%)", "opacity", 0, 100)}
-            {asset && asset.kind !== "audio" && <details className="export-options"><summary>Anchor and pivot</summary>
-              {(["x", "y"] as const).map((axis) => <label className="field" key={axis}>
-                <span>Anchor {axis.toUpperCase()} (%)</span><input type="number" min={-50} max={50}
-                  aria-label={`Anchor ${axis.toUpperCase()} (%)`} value={clip.anchor?.[axis] ?? 0}
-                  onChange={(event) => patch({ anchor: { ...(clip.anchor ?? { x: 0, y: 0 }),
-                    [axis]: clamp(Number(event.target.value), -50, 50) } })} />
-              </label>)}
-              <button type="button" className="wide inspector-action" onClick={() => patch({ anchor: undefined })}>
-                <AlignCenter size={14} /> Center anchor
-              </button>
-            </details>}
-            {openCornerPin && (
-              <button type="button" className="wide inspector-action" onClick={openCornerPin}>
-                <Compass size={15} /> Corner pin and perspective tracking
-              </button>
-            )}
-            {asset && asset.kind !== "audio" && <details className="export-options"><summary>3D transform</summary>
-              {([ ["pitch", "X rotation (°)", -60, 60], ["yaw", "Y rotation (°)", -60, 60],
-                ["depth", "Depth (% of frame height)", -60, 35], ["perspective", "Perspective (% of frame height)", 80, 400],
-              ] as const).map(([axis, label, min, max]) => <label className="field" key={axis}><span>{label}</span>
-                <input type="range" aria-label={label} min={min} max={max} value={clip.plane?.[axis] ?? (axis === "perspective" ? 200 : 0)}
-                  onChange={(event) => patch({ plane: { pitch: 0, yaw: 0, depth: 0, perspective: 200,
-                    ...clip.plane, [axis]: event.currentTarget.valueAsNumber } })} />
-              </label>)}
-              <button type="button" className="wide inspector-action" onClick={() => patch({ plane: undefined })}>
-                <RotateCcw size={14} /> Reset 3D transform
-              </button>
-            </details>}
-            {(isText || (asset && asset.kind !== "audio")) && <label className="field"><span>Blend mode</span>
-              <Select aria-label="Blend mode" value={clip.blendMode ?? "normal"} onChange={(value) =>
-                patch({ blendMode: value as Clip["blendMode"] })}>
-                {Object.entries(layerBlendModes).map(([id, label]) => <option key={id} value={id}>{label}</option>)}
-              </Select>
-            </label>}
-            <div className="section-label">Position presets</div>
-            <div className="property-tools">
-              <button onClick={() => patch({ x: -25 })}><ArrowLeft size={13} /> Left quarter</button>
-              <button onClick={() => patch({ x: 0, y: 0 })}><AlignCenter size={13} /> Center</button>
-              <button onClick={() => patch({ x: 25 })}><ArrowRight size={13} /> Right quarter</button>
-              <button onClick={() => patch({ y: -25 })}><ArrowUp size={13} /> Upper quarter</button>
-              <button onClick={() => patch({ y: 25 })}><ArrowDown size={13} /> Lower quarter</button>
-            </div>
           </>
         )}
         {tab === "Color" && clip.letterbox && <>
-          <label className="field"><span>Letterbox aspect ratio</span>
+          <label className="field"><span>Letterbox aspect</span>
             <Select aria-label="Letterbox aspect ratio" value={clip.letterbox.aspect} onChange={(value) =>
               patch({ letterbox: { ...clip.letterbox!, aspect: value as "2.39" | "1.85" } })}>
               <option value="2.39">2.39:1</option><option value="1.85">1.85:1</option>
             </Select>
           </label>
-          <label className="field"><span>Open and close (seconds)</span>
+          <label className="field"><span>Open/close (s)</span>
             <input type="number" min={0} max={5} step={.05} defaultValue={clip.letterbox.fade}
               aria-label="Letterbox open and close duration" onBlur={(event) => {
                 const fade = event.currentTarget.valueAsNumber;
@@ -997,6 +1130,23 @@ function Inspector({
         </>}
         {tab === "Color" && (
           <>
+            <div className="section-label property-heading">
+              Basic adjust
+              <IconButton
+                label="Reset adjustments"
+                onClick={() =>
+                  patch({
+                    exposure: 0,
+                    contrast: 0,
+                    saturation: 0,
+                    temperature: 0,
+                    tint: 0,
+                  })
+                }
+              >
+                <RotateCcw />
+              </IconButton>
+            </div>
             <label className="field">
               <span>Look</span>
               <Select
@@ -1010,33 +1160,19 @@ function Inspector({
                 ))}
               </Select>
             </label>
-            <div className="section-label">Color adjustment</div>
-            {numeric("Brightness", "exposure", -100, 100)}
-            {numeric("Contrast", "contrast", -100, 100)}
-            {numeric("Saturation", "saturation", -100, 100)}
-            {numeric("Temperature", "temperature", -100, 100)}
-            {numeric("Tint", "tint", -100, 100)}
-            <button
-              className="wide inspector-action"
-              onClick={() =>
-                patch({
-                  exposure: 0,
-                  contrast: 0,
-                  saturation: 0,
-                  temperature: 0,
-                })
-              }
-            >
-              <RotateCcw size={14} /> Reset adjustments
-            </button>
-            <div className="section-label">Applied effects</div>
+            {sliderRow("Brightness", "exposure", -100, 100)}
+            {sliderRow("Contrast", "contrast", -100, 100)}
+            {sliderRow("Saturation", "saturation", -100, 100)}
+            {sliderRow("Temp", "temperature", -100, 100, 1, "", "slider-temp")}
+            {sliderRow("Tint", "tint", -100, 100, 1, "", "slider-tint")}
+            <div className="section-label">Effects</div>
             {clip.effects.length === 0 && (
-              <p className="quiet">Apply an effect from the library.</p>
+              <p className="quiet">No active effects on this clip.</p>
             )}
             {clip.effects.map((id, i) => (
               <div key={`${id}-${i}`}>
               <div className="effect-row">
-                {effects.find((x) => x.id === id)?.name ?? id}
+                <span>{effects.find((x) => x.id === id)?.name ?? id}</span>
                 <div className="effect-actions">
                   <IconButton
                     label="Move effect up"
@@ -1076,38 +1212,59 @@ function Inspector({
                 patch({frameInputs:{ ...clip.frameInputs,[id]:value }})} />
               </div>
             ))}
-            {asset && asset.kind !== "audio" && <div className="property-tools">
-              {(["luma-key", "difference-key", "track-matte", "secondary-grade"] as const).map((effect) =>
-                <button key={effect} type="button" disabled={clip.effects.includes(effect)}
-                  onClick={() => patch({ effects: [...clip.effects, effect] })}>
-                  {effect === "secondary-grade" ? <Palette size={13} /> : effect === "track-matte" ? <Layers size={13} /> : <Sparkles size={13} />}
-                  {effect === "luma-key" ? "Add luma key" : effect === "difference-key" ? "Add difference key" :
-                    effect === "track-matte" ? "Add track matte" : "Add secondary HSL grade"}
-                </button>)}
-            </div>}
-            {numeric("Fade in (s)", "fadeIn", 0, clip.length, 0.1)}
-            {numeric("Fade out (s)", "fadeOut", 0, clip.length, 0.1)}
+            <details className="inspector-accordion">
+              <summary>Keying, mattes &amp; fades</summary>
+              <div className="inspector-accordion-body">
+                {asset && asset.kind !== "audio" && (
+                  <div className="property-tools">
+                    {(["luma-key", "difference-key", "track-matte", "secondary-grade"] as const).map((effect) => (
+                      <button key={effect} type="button" disabled={clip.effects.includes(effect)}
+                        onClick={() => patch({ effects: [...clip.effects, effect] })}>
+                        {effect === "secondary-grade" ? <Palette size={13} /> : effect === "track-matte" ? <Layers size={13} /> : <Sparkles size={13} />}
+                        {effect === "luma-key" ? "Luma key" : effect === "difference-key" ? "Diff key" :
+                          effect === "track-matte" ? "Track matte" : "HSL grade"}
+                      </button>
+                    ))}
+                  </div>
+                )}
+                {sliderRow("Fade in", "fadeIn", 0, Math.max(0.1, clip.length), 0.1, "s")}
+                {sliderRow("Fade out", "fadeOut", 0, Math.max(0.1, clip.length), 0.1, "s")}
+              </div>
+            </details>
           </>
         )}
         {tab === "Motion" && (
           <>
-            {asset && asset.kind !== "audio" && <label className="field"><span>Motion blur shutter ({clip.shutterAngle ?? 0}°)</span>
-              <input type="range" aria-label="Motion blur shutter angle" min={0} max={360} step={15} value={clip.shutterAngle ?? 0}
-                onChange={(event) => patch({ shutterAngle: event.currentTarget.valueAsNumber || undefined })} />
-            </label>}
-            {openMotionRecipes && (
-              <button type="button" className="wide inspector-action" onClick={openMotionRecipes}>
-                <Sparkles size={15} /> Animation presets and easing
-              </button>
+            {asset && asset.kind !== "audio" && (
+              <div className="field slider-field">
+                <span>Motion blur</span>
+                <div className="slider-control-pack">
+                  <input type="range" aria-label="Motion blur shutter angle" min={0} max={360} step={15} value={clip.shutterAngle ?? 0}
+                    onChange={(event) => patch({ shutterAngle: event.currentTarget.valueAsNumber || undefined })} />
+                  <small className="field-unit">{clip.shutterAngle ?? 0}°</small>
+                </div>
+              </div>
             )}
-            {openTransformTools && (
-              <button type="button" className="wide inspector-action" onClick={openTransformTools}>
-                <GitBranch size={15} /> Layer parenting and expressions
+            <div className="property-tools">
+              {openMotionRecipes && (
+                <button type="button" onClick={openMotionRecipes}>
+                  <Sparkles size={13} /> Animation presets
+                </button>
+              )}
+              {openKeyframeGraph && (
+                <button type="button" onClick={openKeyframeGraph}>
+                  <Activity size={13} /> Keyframe graph
+                </button>
+              )}
+              <button type="button" onClick={onTrackPoint}>
+                <Crosshair size={13} /> Track point
               </button>
-            )}
-            <button type="button" className="wide inspector-action" onClick={onTrackPoint}>
-              <Crosshair size={15} /> Track position from first frame
-            </button>
+              {openTransformTools && (
+                <button type="button" onClick={openTransformTools}>
+                  <GitBranch size={13} /> Parenting &amp; expr
+                </button>
+              )}
+            </div>
             {clip.textVisual?.svg && <label className="field"><span>Draw-on duration (s)</span>
               <input aria-label="Draw-on duration" type="number" min={0} max={Math.min(8, clip.length)} step={0.1}
                 value={clip.textVisual.svgDraw ?? 0} onChange={(event) => patch({ textVisual: { ...clip.textVisual,
@@ -1117,7 +1274,7 @@ function Inspector({
               {clip.textVisual.animation.id === "x115" && <>
                 <p className="quiet">Place the title over a distinct point on the first video frame.</p>
                 <button className="wide inspector-action" type="button" onClick={onTrackPoint}>
-                  <Crosshair size={15} /> Track point from title position
+                  <Crosshair size={14} /> Track point from title position
                 </button>
               </>}
               <TitleMotionControls animation={clip.textVisual.animation} length={clip.length}
@@ -1152,15 +1309,10 @@ function Inspector({
                 patch(updated);
               }} />;
             })()}
-            <div className="section-label">Transform keyframes</div>
+            <div className="section-label">Keyframes</div>
             {clip.keys.length > 0 && <TransformPresetControls key={clip.id} clip={clip} change={patch} />}
-            {openKeyframeGraph && (
-              <button className="wide inspector-action" onClick={openKeyframeGraph}>
-                <Activity size={15} /> Open keyframe graph
-              </button>
-            )}
             <label className="field">
-              <span>Interpolation</span>
+              <span>Easing</span>
               <Select
                 aria-label="Transform interpolation"
                 value={clip.interpolation ?? "linear"}
@@ -1180,10 +1332,10 @@ function Inspector({
               disabled={relative < 0 || relative >= clip.length}
               onClick={() => toggleKey()}
             >
-              <SquarePlus size={15} />
+              <SquarePlus size={14} />
               {clip.keys.some((k) => Math.abs(k.at - relative) < 0.0001)
-                ? "Remove key at playhead"
-                : "Add key at playhead"}
+                ? "Remove keyframe at playhead"
+                : "Add keyframe at playhead"}
             </button>
             {numeric("Key X (%)", "x", -150, 150, 1, pose.x)}
             {numeric("Key Y (%)", "y", -150, 150, 1, pose.y)}
@@ -1201,8 +1353,8 @@ function Inspector({
         )}
         {tab === "Speed" && (
           <>
-            <div className="section-label">Playback speed</div>
-            {numeric("Speed (×)", "rate", 0.1, 10, 0.05)}
+            <div className="section-label">Normal speed</div>
+            {sliderRow("Speed", "rate", 0.1, 8, 0.05, "×")}
             <div className="property-tools">
               {[0.5, 1, 1.5, 2].map((rate) => (
                 <button
@@ -1210,30 +1362,36 @@ function Inspector({
                   className={rate === clip.rate ? "on" : ""}
                   onClick={() => patch({ rate })}
                 >
-                  <Gauge size={12} /> {rate}×
+                  {rate}×
                 </button>
               ))}
             </div>
-            <p className="quiet">Clip duration follows playback speed.</p>
-            {openRetimeCurve && (
-              <button type="button" className="wide inspector-action" onClick={openRetimeCurve}>
-                <Activity size={15} /> Bézier retime curve
-              </button>
-            )}
-            {reversePlayback && (
-              <button type="button" className="wide inspector-action" onClick={reversePlayback}>
-                <Rewind size={15} /> {asset?.reversedFrom ? "Restore forward playback" : "Reverse playback"}
-              </button>
-            )}
+            <div className="section-label">Curve &amp; direction</div>
+            <div className="property-tools">
+              {openRetimeCurve && (
+                <button type="button" onClick={openRetimeCurve}>
+                  <Activity size={14} /> Curve
+                </button>
+              )}
+              {reversePlayback && (
+                <button type="button" onClick={reversePlayback}>
+                  <Rewind size={14} /> {asset?.reversedFrom ? "Forward" : "Reverse"}
+                </button>
+              )}
+            </div>
           </>
         )}
         {tab === "Audio" && (
           <>
-            {asset?.audio && <SampleAudioTools key={`${clip.id}/${clip.length}`} clip={clip} asset={asset} audioOnly={track?.kind === "audio"}
-              edit={editAudioSamples} patch={patch} />}
-            <button type="button" className="wide inspector-action" onClick={openMixer}>
-              <SlidersHorizontal size={15} /> Open audio mixer
-            </button>
+            <div className="section-label property-heading">
+              Volume &amp; fades
+              <button type="button" className="compact-link-btn" onClick={openMixer}>
+                <SlidersHorizontal size={13} /> Mixer
+              </button>
+            </div>
+            {sliderRow("Volume", "volume", 0, 100, 1, "%")}
+            {sliderRow("Fade in", "fadeIn", 0, Math.max(0.1, clip.length), 0.1, "s")}
+            {sliderRow("Fade out", "fadeOut", 0, Math.max(0.1, clip.length), 0.1, "s")}
             <label className="field"><span>Audio role</span>
               <Select aria-label="Clip audio role" value={clip.audioRole ?? ""} onChange={(value) => patch({ audioRole: value as AudioRole || undefined })}>
                 <option value="">Inherit track</option>
@@ -1252,64 +1410,37 @@ function Inspector({
                 <Volume2 size={14} /> {standard.name}
               </button>
             )}
-            <div className="section-label">Volume and fades</div>
-            <div className="field">
-              <span>Gain (dB)</span>
-              <input
-                type="number"
-                aria-label="Gain (dB)"
-                min={-60}
-                max={0}
-                step={0.5}
-                key={clip.volume}
-                defaultValue={
-                  clip.volume === 0
-                    ? -60
-                    : Number((20 * Math.log10(clip.volume / 100)).toFixed(2))
-                }
-                onBlur={(event) => {
-                  const db = +event.currentTarget.value;
-                  if (Number.isFinite(db) && event.currentTarget.value) {
-                    const volume =
-                      db <= -60
-                        ? 0
-                        : Math.min(
-                            100,
-                            Math.round(1000 * Math.pow(10, db / 20)) / 10,
-                          );
-                    if (Math.abs(volume - clip.volume) > 0.1)
-                      patch({ volume });
-                  }
-                }}
-                onKeyDown={(event) => {
-                  if (event.key === "Enter") event.currentTarget.blur();
-                }}
-              />
-            </div>
-            {numeric("Volume (%)", "volume", 0, 100)}
-            {numeric("Fade in (s)", "fadeIn", 0, clip.length, 0.1)}
-            {numeric("Fade out (s)", "fadeOut", 0, clip.length, 0.1)}
-            <StripControls strip={clip.audioStrip} change={(audioStrip) => patch({ audioStrip })} channels />
-            {openRoomReduction && (
-              <button className="wide inspector-action" type="button" onClick={openRoomReduction}>
-                <AudioWaveform size={15} /> Reduce room reverb
-              </button>
-            )}
-            {asset?.audio && <details className="export-options"><summary>Reflection removal on export</summary>
-              <label className="field-check"><input type="checkbox" checked={clip.audioStrip?.fx?.reflectionMs !== undefined}
-                onChange={(event) => patch({ audioStrip: { ...clip.audioStrip, fx: { ...clip.audioStrip?.fx,
-                  reflectionMs: event.currentTarget.checked ? 65 : undefined,
-                } } })} /> Reduce a delayed reflection</label>
-              {clip.audioStrip?.fx?.reflectionMs !== undefined && ([ ["reflectionMs", "Reflection delay (ms)", 5, 350, 65],
-                ["reflectionDepth", "Reflection cancellation (%)", 0, 75, 35], ] as const).map(([field, label, min, max, fallback]) =>
-                <label className="field" key={field}><span>{label}</span><input type="number" min={min} max={max}
-                  value={clip.audioStrip?.fx?.[field] ?? fallback} onChange={(event) => patch({ audioStrip: { ...clip.audioStrip,
-                    fx: { ...clip.audioStrip?.fx, [field]: clamp(event.currentTarget.valueAsNumber || min, min, max) },
-                  } })} /></label>)}
-            </details>}
+            <details className="inspector-accordion">
+              <summary>Loudness, samples &amp; processing</summary>
+              <div className="inspector-accordion-body">
+                {asset?.audio && <SampleAudioTools key={`${clip.id}/${clip.length}`} clip={clip} asset={asset} audioOnly={track?.kind === "audio"}
+                  edit={editAudioSamples} patch={patch} />}
+                <StripControls strip={clip.audioStrip} change={(audioStrip) => patch({ audioStrip })} channels />
+                {openRoomReduction && (
+                  <button className="wide inspector-action" type="button" onClick={openRoomReduction}>
+                    <AudioWaveform size={14} /> Reduce room reverb
+                  </button>
+                )}
+                {asset?.audio && (
+                  <>
+                    <label className="field-check"><input type="checkbox" checked={clip.audioStrip?.fx?.reflectionMs !== undefined}
+                      onChange={(event) => patch({ audioStrip: { ...clip.audioStrip, fx: { ...clip.audioStrip?.fx,
+                        reflectionMs: event.currentTarget.checked ? 65 : undefined,
+                      } } })} /> Reduce delayed reflection</label>
+                    {clip.audioStrip?.fx?.reflectionMs !== undefined && ([ ["reflectionMs", "Reflection delay (ms)", 5, 350, 65],
+                      ["reflectionDepth", "Reflection cancellation (%)", 0, 75, 35], ] as const).map(([field, label, min, max, fallback]) =>
+                      <label className="field" key={field}><span>{label}</span><input type="number" min={min} max={max}
+                        value={clip.audioStrip?.fx?.[field] ?? fallback} onChange={(event) => patch({ audioStrip: { ...clip.audioStrip,
+                          fx: { ...clip.audioStrip?.fx, [field]: clamp(event.currentTarget.valueAsNumber || min, min, max) },
+                        } })} /></label>)}
+                  </>
+                )}
+              </div>
+            </details>
           </>
         )}
       </fieldset>
+      </div>
     </>
   );
 }
@@ -1407,9 +1538,9 @@ function App() {
   );
   const [mediaSelected, setMediaSelected] = useState<string | null>(null);
   const [source, setSource] = useState<{ asset: string; jump?: { time: number }; clip?: string }>();
+  const [viewerMode, setViewerMode] = useState<"program" | "source">("program");
   const sourceEdit = useRef<SourceEdit>(null);
-  const audioSourceEdit = useRef<SourceEdit>(null);
-  const [activeSourceTarget, setActiveSourceTarget] = useState<"video" | "audio" | null>(null);
+  const sourcePlaybackRef = useRef<SourcePlaybackControl>(null);
   const voiceStart = useRef(0);
   const captureKind = useRef<CaptureKind>("microphone");
   const [mediaFilter, setMediaFilter] = useState("all");
@@ -1733,21 +1864,10 @@ function App() {
   const selectedGaps = gapSelection ? availableGaps : [];
   const meterLayers = useMemo(() => renderClips(project), [project]);
   const sourceAsset = project.assets.find(({ id }) => id === source?.asset);
-  const videoSourceAsset = sourceAsset && sourceAsset.kind !== "audio" ? sourceAsset : undefined;
-  const [audioPreviewIds, setAudioPreviewIds] = useState<string[]>([]);
-  const [activeAudioPreviewId, setActiveAudioPreviewId] = useState<string>();
-  const [audioPreviewJump, setAudioPreviewJump] = useState<{ id: string; time: number }>();
-  const audioPreviewAssets = useMemo(
-    () =>
-      audioPreviewIds
-        .map((id) => project.assets.find((item) => item.id === id && item.kind === "audio"))
-        .filter((item): item is Asset => Boolean(item)),
-    [audioPreviewIds, project.assets],
-  );
-  const sourceViewerResizeDrag = useRef<{ startX: number; width: number; startSplit: number } | null>(null);
+  const showingSource = viewerMode === "source" && !!sourceAsset;
   useEffect(() => {
-    if (playing || home || mode === "Photo") audioPreviewHub.pause();
-  }, [playing, home, mode]);
+    if (playing || home || mode === "Photo" || showingSource) audioPreviewHub.pause();
+  }, [playing, home, mode, showingSource]);
   const timelineCaptions = useMemo(() => captionClips(project), [project]);
   const exportSelection = useMemo(() => exportScope === "selected" ? selectedExport(project, selectedIds) : undefined,
     [exportScope, project, selectedIds]);
@@ -2072,9 +2192,7 @@ function App() {
   }
   function switchTimeline(target: TimelineAddress) {
     setSource(undefined);
-    if (activeSourceTarget === "video") {
-      setActiveSourceTarget(audioPreviewAssets.length ? "audio" : null);
-    }
+    setViewerMode("program");
     audioPreviewHub.pause();
     setDroppedFrames(0);
     measuredFrames.current = new WeakMap();
@@ -2865,6 +2983,8 @@ function App() {
   function returnHome() {
     transitionPreviewEnd.current = null;
     audioPreviewHub.pause();
+    sourcePlaybackRef.current?.pause();
+    setViewerMode("program");
     if (backupTimer.current !== undefined) {
       window.clearTimeout(backupTimer.current);
       backupTimer.current = undefined;
@@ -2949,11 +3069,9 @@ function App() {
     setTransitionSelected(null);
     setMediaSelected(null);
     audioPreviewHub.pause();
-    setAudioPreviewIds([]);
-    setActiveAudioPreviewId(undefined);
-    setAudioPreviewJump(undefined);
+    sourcePlaybackRef.current?.pause();
     setSource(undefined);
-    setActiveSourceTarget(null);
+    setViewerMode("program");
     setMediaFilter("all");
     setLibraryFilter(defaultLibraryFilter);
     setRecover(null);
@@ -3466,16 +3584,10 @@ function App() {
         : from
           ? from.source + offset * from.rate
           : asset.initialRange?.start;
-    if (asset.kind === "audio") {
-      setActiveSourceTarget("audio");
-      setAudioPreviewIds((ids) => (ids.includes(asset.id) ? ids : [...ids, asset.id]));
-      setActiveAudioPreviewId(asset.id);
-      if (jumpTime !== undefined) setAudioPreviewJump({ id: asset.id, time: jumpTime });
-      if (tab !== "Media" && tab !== "Audio") setTab("Media");
-      return;
-    }
-    setActiveSourceTarget("video");
+    audioPreviewHub.pause();
+    setPlaying(false);
     setSource({ asset: asset.id, clip: from?.id, jump: jumpTime === undefined ? undefined : { time: jumpTime } });
+    setViewerMode("source");
   }
 
   function placeSource(asset: Asset, track: Track, mode: "insert" | "overwrite", sourceRange?: EditRange, patch?: Track, channel: "stereo" | "left" | "right" = "stereo") {
@@ -3495,6 +3607,7 @@ function App() {
     commit((p) => placeSourceOnTrack({ ...p, ...canvas }, items, mode === "overwrite"));
     seek(at);
     setClipSelection(incoming.id);
+    setViewerMode("program");
   }
 
   function matchFrame() {
@@ -4208,10 +4321,8 @@ function App() {
   }
 
   function addTimelineGrade() {
-    if (!duration) return;
-    placeOverlay("effect", 0, { label: "Timeline grade", effects: [], grades: [freshGrade()], length: duration },
+    placeOverlay("effect", roundTime(position.current, project.fps), { label: "Adjustment", effects: [], grades: [freshGrade()], length: duration || 5 },
       undefined, project.tracks[0]?.id);
-    setMode("Color");
   }
 
   function addAnimatedBackground(mode: (typeof backgroundModes)[number]) {
@@ -5573,16 +5684,8 @@ function App() {
   }
 
   function editSource(mode: "insert" | "overwrite") {
-    const target =
-      activeSourceTarget ??
-      (audioPreviewAssets.length ? "audio" : videoSourceAsset ? "video" : null);
-    const ok =
-      target === "audio"
-        ? Boolean(audioSourceEdit.current?.(mode))
-        : target === "video"
-          ? Boolean(sourceEdit.current?.(mode))
-          : false;
-    if (!ok) setNotice("Open media in the Source viewer and choose an unlocked track.");
+    const ok = showingSource ? Boolean(sourceEdit.current?.(mode)) : false;
+    if (!ok) setNotice("Open media in the Player Source tab and choose an unlocked track.");
   }
 
   function togglePlay() {
@@ -6474,7 +6577,8 @@ function App() {
       setFileMenu(false);
       setTrackMenu(false);
       setContext(undefined);
-      togglePlay();
+      if (showingSource) sourcePlaybackRef.current?.togglePlay();
+      else togglePlay();
     }
     function playbackKeyUp(event: KeyboardEvent) {
       if (!shouldHandleSpaceAsPlay(event)) return;
@@ -6636,18 +6740,20 @@ function App() {
           <header className="project-bar">
             <div className="project-left" ref={fileMenuRef}>
               <IconButton
-                label="Home"
+                label="Back to home page"
                 onClick={returnHome}
               >
                 <House />
               </IconButton>
               <button
-                className="brand"
-                aria-label="Project menu"
-                title="Project menu"
+                className="brand menu-pill"
+                aria-label="Menu"
+                title="Menu"
                 onClick={() => setFileMenu((v) => !v)}
               >
-                <Clapperboard size={19} />
+                <Clapperboard size={15} />
+                <span>Menu</span>
+                <ChevronDown size={13} />
               </button>
               {fileMenu && (
                 <div className="menu file-menu">
@@ -6691,79 +6797,88 @@ function App() {
                       <History /> Restore recent draft
                     </button>
                   )}
+                  <button onClick={() => { setFileMenu(false); setDialog("preferences"); }}>
+                    <Settings2 /> Settings
+                  </button>
+                  <button onClick={returnHome}>
+                    <House /> Back to home page
+                  </button>
                 </div>
               )}
-              <button
-                className="project-name"
-                onClick={() => setDialog("settings")}
-                title="Project settings"
-              >
-                {project.name}
-              </button>
               <span
                 className={`saved-status ${saved === rootProject ? "saved" : ""}`}
+                title={saved === rootProject ? "Saved" : "Auto-saving locally"}
               >
+                <i className="saved-dot" aria-hidden="true" />
                 {saved === rootProject
                   ? "Saved"
                   : project.assets.length || project.clips.length
-                    ? "Unsaved"
+                    ? "Auto-save"
                     : "Local"}
               </span>
             </div>
-            <nav className="workspaces" aria-label={t("Workspaces")}>
+            <div className="project-center">
               <button
-                className={mode === "Edit" ? "current" : ""}
-                onClick={() => {
-                  setMode("Edit");
-                  setPanel("Video");
-                  setTab("Media");
-                  setQuery("");
-                }}
+                className="project-name"
+                onClick={() => setDialog("settings")}
+                title="Project details & settings"
               >
-                {t("Edit")}
+                {project.name}
               </button>
-              <button onClick={() => setDialog("compound")}>
-                {t("Compound clips")}
-              </button>
-              <button
-                className={mode === "Color" ? "current" : ""}
-                onClick={() => {
-                  setMode("Color");
-                  setPanel("Color");
-                  setQuery("");
-                }}
-              >
-                {t("Color")}
-              </button>
-              <button
-                className={mode === "Audio" ? "current" : ""}
-                onClick={() => {
-                  setMode("Audio");
-                  setPanel("Audio");
-                  setTab("Audio");
-                  setQuery("");
-                }}
-              >
-                {t("Audio")}
-              </button>
-              <button
-                type="button"
-                className={dialog === "workspace-layout" ? "current" : ""}
-                title={t("Customize and resize panels")}
-                onClick={() => setDialog("workspace-layout")}
-              >
-                <Columns3 size={13} /> {t("Panels")}
-              </button>
-            </nav>
+              <nav className="workspaces" aria-label={t("Workspaces")}>
+                <button
+                  className={mode === "Edit" ? "current" : ""}
+                  onClick={() => {
+                    setMode("Edit");
+                    setPanel("Video");
+                    setTab("Media");
+                    setQuery("");
+                  }}
+                >
+                  {t("Edit")}
+                </button>
+                <button
+                  className={mode === "Color" ? "current" : ""}
+                  onClick={() => {
+                    setMode("Color");
+                    setPanel("Color");
+                    setQuery("");
+                  }}
+                >
+                  {t("Color")}
+                </button>
+                <button
+                  className={mode === "Audio" ? "current" : ""}
+                  onClick={() => {
+                    setMode("Audio");
+                    setPanel("Audio");
+                    setTab("Audio");
+                    setQuery("");
+                  }}
+                >
+                  {t("Audio")}
+                </button>
+                <button
+                  type="button"
+                  className={dialog === "workspace-layout" ? "current" : ""}
+                  title={t("Customize and resize panels")}
+                  onClick={() => setDialog("workspace-layout")}
+                >
+                  <Columns3 size={13} /> {t("Panels")}
+                </button>
+              </nav>
+            </div>
             <div className="project-actions">
               <IconButton label={`${t("Command palette")} (${shortcuts.commands})`} onClick={() => setDialog("commands")}><Command /></IconButton>
               <IconButton label={t("Plugins")} onClick={() => setDialog("plugins")}><Puzzle /></IconButton>
-              <IconButton
-                label={t("Keyboard shortcuts")}
+              <button
+                type="button"
+                className="shortcut-pill"
+                title={t("Keyboard shortcuts")}
                 onClick={() => setDialog("shortcuts")}
               >
-                <Keyboard />
-              </IconButton>
+                <Keyboard size={14} /> <span>{t("Shortcut")}</span>
+              </button>
               <IconButton label={t("Open project")} shortcut={shortcuts.open} onClick={() => open()}>
                 <FolderOpen />
               </IconButton>
@@ -6774,7 +6889,7 @@ function App() {
                 className="jobs-button"
                 onClick={() => setDialog("jobs")}
               >
-                <Layers size={15} /> {t("Jobs")} {activeJob && (
+                <Layers size={14} /> {t("Jobs")} {activeJob && (
                   <span className="job-progress-badge">{Math.floor((jobs.find((job) => job.state === "running")?.progress ?? 0) * 100)}%</span>
                 )}
               </button>
@@ -6784,7 +6899,7 @@ function App() {
                 title={`${t("Export")} (${shortcuts.exportProject})`}
                 onClick={openExportDialog}
               >
-                <Download size={15} /> {t("Export")}
+                <Download size={14} /> {t("Export")}
               </button>
             </div>
           </header>
@@ -6924,9 +7039,9 @@ function App() {
                   </div>
                   <div className="asset-controls">
                     <label className="search">
-                      <Search size={15} />
+                      <Search size={14} />
                       <input
-                        placeholder={`Search ${tab.toLowerCase()}…`}
+                        placeholder={tab === "Media" || tab === "Audio" ? "Search" : `Search ${tab.toLowerCase()}…`}
                         value={query}
                         onChange={(e) => setQuery(e.target.value)}
                       />
@@ -6947,11 +7062,11 @@ function App() {
                           {!!missingMedia.size && <option value="missing">Missing files</option>}
                         </Select>}
                         <button
-                          className="subtle"
+                          className="primary compact-import-btn"
                           title={`Import media (${shortcuts.importMedia})`} onClick={importMedia}
                           disabled={!!busy || !!importProgress}
                         >
-                          <Plus size={15} /> Import
+                          <Plus size={14} /> Import
                         </button>
                         <button
                           className="subtle"
@@ -6959,7 +7074,7 @@ function App() {
                           onClick={importFolder}
                           disabled={!!busy || !!importProgress}
                         >
-                          <FolderPlus size={15} /> {t("Folder")}
+                          <FolderPlus size={14} />
                         </button>
                       </>
                     ) : null}
@@ -6991,13 +7106,15 @@ function App() {
                           <div className="media-folder-bar">
                             <button
                               type="button"
-                              className="folder-back-btn"
+                              className="folder-back-btn icon-only"
+                              aria-label="Back to Home Media"
+                              title="Back to Home Media"
                               onClick={() => {
                                 setLibraryFilter((filter) => ({ ...filter, bin: "" }));
                                 setMediaSelected(null);
                               }}
                             >
-                              <CornerUpLeft size={13} /> Back to Home Media
+                              <Home size={14} />
                             </button>
                             <div className="folder-breadcrumbs" aria-label="Folder path">
                               <button
@@ -7193,46 +7310,6 @@ function App() {
                             </>
                           );
                         })()}
-                        {audioPreviewAssets.length > 0 && (
-                          <AudioSourceDock
-                            assets={audioPreviewAssets}
-                            activeId={activeAudioPreviewId}
-                            jump={audioPreviewJump}
-                            tracks={project.tracks.filter((track) => track.kind === "audio" && !track.locked)}
-                            editRef={audioSourceEdit}
-                            activeTarget={activeSourceTarget === "audio" || (!videoSourceAsset && audioPreviewAssets.length > 0)}
-                            onActivate={() => setActiveSourceTarget("audio")}
-                            urlFor={(asset) => (missingMedia.has(asset.path) ? undefined : io.mediaUrl(asset.path))}
-                            select={(id) => {
-                              setActiveAudioPreviewId(id);
-                              setMediaSelected(id);
-                              setActiveSourceTarget("audio");
-                            }}
-                            closeAsset={(id) => {
-                              const current = audioPreviewAssets.find((item) => item.id === id);
-                              if (current && activeAudioPreviewId === id) audioPreviewHub.pause();
-                              const remaining = audioPreviewAssets.filter((item) => item.id !== id);
-                              setAudioPreviewIds((ids) => ids.filter((entry) => entry !== id));
-                              if (activeAudioPreviewId === id) {
-                                setActiveAudioPreviewId(remaining[0]?.id);
-                              }
-                              if (remaining.length === 0 && activeSourceTarget === "audio") {
-                                setActiveSourceTarget(videoSourceAsset ? "video" : null);
-                              }
-                            }}
-                            closeAll={() => {
-                              audioPreviewHub.pause();
-                              setAudioPreviewIds([]);
-                              setActiveAudioPreviewId(undefined);
-                              if (activeSourceTarget === "audio") {
-                                setActiveSourceTarget(videoSourceAsset ? "video" : null);
-                              }
-                            }}
-                            addToTimeline={(asset, span) => addAsset(asset.id, undefined, undefined, undefined, false, span)}
-                            edit={(asset, track, mode, span) => placeSource(asset, track, mode, span)}
-                            pauseProgram={() => setPlaying(false)}
-                          />
-                        )}
                         {selectedAsset && (
                           <div className="media-metadata" aria-label="Media metadata">
                             <strong title={selectedAsset.name}>{selectedAsset.name}</strong>
@@ -7244,10 +7321,6 @@ function App() {
                                 title="Create a full-resolution H.264 editing copy. Exports use the original.">
                                 {selectedAsset.optimized ? "Use optimized media" : "Create optimized media"}
                               </button>}
-                            <button className="subtle" onClick={() => showSource(selectedAsset)}>
-                              {selectedAsset.kind === "audio" ? <AudioWaveform size={14} /> : <ScanLine size={14} />}
-                              {selectedAsset.kind === "audio" ? "Open audio waveform preview" : "Open source viewer"}
-                            </button>
                           </div>
                         )}
                         {io.desktop && missingMedia.size > 0 && (
@@ -7282,12 +7355,121 @@ function App() {
                         choose={(item, pointer) => {
                           if (!drag.preventDragClick() || !pointer) addSticker(item, roundTime(position.current, project.fps));
                         }} />
+                    ) : tab === "Captions" ? (
+                      <div className="capcut-subpanel">
+                        <div className="capcut-action-card">
+                          <Captions size={20} />
+                          <div>
+                            <strong>Auto captions &amp; subtitles</strong>
+                            <p className="quiet">Generate timed captions from speech or import SRT/VTT files.</p>
+                          </div>
+                        </div>
+                        <div className="capcut-card-actions">
+                          {canTranscribe && (
+                            <button type="button" className="primary wide" onClick={() => { setNotice(""); setDialog("speech"); }}>
+                              <Sparkles size={14} /> Auto captions
+                            </button>
+                          )}
+                          <button type="button" className="subtle wide" onClick={() => { setNotice(""); setDialog("subtitle-editor"); }}>
+                            <Type size={14} /> Subtitle track editor
+                          </button>
+                          <button type="button" className="subtle wide" onClick={() => { setNotice(""); setDialog("captions"); }}>
+                            <FolderOpen size={14} /> Import / export SRT &amp; CSV
+                          </button>
+                          {timelineCaptions.length > 0 && (
+                            <button type="button" className="subtle wide" onClick={() => { setNotice(""); setDialog("caption-format"); }}>
+                              <SlidersHorizontal size={14} /> Caption style &amp; templates
+                            </button>
+                          )}
+                        </div>
+                        {!!timelineCaptions.length && (
+                          <div className="capcut-caption-list" aria-label="Timeline captions">
+                            <div className="section-label">{timelineCaptions.length} captions</div>
+                            {timelineCaptions.slice(0, 30).map((item) => (
+                              <button
+                                key={item.id}
+                                type="button"
+                                className="capcut-caption-item"
+                                onClick={() => {
+                                  setClipSelection(item.id);
+                                  seek(item.start);
+                                }}
+                              >
+                                <time>{timecode(item.start, project.fps)}</time>
+                                <span>{item.text}</span>
+                              </button>
+                            ))}
+                          </div>
+                        )}
+                      </div>
+                    ) : tab === "Adjustment" ? (
+                      <div className="capcut-subpanel">
+                        <button
+                          type="button"
+                          className="capcut-custom-adjust-card"
+                          onClick={addTimelineGrade}
+                        >
+                          <Plus size={18} />
+                          <strong>Custom adjustment</strong>
+                          <small>Add an adjustment strip onto the timeline</small>
+                        </button>
+                        {(() => {
+                          const targetClip = clip && !clip.compound && project.tracks.some((row) => row.id === clip.trackId && !row.locked && (row.kind === "video" || row.kind === "effect"))
+                            ? clip
+                            : project.clips.find((entry) => {
+                                const lane = project.tracks.find((row) => row.id === entry.trackId);
+                                return !entry.compound && lane && !lane.locked && (lane.kind === "effect" || lane.kind === "video") && time >= entry.start && time < endOf(entry);
+                              });
+                          if (!targetClip) {
+                            return <p className="quiet">Add a custom adjustment layer or select a video/adjustment clip to dial color sliders.</p>;
+                          }
+                          return (
+                            <div className="capcut-adjust-sliders">
+                              <div className="section-label property-heading">
+                                {targetClip.label}
+                                <IconButton
+                                  label="Reset adjustments"
+                                  onClick={() => patchClip(targetClip.id, { exposure: 0, contrast: 0, saturation: 0, temperature: 0, tint: 0 }, false)}
+                                >
+                                  <RotateCcw />
+                                </IconButton>
+                              </div>
+                              {([
+                                ["Brightness", "exposure", ""],
+                                ["Contrast", "contrast", ""],
+                                ["Saturation", "saturation", ""],
+                                ["Temp", "temperature", "slider-temp"],
+                                ["Tint", "tint", "slider-tint"],
+                              ] as const).map(([label, field, cls]) => {
+                                const currentVal = Number(targetClip[field] ?? 0);
+                                return (
+                                  <div className="field slider-field" key={field}>
+                                    <span>{label}</span>
+                                    <div className="slider-control-pack">
+                                      <input
+                                        type="range"
+                                        aria-label={`${label} slider`}
+                                        className={cls}
+                                        min={-100}
+                                        max={100}
+                                        value={currentVal}
+                                        onChange={(event) => patchClip(targetClip.id, { [field]: event.currentTarget.valueAsNumber }, false)}
+                                      />
+                                      <output>{currentVal}</output>
+                                    </div>
+                                  </div>
+                                );
+                              })}
+                            </div>
+                          );
+                        })()}
+                      </div>
                     ) : (
                       <>
-                      {libraryKind === "text" && <button className="subtle" onClick={() => {
+                      {libraryKind === "text" && <button className="subtle wide" onClick={() => {
                         setNotice("");
                         setDialog("title-workflows");
-                      }}>Title and caption tools</button>}
+                      }}>Title &amp; caption tools</button>}
                       {favorites.length > 0 && <div className="favorite-presets" aria-label="Favorite presets">
                         {favorites.map((entry, index) => <button key={presetKey(entry)} type="button" onClick={() => activateFavorite(entry)}
                           title={presets.find(entry.kind, entry.id)?.name ?? entry.id}>
@@ -7334,135 +7516,149 @@ function App() {
                       title={t("Drag header to move panel")}
                       {...paneDragHandleProps("viewer")}
                     >
-                      <GripVertical size={12} /> {t("Preview")}
+                      <GripVertical size={12} /> {t("Player")}
                     </span>
+                    {sourceAsset && (
+                      <div className="viewer-source-switch" role="tablist" aria-label="Player mode">
+                        <button
+                          type="button"
+                          role="tab"
+                          aria-selected={!showingSource}
+                          className={!showingSource ? "is-active" : ""}
+                          onClick={() => {
+                            sourcePlaybackRef.current?.pause();
+                            setViewerMode("program");
+                          }}
+                        >
+                          Timeline
+                        </button>
+                        <button
+                          type="button"
+                          role="tab"
+                          aria-selected={showingSource}
+                          className={showingSource ? "is-active" : ""}
+                          onClick={() => {
+                            setPlaying(false);
+                            setViewerMode("source");
+                          }}
+                          title={sourceAsset.name}
+                        >
+                          <span>{sourceAsset.name}</span>
+                        </button>
+                        <button
+                          type="button"
+                          className="viewer-source-close"
+                          aria-label="Close source preview"
+                          title="Close source preview"
+                          onClick={() => {
+                            sourcePlaybackRef.current?.pause();
+                            setSource(undefined);
+                            setViewerMode("program");
+                          }}
+                        >
+                          <X size={11} />
+                        </button>
+                      </div>
+                    )}
                     <div>
-                  {priorPreset && <button type="button" aria-pressed={previewingBeforePreset} onClick={togglePresetPreview}>
+                  {priorPreset && !showingSource && <button type="button" aria-pressed={previewingBeforePreset} onClick={togglePresetPreview}>
                     {previewingBeforePreset ? "Show applied preset" : "Show before preset"}
                   </button>}
-                  <Select aria-label="Viewer guides" value={viewerGuide} onChange={(value) => setViewerGuide(value as ViewerGuide)}>
-                    <option value="off">Guides off</option>
-                    <option value="grid">Thirds grid</option>
-                    <option value="title">Title safe</option>
-                    <option value="social">Vertical social safe</option>
-                    <option value="shorts">YouTube Shorts safe</option>
-                    <option value="reels">Instagram Reels safe</option>
-                    <option value="tiktok">TikTok safe</option>
-                  </Select>
-                  <Select aria-label="Viewer background" value={viewerBackground}
-                    onChange={(value) => setViewerBackground(value as ViewerBackground)}>
-                    <option value="black">Black</option>
-                    <option value="checker">Checkerboard</option>
-                    <option value="color">Custom color</option>
-                  </Select>
-                  {viewerBackground === "color" && <input type="color" className="preview-background-color"
-                    aria-label="Custom viewer color" value={viewerColor} onChange={(event) => setViewerColor(event.target.value)} />}
-                  <Select
-                    aria-label="Viewer framing"
-                    value={viewerZoom}
-                    onChange={(value) => setViewerZoom(value as ViewerZoom)}
-                  >
-                    <option value="fit">Fit</option>
-                    <option value="fill">Fill</option>
-                    <option value="100">100%</option>
-                    <option value="200">200%</option>
-                  </Select>
-                  <Select
-                    aria-label="Preview quality"
-                    value={quality}
-                    onChange={(value) => setQuality(value)}
-                  >
-                    <option>Auto</option>
-                    <option>Full</option>
-                    <option>Half</option>
-                    <option>Quarter</option>
-                    <option>Proxy</option>
-                    <option>Optimized</option>
-                  </Select>
+                  {!showingSource && (
+                    <>
+                      <Select aria-label="Viewer guides" value={viewerGuide} onChange={(value) => setViewerGuide(value as ViewerGuide)}>
+                        <option value="off">Guides off</option>
+                        <option value="grid">Thirds grid</option>
+                        <option value="title">Title safe</option>
+                        <option value="social">Vertical social safe</option>
+                        <option value="shorts">YouTube Shorts safe</option>
+                        <option value="reels">Instagram Reels safe</option>
+                        <option value="tiktok">TikTok safe</option>
+                      </Select>
+                      <Select aria-label="Viewer background" value={viewerBackground}
+                        onChange={(value) => setViewerBackground(value as ViewerBackground)}>
+                        <option value="black">Black</option>
+                        <option value="checker">Checkerboard</option>
+                        <option value="color">Custom color</option>
+                      </Select>
+                      {viewerBackground === "color" && <input type="color" className="preview-background-color"
+                        aria-label="Custom viewer color" value={viewerColor} onChange={(event) => setViewerColor(event.target.value)} />}
+                      <Select
+                        aria-label="Viewer framing"
+                        value={viewerZoom}
+                        onChange={(value) => setViewerZoom(value as ViewerZoom)}
+                      >
+                        <option value="fit">Fit</option>
+                        <option value="fill">Fill</option>
+                        <option value="100">100%</option>
+                        <option value="200">200%</option>
+                      </Select>
+                      <Select
+                        aria-label="Preview quality"
+                        value={quality}
+                        onChange={(value) => setQuality(value)}
+                      >
+                        <option>Auto</option>
+                        <option>Full</option>
+                        <option>Half</option>
+                        <option>Quarter</option>
+                        <option>Proxy</option>
+                        <option>Optimized</option>
+                      </Select>
+                    </>
+                  )}
                   {renderPaneControls("viewer")}
                 </div>
               </div>
-              <div
-                className={`viewer-pair${videoSourceAsset ? " with-source" : ""}`}
-                style={
-                  videoSourceAsset
-                    ? ({ "--source-split": `${workspaceLayout.sourceSplit ?? 42}%` } as React.CSSProperties)
-                    : undefined
-                }
-              >
-                {videoSourceAsset && (
-                  <>
-                    <div
-                      style={{ display: "contents" }}
-                      onPointerDownCapture={() => setActiveSourceTarget("video")}
-                      onFocusCapture={() => setActiveSourceTarget("video")}
-                    >
-                      <SourceViewer
-                        key={`${videoSourceAsset.id}:${compatibilityPreview(videoSourceAsset, compatibilitySources.has(videoSourceAsset.path)) || videoSourceAsset.optimized || videoSourceAsset.path}`}
-                        previewPath={compatibilityPreview(videoSourceAsset, compatibilitySources.has(videoSourceAsset.path)) || videoSourceAsset.optimized || videoSourceAsset.path}
-                        onPreviewError={useCompatiblePreview} asset={videoSourceAsset} fps={project.fps}
-                        editRef={sourceEdit} jump={source?.jump} playing={playing} pauseProgram={() => setPlaying(false)}
-                        close={() => {
-                          setSource(undefined);
-                          setActiveSourceTarget(audioPreviewAssets.length ? "audio" : null);
-                        }}
-                        reveal={source?.clip && project.clips.some(({ id }) => id === source.clip) ? (at) => revealSourceFrame(source.clip!, at) : undefined}
-                        add={(range) => addAsset(videoSourceAsset.id, undefined, undefined, undefined, false, range)}
-                        tracks={project.tracks.filter((track) => track.kind === "video" && !track.locked)}
-                        saveSubclip={(name, span) => commit((p) => ({ ...p, assets: p.assets.map((asset) =>
-                          asset.id === videoSourceAsset.id ? { ...asset, sourceRanges: [...(asset.sourceRanges ?? []), { id: uid(), name, ...span }] } : asset) }))}
-                        deleteSubclip={(id) => commit((p) => ({ ...p, assets: p.assets.map((asset) =>
-                          asset.id === videoSourceAsset.id ? { ...asset, sourceRanges: asset.sourceRanges?.filter((item) => item.id !== id) } : asset) }))}
-                        fourPoint={range ? (track, mode, sourceRange) => {
-                          const item = { ...newClip(track, range.start, videoSourceAsset), source: sourceRange.start,
-                            length: sourceRange.end - sourceRange.start };
-                          try {
-                            const next = fourPointEdit(project, item, range, mode);
-                            commit(() => next);
-                            seek(range.start);
-                            setClipSelection(item.id);
-                          } catch (error) { setNotice(errorMessage(error)); }
-                        } : undefined}
-                        audioTracks={videoSourceAsset.kind === "video" && videoSourceAsset.audio
-                          ? project.tracks.filter((track) => track.kind === "audio" && !track.locked) : []}
-                        edit={(track, mode, range, patch, channel) => placeSource(videoSourceAsset, track, mode, range, patch, channel)}
-                        drag={(event, range) => drag.begin(event, { kind: "media", id: videoSourceAsset.id, label: videoSourceAsset.name, range })}
-                        ignoreClick={drag.preventDragClick}
-                      />
-                    </div>
-                    <div
-                      role="separator"
-                      aria-orientation="vertical"
-                      aria-label="Resize source and preview monitors"
-                      className="source-resize"
-                      onDoubleClick={() => setWorkspaceLayout((layout) => ({ ...layout, sourceSplit: 42 }))}
-                      onPointerDown={(event) => {
-                        event.currentTarget.setPointerCapture(event.pointerId);
-                        const pairWidth = event.currentTarget.parentElement?.clientWidth || 600;
-                        sourceViewerResizeDrag.current = {
-                          startX: event.clientX,
-                          width: pairWidth,
-                          startSplit: workspaceLayout.sourceSplit ?? 42,
-                        };
-                      }}
-                      onPointerMove={(event) => {
-                        const state = sourceViewerResizeDrag.current;
-                        if (!state || !event.currentTarget.hasPointerCapture(event.pointerId)) return;
-                        const deltaPct = ((event.clientX - state.startX) / Math.max(200, state.width)) * 100;
-                        setWorkspaceLayout((layout) => ({
-                          ...layout,
-                          sourceSplit: clamp(Math.round((state.startSplit + deltaPct) * 10) / 10, 22, 74),
-                        }));
-                      }}
-                      onPointerUp={() => {
-                        sourceViewerResizeDrag.current = null;
-                      }}
-                      onPointerCancel={() => {
-                        sourceViewerResizeDrag.current = null;
-                      }}
-                    />
-                  </>
-                )}
+              {showingSource && sourceAsset ? (
+                <SourceViewer
+                  key={`${sourceAsset.id}:${compatibilityPreview(sourceAsset, compatibilitySources.has(sourceAsset.path)) || sourceAsset.optimized || sourceAsset.path}`}
+                  previewPath={compatibilityPreview(sourceAsset, compatibilitySources.has(sourceAsset.path)) || sourceAsset.optimized || sourceAsset.path}
+                  onPreviewError={useCompatiblePreview}
+                  asset={sourceAsset}
+                  fps={project.fps}
+                  editRef={sourceEdit}
+                  playbackRef={sourcePlaybackRef}
+                  jump={source?.jump}
+                  playing={playing}
+                  pauseProgram={() => setPlaying(false)}
+                  close={() => {
+                    sourcePlaybackRef.current?.pause();
+                    setSource(undefined);
+                    setViewerMode("program");
+                  }}
+                  reveal={source?.clip && project.clips.some(({ id }) => id === source.clip) ? (at) => {
+                    revealSourceFrame(source.clip!, at);
+                    setViewerMode("program");
+                  } : undefined}
+                  add={(range) => {
+                    addAsset(sourceAsset.id, undefined, undefined, undefined, false, range);
+                    setViewerMode("program");
+                  }}
+                  tracks={project.tracks.filter((track) => track.kind === (sourceAsset.kind === "audio" ? "audio" : "video") && !track.locked)}
+                  saveSubclip={(name, span) => commit((p) => ({ ...p, assets: p.assets.map((asset) =>
+                    asset.id === sourceAsset.id ? { ...asset, sourceRanges: [...(asset.sourceRanges ?? []), { id: uid(), name, ...span }] } : asset) }))}
+                  deleteSubclip={(id) => commit((p) => ({ ...p, assets: p.assets.map((asset) =>
+                    asset.id === sourceAsset.id ? { ...asset, sourceRanges: asset.sourceRanges?.filter((item) => item.id !== id) } : asset) }))}
+                  fourPoint={range && sourceAsset.kind !== "audio" ? (track, mode, sourceRange) => {
+                    const item = { ...newClip(track, range.start, sourceAsset), source: sourceRange.start,
+                      length: sourceRange.end - sourceRange.start };
+                    try {
+                      const next = fourPointEdit(project, item, range, mode);
+                      commit(() => next);
+                      seek(range.start);
+                      setClipSelection(item.id);
+                      setViewerMode("program");
+                    } catch (error) { setNotice(errorMessage(error)); }
+                  } : undefined}
+                  audioTracks={sourceAsset.kind === "video" && sourceAsset.audio
+                    ? project.tracks.filter((track) => track.kind === "audio" && !track.locked) : []}
+                  edit={(track, mode, range, patch, channel) => placeSource(sourceAsset, track, mode, range, patch, channel)}
+                  drag={(event, range) => drag.begin(event, { kind: "media", id: sourceAsset.id, label: sourceAsset.name, range })}
+                  ignoreClick={drag.preventDragClick}
+                />
+              ) : (
+              <>
               <div className="viewer-body">
                 {showCachedProgram?.url ? <RenderCachePreview key={showCachedProgram.id} url={showCachedProgram.url}
                   time={time - showCachedProgram.range.start} fps={project.fps} rate={shuttleRate} failed={() =>
@@ -7509,7 +7705,6 @@ function App() {
                     <span>Add media from the library.</span>
                   </div>
                 )}
-              </div>
               </div>
               <div className="transport-panel">
                 <input
@@ -7564,13 +7759,16 @@ function App() {
                     >
                       <ChevronLeft />
                     </IconButton>
-                    <IconButton
-                      label={playing ? "Pause" : "Play"} shortcut={shortcuts.play}
+                    <button
+                      type="button"
+                      className="icon-button transport-play-btn"
+                      aria-label={playing ? "Pause" : "Play"}
+                      title={`${playing ? "Pause" : "Play"} (${shortcuts.play})`}
                       disabled={!duration}
                       onClick={togglePlay}
                     >
-                      {playing ? <Pause /> : <Play />}
-                    </IconButton>
+                      {playing ? <Pause size={15} /> : <Play size={15} />}
+                    </button>
                     <IconButton
                       label="Next frame" shortcut={shortcuts.nextFrame}
                       onClick={() => seek(time + 1 / project.fps)}
@@ -7587,12 +7785,16 @@ function App() {
                     </div>
                     <button type="button" title={`Go to timecode (${shortcuts.goToTimecode})`}
                       aria-label="Go to timecode" onClick={() => setDialog("timecode")}>{timecode(time, project.fps)}</button>
-                    <span> / {timecode(duration, project.fps)}</span>
-                    <span title="Dropped video frames during program playback" aria-label="Dropped frames">{droppedFrames} dropped</span>
+                    <span>/ {timecode(duration, project.fps)}</span>
+                    {droppedFrames > 0 && (
+                      <span className="dropped-badge" title="Dropped video frames during program playback" aria-label="Dropped frames">{droppedFrames} dropped</span>
+                    )}
                     {playing && shuttleRate !== 1 && <span className="shuttle-rate"> {shuttleRate}×</span>}
                   </div>
                 </div>
               </div>
+              </>
+              )}
             </section>
               ),
               inspector: (
@@ -9623,16 +9825,28 @@ function App() {
                   </>}
                 </>
               ) : dialog === "export" ? (
-                <>
+                <div className="capcut-export-layout">
+                  <div className="capcut-export-preview">
+                    {homeCover(project) ? (
+                      <img src={io.mediaUrl(homeCover(project)!)} alt={project.name} />
+                    ) : (
+                      <div className="capcut-export-placeholder">
+                        <Clapperboard size={28} />
+                        <span>{project.name}</span>
+                      </div>
+                    )}
+                    <div className="export-details">
+                      <span>{exportKind === "still" ? "Playhead" : "Duration"}</span>
+                      <b>
+                        {timecode(exportKind === "still" ? time : exportSelection ? durationOf(exportSelection) :
+                          exportScope === "marked" && range ? range.end - range.start : duration, project.fps)}
+                      </b>
+                    </div>
+                  </div>
+                  <div className="capcut-export-form">
+                  <div className="capcut-export-fields">
                   {project.clips.some((item) => item.templateSlot && !item.assetId) &&
                     <p className="minor-copy">Fill empty footage slots before delivering this video.</p>}
-                  <div className="export-details">
-                    <span>{exportKind === "still" ? "Playhead" : "Duration"}</span>
-                    <b>
-                      {timecode(exportKind === "still" ? time : exportSelection ? durationOf(exportSelection) :
-                        exportScope === "marked" && range ? range.end - range.start : duration, project.fps)}
-                    </b>
-                  </div>
                   {exportKind !== "still" && exportMode !== "timelines" && (range || selectedIds.size > 0) && (
                     <label className="field">
                       <span>Range</span>
@@ -9836,21 +10050,28 @@ function App() {
                   {invalidSizeLimit && <p className="error">Enter a file size from 0.1 to 100,000 MB.</p>}
                   {invalidExportSize && <p className="error">Enter even dimensions between 240 and 3840 pixels.</p>}
                   {!!notice && <p className="error">{notice}</p>}
+                  </div>
+                  <div className="capcut-export-footer">
                   {exportMode === "single" && (exportKind === "video" || exportKind === "sequence") &&
                     <button type="button" className="wide" disabled={!io.desktop || !!busy || !exportSeconds}
                       onClick={() => { setNotice(""); setDialog("delivery-qc"); }}>{t("Check delivery quality")}</button>}
                   {exportMode === "single" && <button type="button" className="wide"
                     disabled={!!busy || invalidBitrate || invalidExportSize || invalidSizeLimit} onClick={() => void exportVideo(true)}>{t("Add to export queue")}</button>}
-                  <button
-                    className="primary wide"
-                    disabled={!!busy || activeJob || !!queuedRunning || invalidBitrate || invalidExportSize || invalidSizeLimit ||
-                      (exportMode === "batch" && !variants.length) || (exportMode === "timelines" && !batchTimelines.length)}
-                    onClick={() => void exportVideo()}
-                  >
-                    <Download size={16} /> {t(exportMode === "timelines" ? "Choose folder and queue batch" :
-                      exportMode !== "single" || exportKind === "sequence" ? "Choose folder and export" : "Choose destination and export")}
-                  </button>
-                </>
+                  <div className="capcut-export-actions">
+                    <button
+                      className="primary"
+                      disabled={!!busy || activeJob || !!queuedRunning || invalidBitrate || invalidExportSize || invalidSizeLimit ||
+                        (exportMode === "batch" && !variants.length) || (exportMode === "timelines" && !batchTimelines.length)}
+                      onClick={() => void exportVideo()}
+                    >
+                      <Download size={15} /> {t(exportMode === "timelines" ? "Choose folder and queue batch" :
+                        exportMode !== "single" || exportKind === "sequence" ? "Choose folder and export" : "Export")}
+                    </button>
+                    <button type="button" onClick={() => setDialog(null)}>{t("Cancel")}</button>
+                  </div>
+                  </div>
+                  </div>
+                </div>
               ) : (
                 <>
                   {io.desktop && <SocialJobs />}
