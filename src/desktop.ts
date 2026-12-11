@@ -230,3 +230,56 @@ export const socialCreator = (provider: SocialProvider, accessToken: string) =>
 export const startSocialPost = (id: string, post: SocialPost) => invoke<string>("start_social_post", { id, post });
 export const listSocialJobs = () => invoke<SocialJob[]>("social_publish_jobs");
 export const cancelSocialJob = (id: string) => invoke<void>("cancel_social_job", { id });
+
+export type ImportProgressEvent = {
+  id: string;
+  current: number;
+  total: number;
+  percent: number;
+  file: string;
+};
+
+export type ImportedMediaTree = {
+  assets: Asset[];
+  bins: import("./model").MediaBin[];
+  rootBinId?: string;
+};
+
+export type SavedDraftSummary = {
+  id: string;
+  name: string;
+  updatedAt: number;
+  clipCount: number;
+  assetCount: number;
+  duration: number;
+  cover?: string;
+};
+
+export const localMediaWithProgress = (jobId: string) =>
+  invoke<Asset[]>("import_media_with_progress", { jobId });
+
+export const localFolderTree = (jobId: string, paths?: string[], parentBinId?: string) =>
+  invoke<ImportedMediaTree>("import_folder_tree", {
+    jobId,
+    paths: paths ?? null,
+    parentBinId: parentBinId ?? null,
+  });
+
+export const onImportProgress = (listener: (event: ImportProgressEvent) => void) =>
+  listen<ImportProgressEvent>("cutlane-import-progress", ({ payload }) => listener(payload));
+
+export const saveDraft = (id: string, project: Project, history?: SavedHistory) =>
+  invoke<void>("save_draft", { id, project, history: history ?? null });
+
+export const listDrafts = () => invoke<SavedDraftSummary[]>("list_drafts");
+
+export const openDraft = (id: string) => invoke<ProjectDocument | null>("open_draft", { id });
+
+export const renameDraft = (id: string, name: string) => invoke<void>("rename_draft", { id, name });
+
+export const deleteDraft = (id: string) => invoke<void>("delete_draft", { id });
+
+export const renameSavedProject = (path: string, name: string) =>
+  invoke<void>("rename_saved_project", { path, name });
+
+export const deleteSavedProject = (path: string) => invoke<void>("delete_saved_project", { path });

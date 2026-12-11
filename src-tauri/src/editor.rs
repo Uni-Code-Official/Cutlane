@@ -1,6 +1,6 @@
 use crate::media::{
-    audio_stem_targets, error_tail, export_with_options, quiet_cmd, str_error, title_frame_plan_for_export, title_stage::TitleStage, Asset, DeliveryExtras, ExportFormat,
-    ExportOptions, ExportRange, Ffmpeg, Project, TitleFramePlan,
+    audio_stem_targets, error_tail, export_with_options, quiet_cmd, str_error, title_frame_plan_for_export, title_stage::TitleStage, Asset, AssetOrganization, DeliveryExtras, ExportFormat,
+    ExportOptions, ExportRange, Ffmpeg, MediaBin, Project, TitleFramePlan,
 };
 use crate::project_file::{self, ProjectDocument, SavedHistory};
 use crate::media::shared_media::{self, hash_media};
@@ -12,7 +12,7 @@ use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::{
-    atomic::{AtomicBool, Ordering},
+    atomic::{AtomicBool, AtomicUsize, Ordering},
     Arc, Mutex,
 };
 use tauri::{AppHandle, Emitter, Manager, State};
@@ -839,28 +839,235 @@ fn expand_media_paths(mut pending: Vec<PathBuf>) -> Vec<PathBuf> {
     expanded
 }
 
-fn probe_paths(app: &AppHandle, paths: Vec<PathBuf>) -> Result<Vec<Asset>> {
+#[derive(Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ImportProgressEvent {
+    pub id: String,
+    pub current: usize,
+    pub total: usize,
+    pub percent: u32,
+    pub file: String,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ImportedMediaTree {
+    pub assets: Vec<Asset>,
+    pub bins: Vec<MediaBin>,
+    pub root_bin_id: Option<String>,
+}
+
+fn is_media_file(path: &Path) -> bool {
+    path.extension()
+        .and_then(|value| value.to_str())
+        .is_some_and(|ext| MEDIA_EXTENSIONS.contains(&ext.to_ascii_lowercase().as_str()))
+}
+
+fn collect_folder_node(
+    folder: &Path,
+    parent_id: Option<String>,
+    seen: &mut HashSet<PathBuf>,
+    bins: &mut Vec<MediaBin>,
+    entries: &mut Vec<(PathBuf, Option<String>)>,
+) -> Option<String> {
+    let key = fs::canonicalize(folder).unwrap_or_else(|_| folder.to_path_buf());
+    if !seen.insert(key) {
+        return None;
+    }
+    let bin_id = uuid::Uuid::new_v4().to_string();
+    let folder_name = folder
+        .file_name()
+        .and_then(|value| value.to_str())
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .unwrap_or("Imported folder")
+        .chars()
+        .take(40)
+        .collect::<String>();
+    let bin_pos = bins.len();
+    let file_start = entries.len();
+    bins.push(MediaBin {
+        id: bin_id.clone(),
+        name: folder_name,
+        parent_id,
+    });
+    let mut child_files = Vec::new();
+    let mut child_dirs = Vec::new();
+    if let Ok(read_dir) = fs::read_dir(folder) {
+        for entry in read_dir.flatten() {
+            let Ok(kind) = entry.file_type() else { continue };
+            let path = entry.path();
+            if kind.is_file() && is_media_file(&path) {
+                child_files.push(path);
+            } else if kind.is_dir() {
+                child_dirs.push(path);
+            }
+        }
+    }
+    child_files.sort_unstable();
+    child_dirs.sort_unstable();
+    for file in child_files {
+        let file_key = fs::canonicalize(&file).unwrap_or_else(|_| file.clone());
+        if seen.insert(file_key) {
+            entries.push((file, Some(bin_id.clone())));
+        }
+    }
+    for subdir in child_dirs {
+        collect_folder_node(&subdir, Some(bin_id.clone()), seen, bins, entries);
+    }
+    if entries.len() == file_start {
+        bins.truncate(bin_pos);
+        None
+    } else {
+        Some(bin_id)
+    }
+}
+
+fn collect_media_tree(
+    paths: Vec<PathBuf>,
+    parent_bin_id: Option<String>,
+) -> (Vec<MediaBin>, Vec<(PathBuf, Option<String>)>, Option<String>) {
+    let mut seen = HashSet::new();
+    let mut bins = Vec::new();
+    let mut entries = Vec::new();
+    let mut root_bin_ids = Vec::new();
+    for path in paths {
+        if path.is_file() {
+            if is_media_file(&path) {
+                let key = fs::canonicalize(&path).unwrap_or_else(|_| path.clone());
+                if seen.insert(key) {
+                    entries.push((path, parent_bin_id.clone()));
+                }
+            }
+        } else if path.is_dir() {
+            if let Some(root_id) = collect_folder_node(&path, parent_bin_id.clone(), &mut seen, &mut bins, &mut entries) {
+                root_bin_ids.push(root_id);
+            }
+        }
+    }
+    let root_bin_id = if root_bin_ids.len() == 1 {
+        root_bin_ids.into_iter().next()
+    } else {
+        None
+    };
+    (bins, entries, root_bin_id)
+}
+
+fn probe_entries_parallel(
+    app: &AppHandle,
+    entries: Vec<(PathBuf, Option<String>)>,
+    job_id: Option<String>,
+) -> Result<Vec<Asset>> {
+    if entries.is_empty() {
+        return Ok(Vec::new());
+    }
     let tools = ffmpeg(app);
     let dir = cache(app)?;
     crate::media::check_disk_space(&dir, 1_048_576)?;
-    let mut assets = vec![];
-    let mut errors = vec![];
-    let mut warnings = vec![];
-    for path in expand_media_paths(paths) {
-        match tools.probe(&path, uuid::Uuid::new_v4().to_string(), &dir) {
-            Ok(asset) => {
-                if asset.kind != "audio" && asset.poster.is_none() {
-                    warnings.push(format!("{}: the video or image decoder could not read a preview frame.", asset.name));
-                }
-                if asset.audio && asset.peaks.is_none() {
-                    warnings.push(format!("{}: the audio decoder could not read the waveform.", asset.name));
-                }
-                allow_asset(app, &asset);
-                assets.push(asset);
-            }
-            Err(error) => errors.push(format!("{}: {error}", path.display())),
-        }
+    let total = entries.len();
+    if let Some(id) = &job_id {
+        let _ = app.emit(
+            "cutlane-import-progress",
+            ImportProgressEvent {
+                id: id.clone(),
+                current: 0,
+                total,
+                percent: 0,
+                file: String::new(),
+            },
+        );
     }
+    let queue = Mutex::new(entries.into_iter().enumerate().collect::<VecDeque<_>>());
+    let completed = AtomicUsize::new(0);
+    let results = Mutex::new(vec![None; total]);
+    let errors = Mutex::new(Vec::<String>::new());
+    let warnings = Mutex::new(Vec::<String>::new());
+    let workers = std::thread::available_parallelism()
+        .map_or(4, |count| count.get().clamp(2, 6))
+        .min(total);
+
+    std::thread::scope(|scope| {
+        for _ in 0..workers {
+            scope.spawn(|| {
+                loop {
+                    let next = {
+                        let Ok(mut guard) = queue.lock() else { break };
+                        guard.pop_front()
+                    };
+                    let Some((index, (path, bin_id))) = next else { break };
+                    let file_label = path
+                        .file_name()
+                        .and_then(|value| value.to_str())
+                        .unwrap_or("")
+                        .to_owned();
+                    match tools.probe(&path, uuid::Uuid::new_v4().to_string(), &dir) {
+                        Ok(mut asset) => {
+                            if asset.kind != "audio" && asset.poster.is_none() {
+                                if let Ok(mut list) = warnings.lock() {
+                                    list.push(format!(
+                                        "{}: the video or image decoder could not read a preview frame.",
+                                        asset.name
+                                    ));
+                                }
+                            }
+                            if asset.audio && asset.peaks.is_none() {
+                                if let Ok(mut list) = warnings.lock() {
+                                    list.push(format!(
+                                        "{}: the audio decoder could not read the waveform.",
+                                        asset.name
+                                    ));
+                                }
+                            }
+                            if let Some(bin_id) = bin_id {
+                                let org = asset.organization.get_or_insert(AssetOrganization {
+                                    bin_id: None,
+                                    favorite: None,
+                                    rating: None,
+                                    label: None,
+                                    added_at: None,
+                                });
+                                org.bin_id = Some(bin_id);
+                            }
+                            allow_asset(app, &asset);
+                            if let Ok(mut list) = results.lock() {
+                                list[index] = Some(asset);
+                            }
+                        }
+                        Err(error) => {
+                            if let Ok(mut list) = errors.lock() {
+                                list.push(format!("{}: {error}", path.display()));
+                            }
+                        }
+                    }
+                    let current = completed.fetch_add(1, Ordering::Relaxed) + 1;
+                    if let Some(id) = &job_id {
+                        let percent = ((current as f64 / total as f64) * 100.0)
+                            .round()
+                            .clamp(0.0, 100.0) as u32;
+                        let _ = app.emit(
+                            "cutlane-import-progress",
+                            ImportProgressEvent {
+                                id: id.clone(),
+                                current,
+                                total,
+                                percent,
+                                file: file_label,
+                            },
+                        );
+                    }
+                }
+            });
+        }
+    });
+
+    let assets = results
+        .into_inner()
+        .map_err(str_error)?
+        .into_iter()
+        .flatten()
+        .collect::<Vec<_>>();
+    let errors = errors.into_inner().map_err(str_error)?;
+    let warnings = warnings.into_inner().map_err(str_error)?;
     if !errors.is_empty() || !warnings.is_empty() {
         let messages = errors.iter().chain(&warnings).cloned().collect::<Vec<_>>();
         let _ = app.emit("cutlane-import-errors", messages);
@@ -869,6 +1076,65 @@ fn probe_paths(app: &AppHandle, paths: Vec<PathBuf>) -> Result<Vec<Asset>> {
         return Err(errors.join("\n"));
     }
     Ok(assets)
+}
+
+fn probe_paths(app: &AppHandle, paths: Vec<PathBuf>) -> Result<Vec<Asset>> {
+    let entries = expand_media_paths(paths)
+        .into_iter()
+        .map(|path| (path, None))
+        .collect();
+    probe_entries_parallel(app, entries, None)
+}
+
+#[tauri::command]
+pub async fn import_media_with_progress(app: AppHandle, job_id: String) -> Result<Vec<Asset>> {
+    worker(move || {
+        let paths = FileDialog::new()
+            .add_filter("Media", MEDIA_EXTENSIONS)
+            .pick_files()
+            .unwrap_or_default();
+        let entries = expand_media_paths(paths)
+            .into_iter()
+            .map(|path| (path, None))
+            .collect();
+        probe_entries_parallel(&app, entries, Some(job_id))
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn import_folder_tree(
+    app: AppHandle,
+    job_id: String,
+    paths: Option<Vec<PathBuf>>,
+    parent_bin_id: Option<String>,
+) -> Result<ImportedMediaTree> {
+    worker(move || {
+        let selected = match paths {
+            Some(items) => items,
+            None => match FileDialog::new().pick_folder() {
+                Some(folder) => vec![folder],
+                None => {
+                    return Ok(ImportedMediaTree {
+                        assets: Vec::new(),
+                        bins: Vec::new(),
+                        root_bin_id: None,
+                    });
+                }
+            },
+        };
+        let (bins, entries, root_bin_id) = collect_media_tree(selected, parent_bin_id);
+        if entries.is_empty() {
+            return Err("No supported media files were found in this folder.".into());
+        }
+        let assets = probe_entries_parallel(&app, entries, Some(job_id))?;
+        Ok(ImportedMediaTree {
+            assets,
+            bins,
+            root_bin_id,
+        })
+    })
+    .await
 }
 
 #[tauri::command]
@@ -1169,6 +1435,210 @@ pub async fn recover_project(app: AppHandle) -> Result<Option<ProjectDocument>> 
             return Ok(None);
         }
         read_project(&app, &path).map(Some)
+    })
+    .await
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SavedDraftSummary {
+    pub id: String,
+    pub name: String,
+    pub updated_at: u64,
+    pub clip_count: usize,
+    pub asset_count: usize,
+    pub duration: f64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cover: Option<PathBuf>,
+}
+
+fn drafts_dir(app: &AppHandle) -> Result<PathBuf> {
+    let dir = app.path().app_data_dir().map_err(str_error)?.join("drafts");
+    fs::create_dir_all(&dir).map_err(str_error)?;
+    Ok(dir)
+}
+
+fn resolve_draft_path(app: &AppHandle, id: &str) -> Result<PathBuf> {
+    if id == "latest" {
+        return backup_path(app);
+    }
+    let clean = id.trim();
+    if clean.is_empty()
+        || clean.len() > 80
+        || !clean
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-' || byte == b'_')
+    {
+        return Err("Invalid draft identifier.".into());
+    }
+    Ok(drafts_dir(app)?.join(format!("{clean}.cutlane")))
+}
+
+fn draft_summary(app: &AppHandle, id: String, path: &Path) -> Option<SavedDraftSummary> {
+    let document = project_file::read(path).ok()?;
+    let sequence_clips: usize = document
+        .project
+        .sequences
+        .iter()
+        .map(|item| item.clips.len())
+        .sum();
+    let clip_count = document.project.clips.len() + sequence_clips;
+    let asset_count = document.project.assets.len();
+    if clip_count == 0 && asset_count == 0 && document.history.is_none() {
+        return None;
+    }
+    let updated_at = fs::metadata(path)
+        .ok()
+        .and_then(|meta| meta.modified().ok())
+        .and_then(|modified| modified.duration_since(std::time::UNIX_EPOCH).ok())
+        .map_or(0, |elapsed| elapsed.as_millis() as u64);
+    let cover = document
+        .project
+        .assets
+        .iter()
+        .find_map(|asset| asset.poster.as_ref())
+        .filter(|poster| poster.is_file())
+        .cloned();
+    if let Some(poster) = &cover {
+        let _ = allow(app, poster);
+    }
+    Some(SavedDraftSummary {
+        id,
+        name: document.project.name.clone(),
+        updated_at,
+        clip_count,
+        asset_count,
+        duration: document.project.duration(),
+        cover,
+    })
+}
+
+#[tauri::command]
+pub async fn save_draft(
+    app: AppHandle,
+    id: String,
+    project: Project,
+    history: Option<SavedHistory>,
+) -> Result<()> {
+    worker(move || {
+        let path = resolve_draft_path(&app, &id)?;
+        let latest = backup_path(&app)?;
+        project_file::write(&path, ProjectDocument { project, history })?;
+        let _ = fs::copy(&path, &latest);
+        Ok(())
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn list_drafts(app: AppHandle) -> Result<Vec<SavedDraftSummary>> {
+    worker(move || {
+        let dir = drafts_dir(&app)?;
+        let mut items = Vec::new();
+        if let Ok(entries) = fs::read_dir(&dir) {
+            for entry in entries.flatten() {
+                let path = entry.path();
+                if path.extension().and_then(|ext| ext.to_str()) != Some("cutlane") {
+                    continue;
+                }
+                let Some(id) = path.file_stem().and_then(|stem| stem.to_str()) else {
+                    continue;
+                };
+                if let Some(summary) = draft_summary(&app, id.to_owned(), &path) {
+                    items.push(summary);
+                }
+            }
+        }
+        if items.is_empty() {
+            let legacy = backup_path(&app)?;
+            if legacy.is_file() {
+                if let Some(summary) = draft_summary(&app, "latest".into(), &legacy) {
+                    items.push(summary);
+                }
+            }
+        }
+        items.sort_by(|a, b| b.updated_at.cmp(&a.updated_at));
+        Ok(items)
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn open_draft(app: AppHandle, id: String) -> Result<Option<ProjectDocument>> {
+    worker(move || {
+        let path = resolve_draft_path(&app, &id)?;
+        if !path.is_file() {
+            return Ok(None);
+        }
+        read_project(&app, &path).map(Some)
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn rename_draft(app: AppHandle, id: String, name: String) -> Result<()> {
+    let next_name = name.trim().to_owned();
+    if next_name.is_empty() {
+        return Err("Enter a project name.".into());
+    }
+    worker(move || {
+        let path = resolve_draft_path(&app, &id)?;
+        if !path.is_file() {
+            return Err("Draft file was not found.".into());
+        }
+        let mut document = project_file::read(&path)?;
+        document.project.name = next_name;
+        project_file::write(&path, document)
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn delete_draft(app: AppHandle, id: String) -> Result<()> {
+    worker(move || {
+        let path = resolve_draft_path(&app, &id)?;
+        if path.is_file() {
+            fs::remove_file(&path).map_err(str_error)?;
+        }
+        Ok(())
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn rename_saved_project(path: PathBuf, name: String) -> Result<()> {
+    let next_name = name.trim().to_owned();
+    if next_name.is_empty() {
+        return Err("Enter a project name.".into());
+    }
+    worker(move || {
+        if !path.is_file()
+            || path
+                .extension()
+                .and_then(|ext| ext.to_str())
+                .is_none_or(|ext| !ext.eq_ignore_ascii_case("cutlane"))
+        {
+            return Err("Choose a valid Cutlane project file.".into());
+        }
+        let mut document = project_file::read(&path)?;
+        document.project.name = next_name;
+        project_file::write(&path, document)
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn delete_saved_project(path: PathBuf) -> Result<()> {
+    worker(move || {
+        if path.is_file()
+            && path
+                .extension()
+                .and_then(|ext| ext.to_str())
+                .is_some_and(|ext| ext.eq_ignore_ascii_case("cutlane"))
+        {
+            fs::remove_file(&path).map_err(str_error)?;
+        }
+        Ok(())
     })
     .await
 }
