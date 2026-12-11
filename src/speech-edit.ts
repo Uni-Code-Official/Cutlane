@@ -57,6 +57,20 @@ export function trimSpeech(project: Project, target: Clip, ranges: EditRange[]) 
   })), target);
 }
 
+export function tightenTalkingHead(project: Project, target: Clip, pauses: EditRange[]) {
+  const frame = 1 / project.fps;
+  const cuts = pauseCuts(pauses, target.rate, .18).map(({ start, end }) => ({
+    start: target.start + Math.max(0, start),
+    end: Math.min(endOf(target), target.start + end),
+  })).filter(({ start, end }) => end - start >= frame);
+  if (!cuts.length) return project;
+  return removeRippleRanges(project, cuts, target, (piece, index) => {
+    if (index % 2 === 0 || piece.length < .35) return piece;
+    return { ...piece, scale: piece.scale * 1.08, keys: piece.keys.map((key) =>
+      key.scale === undefined ? key : { ...key, scale: key.scale * 1.08 }) };
+  });
+}
+
 export function sentenceBlocks(sentences: SpeechSentence[], length: number, fps: number) {
   if (sentences.length < 2) return;
   const cuts = [0];

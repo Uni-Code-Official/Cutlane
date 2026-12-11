@@ -88,6 +88,66 @@ try {
   const asset = { id: "source", name: "Source", path: "source.webm", kind: "video",
     duration: 30, width: 3840, height: 2160, fps: 23.976, audio: true };
   {
+    const { buildTranscriptSequence, findTranscriptRetakes, matchScriptLines, transcriptPassages, transcriptPieces } =
+      await vite.ssrLoadModule("/src/transcript-assembly.ts");
+    const first = { ...asset, transcript: [{ start: 1, end: 4, text: "Um, trim the opening scene." }],
+      transcriptWords: [{ start: 1, end: 1.4, text: "Um," }, { start: 1.9, end: 2.2, text: "trim" }] };
+    const other = { ...asset, id: "voice", kind: "audio", transcript: [
+      { start: 3, end: 5, text: "Trim the opening scene." },
+      { start: 8, end: 9.5, text: "Deliver the final mix" },
+      { start: 9.6, end: 11, text: "in stereo." },
+    ] };
+    const passages = transcriptPassages([first, other]);
+    assert.equal(passages.length, 4);
+    assert.equal(findTranscriptRetakes(passages)[0].takes[0].assetId, other.id);
+    const matched = matchScriptLines("Deliver the final mix in stereo.\nTrim the opening scene.\nMissing text", passages);
+    assert.equal(matched[0].match.start, 8);
+    assert.equal(matched[0].match.end, 11);
+    assert.equal(matched[1].match.assetId, other.id);
+    assert.equal(matched[2].match, undefined);
+    const edits = [
+      { id: "a", passage: matched[0].match, removed: [] },
+      { id: "b", passage: passages[0], removed: [1] },
+    ];
+    assert.deepEqual(transcriptPieces({ ...edits[1], removed: [0, 1] }, first, project.fps), [
+      { start: 1.4, end: 1.9 }, { start: 2.2, end: 4 },
+    ]);
+    assert.deepEqual(transcriptPieces({ ...edits[1], passage: { ...passages[0], text: "Um, trim." }, removed: [0, 1] }, first, project.fps), []);
+    const timeline = buildTranscriptSequence({ ...project, assets: [first, other] }, edits, "First assembly");
+    assert.equal(timeline.clips[0].trackId, timeline.tracks.find(({ kind }) => kind === "audio").id);
+    assert.deepEqual(timeline.clips.map(({ assetId, start, source, length }) => [assetId, start, source, length]), [
+      [other.id, 0, 8, 3], [first.id, 3, 1, .9], [first.id, 3.9, 2.2, 1.8],
+    ]);
+    assert.throws(() => buildTranscriptSequence(project, edits, ""), /unavailable/);
+  }
+  {
+    const { buildBeatSequence, planBeatAssembly } = await vite.ssrLoadModule("/src/beat-assembly.tsx");
+    const soundtrack = { ...asset, id: "song", kind: "audio", beats: [.5, 1, 1.5, 2, 2.5, 3] };
+    const plan = planBeatAssembly(soundtrack, [asset, { ...asset, id: "cutaway" }], 30, 2, 6);
+    assert.deepEqual(plan.shots.map(({ asset, start, source, length }) => [asset.id, start, source, length]), [
+      [asset.id, 0, 0, 1], ["cutaway", 1, 0, 1], [asset.id, 2, 1, 1],
+    ]);
+    const sequence = buildBeatSequence(soundtrack, plan);
+    assert.ok(sequence.clips.slice(0, -1).every(({ volume }) => volume === 0));
+    assert.equal(sequence.clips.at(-1).length, 3);
+    assert.equal(sequence.clips.at(-1).audioRole, "music");
+    assert.equal(planBeatAssembly(soundtrack, [{ ...asset, duration: .6 }], 30, 2, 6).shots.length, 0);
+  }
+  {
+    const { tightenTalkingHead } = await vite.ssrLoadModule("/src/speech-edit.ts");
+    const speaker = { ...newClip(video, 0, asset), length: 8 };
+    const next = { ...newClip(video, 9, asset), length: 2 };
+    const base = { ...project, assets: [asset], clips: [speaker, next] };
+    const pauses = [{ start: 2, end: 3 }, { start: 5, end: 6 }];
+    const tightened = tightenTalkingHead(base, speaker, pauses);
+    assert.deepEqual(tightened.clips.map(({ scale }) => scale), [100, 108, 100, 100]);
+    assert.ok(tightened.clips.at(-1).start < 9);
+    assert.ok(tightened.clips[1].source > 2.8);
+    assert.equal(tightenTalkingHead(base, speaker, []), base);
+    assert.throws(() => tightenTalkingHead({ ...base, tracks: base.tracks.map((track) =>
+      track.id === video.id ? { ...track, locked: true } : track) }, speaker, pauses), /Unlock/);
+  }
+  {
     const { poseAt } = await vite.ssrLoadModule("/src/model.ts");
     const { parseTransformExpression } = await vite.ssrLoadModule("/src/transform-expressions.ts");
     const { mergeProjectRevisions } = await vite.ssrLoadModule("/src/project-collaboration.ts");
