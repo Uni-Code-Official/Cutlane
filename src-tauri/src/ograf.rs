@@ -575,6 +575,8 @@ mod tests {
         let work = tempfile::tempdir().unwrap();
         let package = work.path().join("graphic");
         fs::create_dir(&package).unwrap();
+        // The renderer starts from the canonical manifest parent. Windows uses a verbatim path here.
+        let package = package.canonicalize().unwrap();
         fs::write(work.path().join("other.js"), "").unwrap();
         fs::write(package.join("my graphic.js"), "").unwrap();
         assert!(checked_path(&package, &decoded_path("my%20graphic.js").unwrap()).is_some());
