@@ -4,7 +4,7 @@ import { mediaUrl } from "./desktop";
 import { timecode, uid, type Asset } from "./model";
 import { Select } from "./select";
 import { changeSentenceOrder } from "./speech-edit";
-import { findTranscriptRetakes, matchScriptLines, transcriptPassages, transcriptPieces, type Passage, type TranscriptEdit } from "./transcript-assembly";
+import { findTranscriptRetakes, hasCompleteWordTiming, matchScriptLines, transcriptPassages, transcriptPieces, type Passage, type TranscriptEdit } from "./transcript-assembly";
 
 type TranscriptTab = "passages" | "retakes" | "script";
 
@@ -181,12 +181,13 @@ export function TranscriptAssemblyPanel({ assets, fps, scanning, notice, index, 
                 <button type="button" aria-label="Remove passage" onClick={() => setEdits((items) => items.filter((item) => item.id !== id))}><X size={14} /></button>
               </div>
             </div>
-            {passage.words.length ? <div className="speech-words">
+            {(!passage.words.length || !hasCompleteWordTiming(passage)) && <p>{passage.text}</p>}
+            {!!passage.words.length && <div className="speech-words">
               {passage.words.map(({ text }, word) => <button type="button" key={word} aria-pressed={removed.includes(word)} title="Toggle word cut"
                 onClick={() => setEdits((items) => items.map((item) => item.id !== id ? item : {
                   ...item, removed: item.removed.includes(word) ? item.removed.filter((index) => index !== word) : [...item.removed, word],
                 }))}>{text}</button>)}
-            </div> : <p>{passage.text}</p>}
+            </div>}
           </li>)}
         </ol>
         {!!edits.length && <small className="quiet">Click a timed word to cut it. Drag an entry or use the arrows to reorder it.</small>}

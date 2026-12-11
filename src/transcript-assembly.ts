@@ -36,6 +36,12 @@ export function transcriptPassages(assets: Asset[]): Passage[] {
   });
 }
 
+export function hasCompleteWordTiming(passage: Passage) {
+  const spoken = terms(passage.text);
+  const timed = passage.words.flatMap(({ text }) => terms(text));
+  return spoken.length === timed.length && spoken.every((word, index) => timed[index] === word);
+}
+
 export function transcriptPieces(edit: TranscriptEdit, asset: Asset, fps: number): EditRange[] {
   const { passage, removed } = edit;
   const lastFrame = Math.floor(asset.duration * fps + 1e-7);
@@ -44,7 +50,7 @@ export function transcriptPieces(edit: TranscriptEdit, asset: Asset, fps: number
   let start = frame(passage.start);
   const kept: EditRange[] = [];
   const cuts = [...new Set(removed)].flatMap((index) => passage.words[index] ?? []).sort(byTime);
-  if (cuts.length && cuts.length === passage.words.length) return [];
+  if (cuts.length && cuts.length === passage.words.length && hasCompleteWordTiming(passage)) return [];
   for (const cut of cuts) {
     const edge = Math.min(end, frame(cut.start));
     if (edge > start) kept.push({ start: start / fps, end: edge / fps });

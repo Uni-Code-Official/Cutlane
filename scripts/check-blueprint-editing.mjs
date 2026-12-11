@@ -109,7 +109,10 @@ try {
       { id: "a", passage: matched[0].match, removed: [] },
       { id: "b", passage: passages[0], removed: [1] },
     ];
-    assert.deepEqual(transcriptPieces({ ...edits[1], removed: [0, 1] }, first, project.fps), []);
+    assert.deepEqual(transcriptPieces({ ...edits[1], removed: [0, 1] }, first, project.fps), [
+      { start: 1.4, end: 1.9 }, { start: 2.2, end: 4 },
+    ]);
+    assert.deepEqual(transcriptPieces({ ...edits[1], passage: { ...passages[0], text: "Um, trim." }, removed: [0, 1] }, first, project.fps), []);
     const timeline = buildTranscriptSequence({ ...project, assets: [first, other] }, edits, "First assembly");
     assert.equal(timeline.clips[0].trackId, timeline.tracks.find(({ kind }) => kind === "audio").id);
     assert.deepEqual(timeline.clips.map(({ assetId, start, source, length }) => [assetId, start, source, length]), [
