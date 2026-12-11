@@ -4,16 +4,16 @@ Scope is the 407 numbered requirements in *Pro Video Editor — Master Feature B
 
 | Implemented | Partial | Open | Unverified | Total |
 | ---: | ---: | ---: | ---: | ---: |
-| 265 | 25 | 117 | 0 | 407 |
+| 271 | 23 | 113 | 0 | 407 |
 
 Implemented rows have a working editor path identified. Partial rows have a remaining software requirement. Device checks still due for implemented workflows are recorded in their evidence. Open rows have no matching workflow identified. Unverified rows need a closer review of the source or preset coverage.
 
 | Blueprint range | Implemented | Partial | Open | Total |
 | --- | ---: | ---: | ---: | ---: |
 | F001–F250 | 250 | 0 | 0 | 250 |
-| F251–F407 | 15 | 25 | 117 | 157 |
+| F251–F407 | 21 | 23 | 113 | 157 |
 
-Development continues in [AI Assist](#ai-assist) with transcript editing across sources, paper edits, retake suggestions, and script-to-rough-cut. The rows below track the implementation and verification for each requirement.
+Post-release development continues in [AI Assist](#ai-assist). The transcript assembly, talking-head, and beat assembly workflows below are available in the development source.
 
 ## Foundation
 
@@ -286,14 +286,14 @@ Development continues in [AI Assist](#ai-assist) with transcript editing across 
 | --- | --- | --- | --- |
 | F251 | Silence remover (L) | Implemented | Configurable local pause scan, preview and edit. |
 | F252 | Filler and repeat remover (L) | Implemented | Suggest fillers, repeats, broken words and matching phrase restarts. Review, preview and cut marked words. |
-| F253 | Text-based editing (L) | Partial | Word cuts and sentence reordering inside a selected shot. Multi-source transcript editing remains open. |
-| F254 | Paper edit (L) | Open |  |
-| F255 | Retake finder (L/C) | Open |  |
+| F253 | Text-based editing (L) | Implemented | Cut timed words and reorder passages across indexed media. A new timeline contains editable source cuts. The selected-clip speech editor still supports in-place cuts. |
+| F254 | Paper edit (L) | Implemented | Pick and audition transcript passages from multiple audio and video sources, order them, and assemble a new timeline. |
+| F255 | Retake finder (L/C) | Implemented | Group repeated or near-matching transcript lines across indexed sources. Suggestions favor fewer fillers and repeats. Review and choose individual takes. |
 | F256 | Scene and shot detection (L) | Implemented | Detect and preview local source cuts, split at selected boundaries and optionally save reusable shots to a media bin. |
-| F257 | Talking-head tightener (L) | Partial | In-shot pause and filler cleanup. Combined automatic talking-head assembly remains open. |
+| F257 | Talking-head tightener (L) | Implemented | Run Tighten talking head on a selected video clip. The local pause scan retains breathing room and applies ripple cuts with subtle alternating punch-ins in one undoable edit. |
 | F258 | Long-to-shorts (C) | Open |  |
-| F259 | Auto-assemble to music (L) | Open |  |
-| F260 | Script-to-rough-cut (L/C) | Open |  |
+| F259 | Auto-assemble to music (L) | Implemented | Select a soundtrack with detected beats and B-roll. Review the beat-aligned cut list, then create an editable timeline that rotates footage and uses successive source ranges. |
+| F260 | Script-to-rough-cut (L/C) | Implemented | Match typed script lines to indexed source passages, including consecutive cues. Review the matches and add them in script order. Lines without a match are shown explicitly. |
 | F261 | Chapter generator (L/C) | Implemented | Generate chapter titles and markers from indexed speech or subtitle cues using gaps and changes in vocabulary. Review names and spacing before applying. |
 | F262 | Active-speaker multicam (L/G) | Open |  |
 | F263 | Batch dead-air trim (L) | Implemented | Scan selected clips or the active timeline for silent heads and tails, preview the trim count and apply one undoable edit. |

@@ -602,7 +602,8 @@ export function pasteClipAttributes(target: Clip, source: Clip, groups: Readonly
   return next;
 }
 
-export function removeRippleRanges(project: Project, ranges: EditRange[], target: Clip): Project {
+export function removeRippleRanges(project: Project, ranges: EditRange[], target: Clip,
+  mapTargetPiece?: (piece: Clip, index: number) => Clip): Project {
   const frame = 1 / project.fps;
   const epsilon = 0.00001;
   const ordered = ranges.map(({ start, end }) => ({
@@ -657,7 +658,7 @@ export function removeRippleRanges(project: Project, ranges: EditRange[], target
         piece.label = words.slice(0, 80);
       }
       if (clip.wordTiming?.length && clip.text && !piece.wordTiming?.length) return;
-      pieces.push(piece);
+      pieces.push(clip.id === target.id && mapTargetPiece ? mapTargetPiece(piece, pieces.length) : piece);
     }
     let cursor = clip.start;
     for (let i = index; i < cuts.length && cuts[i].start < end - epsilon; i++) {
