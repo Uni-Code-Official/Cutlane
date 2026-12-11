@@ -201,7 +201,17 @@ try {
     assert.ok(recipe && validRecipe(kind, recipe), `Expected valid offline bundledRecipe for ${kind}/${id}`);
   }
 
-  console.log("Workspace, folder navigation, offline presets, and multi-draft checks passed.");
+  // PR #4 review #1: Keyframe/envelope collision resolution preserves occupied keys during drags
+  const { resolveUnoccupiedKeyTime } = await vite.ssrLoadModule("/src/transform-curves.ts");
+  const { roundTime } = await vite.ssrLoadModule("/src/model.ts");
+  const occupied = [5, 8];
+  const onCollision = resolveUnoccupiedKeyTime(occupied, 5, 30, 10, (t) => roundTime(t, 30));
+  assert.ok(onCollision !== undefined && Math.abs(onCollision - 5) > 0.01 && !occupied.includes(onCollision),
+    `Colliding drag timestamp must snap away from occupied keyframe 5s: ${onCollision}`);
+  const pastCollision = resolveUnoccupiedKeyTime(occupied, 6, 30, 10, (t) => roundTime(t, 30));
+  assert.equal(pastCollision, 6, "Unoccupied release timestamp 6s stays exact");
+
+  console.log("Workspace, folder navigation, offline presets, keyframe drag safety, and multi-draft checks passed.");
 } finally {
   await vite.close();
 }

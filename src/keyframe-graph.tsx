@@ -1,7 +1,7 @@
 import { useRef, useState } from "react";
 import { clamp, keyChannels, poseAt, roundTime, type Clip, type Key, type KeyChannel } from "./model";
 import { Select } from "./select";
-import type { CurveHandles } from "./transform-curves";
+import { resolveUnoccupiedKeyTime, type CurveHandles } from "./transform-curves";
 
 const channels: Record<KeyChannel, { name: string; min: number; max: number }> = {
   x: { name: "Position X", min: -150, max: 150 },
@@ -17,7 +17,13 @@ export function KeyframeGraph({ clip, fps, playhead, seek, change }: {
   const [channel, setChannel] = useState<KeyChannel>("x");
   const [requested, setRequested] = useState<number>();
   const [error, setError] = useState("");
-  const [dragState, setDragState] = useState<{ kind: "key"; originAt: number } | { kind: "handle"; handle: 0 | 1 } | null>(null);
+  const [dragState, setDragState] = useState<{
+    kind: "key";
+    baseKeys: Key[];
+    originAt: number;
+    originCurves?: Key["curves"];
+    occupiedAts: number[];
+  } | { kind: "handle"; handle: 0 | 1 } | null>(null);
   const svgRef = useRef<SVGSVGElement>(null);
   const config = channels[channel];
   const points = clip.keys.filter((key) => typeof key[channel] === "number");
@@ -51,11 +57,17 @@ export function KeyframeGraph({ clip, fps, playhead, seek, change }: {
       delete curves[channel];
       return { ...key, [channel]: undefined, curves: Object.keys(curves).length ? curves : undefined };
     }).filter((key) => keyChannels.some((name) => typeof key[name] === "number"));
-    const target = keys.find((key) => key.at === at);
-    const updated = { ...target, at, [channel]: clamp(value, config.min, config.max),
+    const isMoving = original !== undefined && Math.abs(at - original) > 0.000001;
+    const occupied = keys.filter((key) => typeof key[channel] === "number").map((key) => key.at);
+    const targetAt = isMoving
+      ? resolveUnoccupiedKeyTime(occupied, at, fps, clip.length, (t) => roundTime(t, fps))
+      : at;
+    if (targetAt === undefined) return;
+    const target = keys.find((key) => Math.abs(key.at - targetAt) <= 0.000001);
+    const updated = { ...target, at: targetAt, [channel]: clamp(value, config.min, config.max),
       curves: curve ? { ...target?.curves, [channel]: curve } : target?.curves };
-    change([...keys.filter((key) => key.at !== at), updated].sort((a, b) => a.at - b.at));
-    setRequested(at);
+    change([...keys.filter((key) => Math.abs(key.at - targetAt) > 0.000001), updated].sort((a, b) => a.at - b.at));
+    setRequested(targetAt);
   }
 
   function remove() {
@@ -96,12 +108,30 @@ export function KeyframeGraph({ clip, fps, playhead, seek, change }: {
         const pos = pointerToSvg(event.clientX, event.clientY);
         if (!pos) return;
         if (dragState.kind === "key") {
-          const nextAt = atFromSvgX(pos.sx);
-          const nextVal = valueFromSvgY(pos.sy);
-          const existing = points.find((p) => p.at === dragState.originAt);
-          update(nextAt, nextVal, dragState.originAt, existing?.curves?.[channel]);
-          dragState.originAt = nextAt;
-          seek(clip.start + nextAt);
+          const desiredAt = atFromSvgX(pos.sx);
+          const safeAt = resolveUnoccupiedKeyTime(
+            dragState.occupiedAts,
+            desiredAt,
+            fps,
+            clip.length,
+            (t) => roundTime(t, fps),
+          );
+          if (safeAt === undefined) return;
+          const nextVal = clamp(valueFromSvgY(pos.sy), config.min, config.max);
+          const host = dragState.baseKeys.find((entry) => Math.abs(entry.at - safeAt) <= 0.000001);
+          const curveHandle = dragState.originCurves?.[channel];
+          const updated: Key = {
+            ...host,
+            at: safeAt,
+            [channel]: nextVal,
+            curves: curveHandle ? { ...host?.curves, [channel]: curveHandle } : host?.curves,
+          };
+          change([
+            ...dragState.baseKeys.filter((entry) => Math.abs(entry.at - safeAt) > 0.000001),
+            updated,
+          ].sort((a, b) => a.at - b.at));
+          setRequested(safeAt);
+          seek(clip.start + safeAt);
         } else if (selected && Math.abs(endValue - startValue) > 0.0001) {
           const valAtPos = low + ((150 - pos.sy) / 130) * safeSpan;
           const norm = clamp((valAtPos - startValue) / (endValue - startValue), 0, 1);
@@ -151,8 +181,22 @@ export function KeyframeGraph({ clip, fps, playhead, seek, change }: {
             event.stopPropagation();
             setRequested(point.at);
             seek(clip.start + point.at);
+            const baseKeys = clip.keys
+              .map((item): Key => {
+                if (Math.abs(item.at - point.at) > 0.000001) return item;
+                const curves = { ...item.curves };
+                delete curves[channel];
+                return { ...item, [channel]: undefined, curves: Object.keys(curves).length ? curves : undefined };
+              })
+              .filter((item) => keyChannels.some((name) => typeof item[name] === "number"));
             svgRef.current?.setPointerCapture(event.pointerId);
-            setDragState({ kind: "key", originAt: point.at });
+            setDragState({
+              kind: "key",
+              baseKeys,
+              originAt: point.at,
+              originCurves: point.curves,
+              occupiedAts: points.filter((p) => Math.abs(p.at - point.at) > 0.000001).map((p) => p.at),
+            });
           }}
         />
       ))}

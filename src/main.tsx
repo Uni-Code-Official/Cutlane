@@ -71,7 +71,7 @@ import { Select } from "./select";
 import { mergeTranscript, transcriptEntries } from "./timeline-index";
 import { EditorSearch, type SearchEntry } from "./editor-search";
 import { PlayheadTimecode, ProjectStart } from "./editor-dialogs";
-import { SourceViewer, type SourceEdit, type SourcePlaybackControl } from "./source-viewer";
+import { SourceViewer, type SourceEdit, type SourcePlaybackControl, type SourceSession } from "./source-viewer";
 import { ChapterDraft, insertChapters } from "./chapter-draft";
 import { SubtitleEditor } from "./subtitle-editor";
 import { CaptionFormatting, ReviewMarkers, SubtitleCheck } from "./review-tools";
@@ -216,6 +216,7 @@ import {
   Maximize2,
   Minimize2,
   Minus,
+  MonitorPlay,
   Move,
   Music2,
   Palette,
@@ -1541,6 +1542,7 @@ function App() {
   const [viewerMode, setViewerMode] = useState<"program" | "source">("program");
   const sourceEdit = useRef<SourceEdit>(null);
   const sourcePlaybackRef = useRef<SourcePlaybackControl>(null);
+  const sourceSessionsRef = useRef<Record<string, SourceSession>>({});
   const voiceStart = useRef(0);
   const captureKind = useRef<CaptureKind>("microphone");
   const [mediaFilter, setMediaFilter] = useState("all");
@@ -2191,6 +2193,7 @@ function App() {
     setWorkspaceTabs((items) => items.filter((item) => timelineKey(item) !== key));
   }
   function switchTimeline(target: TimelineAddress) {
+    sourceSessionsRef.current = {};
     setSource(undefined);
     setViewerMode("program");
     audioPreviewHub.pause();
@@ -3586,6 +3589,9 @@ function App() {
           : asset.initialRange?.start;
     audioPreviewHub.pause();
     setPlaying(false);
+    if (seekAt !== undefined || from !== undefined) {
+      delete sourceSessionsRef.current[asset.id];
+    }
     setSource({ asset: asset.id, clip: from?.id, jump: jumpTime === undefined ? undefined : { time: jumpTime } });
     setViewerMode("source");
   }
@@ -5670,6 +5676,7 @@ function App() {
   }
   function shuttle(direction: -1 | 1) {
     if (!duration) return;
+    if (showingSource) setViewerMode("program");
     if (direction > 0) resumePreviewAudio();
     transitionPreviewEnd.current = null;
     const at = position.current;
@@ -5691,6 +5698,7 @@ function App() {
   function togglePlay() {
     transitionPreviewEnd.current = null;
     if (duration <= 0) return;
+    if (!playing && showingSource) setViewerMode("program");
     if (!playing) resumePreviewAudio();
     if (
       !playing &&
@@ -5705,6 +5713,27 @@ function App() {
       setTime(0);
     }
     setPlaying(!playing);
+  }
+  function handleTransportPlay() {
+    if (showingSource && sourceAsset?.kind !== "image") {
+      sourcePlaybackRef.current?.togglePlay();
+      return;
+    }
+    togglePlay();
+  }
+  function handleTransportShuttle(direction: -1 | 1) {
+    if (showingSource && sourceAsset?.kind !== "image") {
+      sourcePlaybackRef.current?.shuttle(direction);
+      return;
+    }
+    shuttle(direction);
+  }
+  function handleTransportStop() {
+    if (showingSource && sourceAsset?.kind !== "image") {
+      sourcePlaybackRef.current?.pause();
+      return;
+    }
+    setPlaying(false);
   }
   function togglePreviewColorPicker() {
     if (pickingChroma) {
@@ -6326,10 +6355,10 @@ function App() {
   }
   function shortcutActions(): Record<keyof KeyMap, () => void> {
     return {
-    play: togglePlay,
-    shuttleBack: () => shuttle(-1),
-    shuttleStop: () => setPlaying(false),
-    shuttleForward: () => shuttle(1),
+    play: handleTransportPlay,
+    shuttleBack: () => handleTransportShuttle(-1),
+    shuttleStop: handleTransportStop,
+    shuttleForward: () => handleTransportShuttle(1),
     sourceInsert: () => editSource("insert"),
     sourceOverwrite: () => editSource("overwrite"),
     cut: cutSelection,
@@ -6577,8 +6606,7 @@ function App() {
       setFileMenu(false);
       setTrackMenu(false);
       setContext(undefined);
-      if (showingSource) sourcePlaybackRef.current?.togglePlay();
-      else togglePlay();
+      handleTransportPlay();
     }
     function playbackKeyUp(event: KeyboardEvent) {
       if (!shouldHandleSpaceAsPlay(event)) return;
@@ -7259,8 +7287,14 @@ function App() {
                                   if (!drag.preventDragClick())
                                     setMediaSelected(a.id);
                                 }}
+                                onKeyDown={(event) => {
+                                  if (event.key === "Enter") {
+                                    event.preventDefault();
+                                    showSource(a);
+                                  }
+                                }}
                                 onDoubleClick={() => showSource(a)}
-                                title={`${a.name} · Double-click to preview · Alt-drag to replace a timeline clip`}
+                                title={`${a.name} · Double-click or press Enter to preview · Alt-drag to replace a timeline clip`}
                               >
                                 {a.kind === "audio" ? (
                                   <AudioCardWavePreview
@@ -7297,12 +7331,21 @@ function App() {
                                   {mediaList && <small className="muted">{mediaMetadata(a, project.fps)}</small>}
                                   {missingMedia.has(a.path) && <small className="offline-label">Missing file</small>}
                                 </span>
-                                <IconButton
-                                  label={`Add ${a.name} to timeline`}
-                                  onClick={() => addAsset(a.id)}
-                                >
-                                  <Plus />
-                                </IconButton>
+                                <div className="asset-meta-actions">
+                                  <IconButton
+                                    label="Open source viewer"
+                                    shortcut="Enter"
+                                    onClick={() => showSource(a)}
+                                  >
+                                    <MonitorPlay />
+                                  </IconButton>
+                                  <IconButton
+                                    label={`Add ${a.name} to timeline`}
+                                    onClick={() => addAsset(a.id)}
+                                  >
+                                    <Plus />
+                                  </IconButton>
+                                </div>
                               </div>
                             </article>
                           ))}
@@ -7527,6 +7570,9 @@ function App() {
                           className={!showingSource ? "is-active" : ""}
                           onClick={() => {
                             sourcePlaybackRef.current?.pause();
+                            setSource((currentSource) =>
+                              currentSource?.jump ? { asset: currentSource.asset, clip: currentSource.clip } : currentSource,
+                            );
                             setViewerMode("program");
                           }}
                         >
@@ -7552,6 +7598,7 @@ function App() {
                           title="Close source preview"
                           onClick={() => {
                             sourcePlaybackRef.current?.pause();
+                            delete sourceSessionsRef.current[sourceAsset.id];
                             setSource(undefined);
                             setViewerMode("program");
                           }}
@@ -7620,10 +7667,15 @@ function App() {
                   editRef={sourceEdit}
                   playbackRef={sourcePlaybackRef}
                   jump={source?.jump}
+                  initialSession={sourceSessionsRef.current[sourceAsset.id]}
+                  onSessionChange={(session) => {
+                    sourceSessionsRef.current[sourceAsset.id] = session;
+                  }}
                   playing={playing}
                   pauseProgram={() => setPlaying(false)}
                   close={() => {
                     sourcePlaybackRef.current?.pause();
+                    delete sourceSessionsRef.current[sourceAsset.id];
                     setSource(undefined);
                     setViewerMode("program");
                   }}

@@ -14,12 +14,21 @@ import { mediaUrl } from "./desktop";
 import { clamp, roundTime, timecode, type Asset, type EditRange, type SourceSubclip, type Track } from "./model";
 
 export type SourceEdit = (mode: "insert" | "overwrite") => boolean;
-export type SourcePlaybackControl = { togglePlay: () => void; pause: () => void; step: (delta: -1 | 1) => void };
+export type SourceSession = { current: number; markIn?: number; markOut?: number };
+export type SourcePlaybackControl = {
+  togglePlay: () => void;
+  pause: () => void;
+  shuttle: (direction: -1 | 1) => void;
+  step: (delta: -1 | 1) => void;
+  isPlayable: boolean;
+};
 
 export function SourceViewer({
   asset,
   fps,
   jump,
+  initialSession,
+  onSessionChange,
   playing,
   pauseProgram,
   add,
@@ -42,6 +51,8 @@ export function SourceViewer({
   previewPath: string;
   onPreviewError?: (asset: Asset, path: string) => void;
   jump?: { time: number };
+  initialSession?: SourceSession;
+  onSessionChange?: (session: SourceSession) => void;
   playing: boolean;
   pauseProgram: () => void;
   close?: () => void;
@@ -66,11 +77,12 @@ export function SourceViewer({
 }) {
   const media = useRef<HTMLMediaElement | null>(null);
   const stageRef = useRef<HTMLDivElement>(null);
-  const [current, setCurrent] = useState(0);
+  const [current, setCurrent] = useState(() => jump?.time ?? initialSession?.current ?? 0);
   const [measuredDuration, setMeasuredDuration] = useState(0);
   const [sourcePlaying, setSourcePlaying] = useState(false);
-  const [markIn, setIn] = useState(asset.initialRange?.start);
-  const [markOut, setOut] = useState(asset.initialRange?.end);
+  const [markIn, setIn] = useState(() => asset.initialRange?.start ?? initialSession?.markIn);
+  const [markOut, setOut] = useState(() => asset.initialRange?.end ?? initialSession?.markOut);
+  const pendingRestoreTime = useRef<number | undefined>(jump?.time ?? initialSession?.current);
   const [unavailable, setUnavailable] = useState(false);
   const [targetId, setTargetId] = useState("");
   const [audioId, setAudioId] = useState("");
@@ -125,13 +137,39 @@ export function SourceViewer({
   useImperativeHandle(
     playbackRef,
     () => ({
+      isPlayable: asset.kind !== "image",
       togglePlay: toggleSourcePlay,
-      pause: () => media.current?.pause(),
+      pause: () => {
+        if (media.current) {
+          media.current.playbackRate = 1;
+          media.current.pause();
+        }
+      },
+      shuttle: (direction) => {
+        const el = media.current;
+        if (!el || unavailable || !url || asset.kind === "image") return;
+        pauseProgram();
+        if (direction > 0) {
+          const nextRate = el.paused ? 1 : Math.min(4, (el.playbackRate || 1) * 2);
+          el.playbackRate = nextRate;
+          if (el.paused) void el.play().catch(() => setSourcePlaying(false));
+        } else {
+          el.pause();
+          el.playbackRate = 1;
+          seek(current - 1 / frameRate);
+        }
+      },
       step: (delta) => seek(current + delta / frameRate),
     }),
-    [current, frameRate, unavailable, url, markIn],
+    [asset.kind, current, frameRate, unavailable, url, markIn],
   );
 
+  const onSessionChangeRef = useRef(onSessionChange);
+  onSessionChangeRef.current = onSessionChange;
+
+  useEffect(() => {
+    onSessionChangeRef.current?.({ current, markIn, markOut });
+  }, [asset.id, current, markIn, markOut]);
   useEffect(() => {
     if (jump) seek(jump.time);
   }, [jump]);
@@ -143,7 +181,13 @@ export function SourceViewer({
     onLoadedMetadata: (event: React.SyntheticEvent<HTMLMediaElement>) => {
       const dur = event.currentTarget.duration;
       if (Number.isFinite(dur) && dur > 0) setMeasuredDuration(dur);
-      if (jump) seek(jump.time);
+      const restoreAt = jump?.time ?? pendingRestoreTime.current;
+      pendingRestoreTime.current = undefined;
+      if (restoreAt !== undefined) {
+        const bounded = clamp(restoreAt, 0, Math.max(dur || asset.duration, 0));
+        event.currentTarget.currentTime = bounded;
+        setCurrent(bounded);
+      }
     },
     onTimeUpdate: (event: React.SyntheticEvent<HTMLMediaElement>) => {
       const next = event.currentTarget.currentTime;
