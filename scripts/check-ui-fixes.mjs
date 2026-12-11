@@ -211,7 +211,26 @@ try {
   const pastCollision = resolveUnoccupiedKeyTime(occupied, 6, 30, 10, (t) => roundTime(t, 30));
   assert.equal(pastCollision, 6, "Unoccupied release timestamp 6s stays exact");
 
-  console.log("Workspace, folder navigation, offline presets, keyframe drag safety, and multi-draft checks passed.");
+  // PR #4 review follow-up: Saved shot initialRange vs active session marks (edited or cleared)
+  const { initialSourceSession } = await vite.ssrLoadModule("/src/source-viewer.tsx");
+  const shotAsset = { initialRange: { start: 10, end: 20 } };
+  assert.deepEqual(
+    initialSourceSession(shotAsset, { time: 10 }, undefined),
+    { current: 10, markIn: 10, markOut: 20 },
+    "First open uses saved shot initialRange",
+  );
+  assert.deepEqual(
+    initialSourceSession(shotAsset, undefined, { current: 14, markIn: 12, markOut: 14 }),
+    { current: 14, markIn: 12, markOut: 14 },
+    "Returning to shot restores edited marks over initialRange",
+  );
+  assert.deepEqual(
+    initialSourceSession(shotAsset, undefined, { current: 14, markIn: undefined, markOut: undefined }),
+    { current: 14, markIn: undefined, markOut: undefined },
+    "Returning to shot preserves explicitly cleared marks",
+  );
+
+  console.log("Workspace, folder navigation, offline presets, keyframe drag safety, saved shots, and multi-draft checks passed.");
 } finally {
   await vite.close();
 }

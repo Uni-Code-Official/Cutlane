@@ -23,6 +23,19 @@ export type SourcePlaybackControl = {
   isPlayable: boolean;
 };
 
+/** Resolve Source playhead and In/Out marks, letting an active session override initialRange including cleared marks. */
+export function initialSourceSession(
+  asset: Pick<Asset, "initialRange">,
+  jump?: { time: number },
+  saved?: SourceSession,
+): SourceSession {
+  return {
+    current: jump?.time ?? saved?.current ?? 0,
+    markIn: saved ? saved.markIn : asset.initialRange?.start,
+    markOut: saved ? saved.markOut : asset.initialRange?.end,
+  };
+}
+
 export function SourceViewer({
   asset,
   fps,
@@ -77,12 +90,13 @@ export function SourceViewer({
 }) {
   const media = useRef<HTMLMediaElement | null>(null);
   const stageRef = useRef<HTMLDivElement>(null);
-  const [current, setCurrent] = useState(() => jump?.time ?? initialSession?.current ?? 0);
+  const initialState = initialSourceSession(asset, jump, initialSession);
+  const [current, setCurrent] = useState(initialState.current);
   const [measuredDuration, setMeasuredDuration] = useState(0);
   const [sourcePlaying, setSourcePlaying] = useState(false);
-  const [markIn, setIn] = useState(() => asset.initialRange?.start ?? initialSession?.markIn);
-  const [markOut, setOut] = useState(() => asset.initialRange?.end ?? initialSession?.markOut);
-  const pendingRestoreTime = useRef<number | undefined>(jump?.time ?? initialSession?.current);
+  const [markIn, setIn] = useState(initialState.markIn);
+  const [markOut, setOut] = useState(initialState.markOut);
+  const pendingRestoreTime = useRef<number | undefined>(initialState.current);
   const [unavailable, setUnavailable] = useState(false);
   const [targetId, setTargetId] = useState("");
   const [audioId, setAudioId] = useState("");

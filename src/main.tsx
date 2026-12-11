@@ -3581,12 +3581,15 @@ function App() {
   function showSource(asset: Asset, from?: Clip, seekAt?: number) {
     setMediaSelected(asset.id);
     const offset = from ? clamp(position.current - from.start, 0, Math.max(0, from.length - 1 / project.fps)) : 0;
+    const existingSession = seekAt === undefined && from === undefined ? sourceSessionsRef.current[asset.id] : undefined;
     const jumpTime =
       seekAt !== undefined
         ? clamp(seekAt, 0, Math.max(0, asset.duration))
         : from
           ? from.source + offset * from.rate
-          : asset.initialRange?.start;
+          : existingSession
+            ? undefined
+            : asset.initialRange?.start;
     audioPreviewHub.pause();
     setPlaying(false);
     if (seekAt !== undefined || from !== undefined) {
@@ -7684,7 +7687,8 @@ function App() {
                     setViewerMode("program");
                   } : undefined}
                   add={(range) => {
-                    addAsset(sourceAsset.id, undefined, undefined, undefined, false, range);
+                    const effectiveRange = range ?? (sourceAsset.initialRange ? { start: 0, end: sourceAsset.duration } : undefined);
+                    addAsset(sourceAsset.id, undefined, undefined, undefined, false, effectiveRange);
                     setViewerMode("program");
                   }}
                   tracks={project.tracks.filter((track) => track.kind === (sourceAsset.kind === "audio" ? "audio" : "video") && !track.locked)}
@@ -7705,7 +7709,10 @@ function App() {
                   } : undefined}
                   audioTracks={sourceAsset.kind === "video" && sourceAsset.audio
                     ? project.tracks.filter((track) => track.kind === "audio" && !track.locked) : []}
-                  edit={(track, mode, range, patch, channel) => placeSource(sourceAsset, track, mode, range, patch, channel)}
+                  edit={(track, mode, range, patch, channel) => {
+                    const effectiveRange = range ?? (sourceAsset.initialRange ? { start: 0, end: sourceAsset.duration } : undefined);
+                    placeSource(sourceAsset, track, mode, effectiveRange, patch, channel);
+                  }}
                   drag={(event, range) => drag.begin(event, { kind: "media", id: sourceAsset.id, label: sourceAsset.name, range })}
                   ignoreClick={drag.preventDragClick}
                 />
