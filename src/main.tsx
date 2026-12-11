@@ -9444,6 +9444,7 @@ function App() {
                   start={io.desktop ? indexSourceSpeech : undefined} stop={() => speechIndexId && stopJob(speechIndexId)}
                   jump={(asset, at) => {
                     setPlaying(false);
+                    audioPreviewHub.pause();
                     showSource(asset, undefined, at);
                     setDialog(null);
                   }} />

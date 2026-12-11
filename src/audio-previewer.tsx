@@ -39,6 +39,7 @@ class SharedAudioPreviewController {
   private duration = 0;
   private playing = false;
   private rangeEnd: number | undefined;
+  private pendingSeek: number | null = null;
   private listeners = new Set<AudioHubListener>();
 
   subscribe(listener: AudioHubListener) {
@@ -78,7 +79,12 @@ class SharedAudioPreviewController {
       return;
     }
     this.rangeEnd = stopAt;
-    this.audio.currentTime = clamped;
+    if (this.audio.readyState >= 1) {
+      this.pendingSeek = null;
+      this.audio.currentTime = clamped;
+    } else {
+      this.pendingSeek = clamped;
+    }
     this.currentTime = clamped;
     if (autoplay) {
       void this.audio.play().catch(() => {
@@ -97,8 +103,14 @@ class SharedAudioPreviewController {
       if (this.playing) {
         this.pause();
       } else {
-        if (stopAt !== undefined && (this.audio.currentTime >= stopAt - 0.04 || this.audio.currentTime < startAt)) {
+        if (
+          this.pendingSeek === null &&
+          this.audio.readyState >= 1 &&
+          stopAt !== undefined &&
+          (this.audio.currentTime >= stopAt - 0.04 || this.audio.currentTime < startAt)
+        ) {
           this.audio.currentTime = Math.max(0, startAt);
+          this.currentTime = this.audio.currentTime;
         }
         void this.audio.play().catch(() => {
           this.playing = false;
@@ -122,7 +134,8 @@ class SharedAudioPreviewController {
     element.preload = "metadata";
     this.audio = element;
     this.activeId = assetId;
-    this.currentTime = Math.max(0, startAt);
+    this.pendingSeek = Math.max(0, startAt);
+    this.currentTime = this.pendingSeek;
     this.duration = 0;
     this.playing = autoplay;
     this.rangeEnd = stopAt;
@@ -130,14 +143,17 @@ class SharedAudioPreviewController {
     element.addEventListener("loadedmetadata", () => {
       if (this.audio !== element) return;
       this.duration = Number.isFinite(element.duration) ? element.duration : 0;
-      if (startAt > 0 && element.duration > 0) {
-        element.currentTime = Math.min(startAt, element.duration);
+      const target = this.pendingSeek;
+      this.pendingSeek = null;
+      if (target !== null && target > 0 && Number.isFinite(element.duration) && element.duration > 0) {
+        element.currentTime = Math.min(target, element.duration);
         this.currentTime = element.currentTime;
       }
       this.emit();
     });
     element.addEventListener("timeupdate", () => {
       if (this.audio !== element) return;
+      if (this.pendingSeek !== null || element.readyState < 1) return;
       this.currentTime = element.currentTime;
       if (this.rangeEnd !== undefined && this.currentTime >= this.rangeEnd) {
         element.pause();
