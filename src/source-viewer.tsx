@@ -36,6 +36,15 @@ export function initialSourceSession(
   };
 }
 
+/** Resolve explicit Source range or full source span when saved-shot marks were cleared inside SourceViewer. */
+export function effectiveSourceRange(
+  asset: Pick<Asset, "duration" | "initialRange">,
+  range?: EditRange,
+): EditRange | undefined {
+  if (range) return range;
+  return asset.initialRange && asset.duration > 0 ? { start: 0, end: asset.duration } : undefined;
+}
+
 export function SourceViewer({
   asset,
   fps,

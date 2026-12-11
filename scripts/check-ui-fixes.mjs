@@ -212,8 +212,8 @@ try {
   assert.equal(pastCollision, 6, "Unoccupied release timestamp 6s stays exact");
 
   // PR #4 review follow-up: Saved shot initialRange vs active session marks (edited or cleared)
-  const { initialSourceSession } = await vite.ssrLoadModule("/src/source-viewer.tsx");
-  const shotAsset = { initialRange: { start: 10, end: 20 } };
+  const { effectiveSourceRange, initialSourceSession } = await vite.ssrLoadModule("/src/source-viewer.tsx");
+  const shotAsset = { duration: 66, initialRange: { start: 10, end: 20 } };
   assert.deepEqual(
     initialSourceSession(shotAsset, { time: 10 }, undefined),
     { current: 10, markIn: 10, markOut: 20 },
@@ -228,6 +228,16 @@ try {
     initialSourceSession(shotAsset, undefined, { current: 14, markIn: undefined, markOut: undefined }),
     { current: 14, markIn: undefined, markOut: undefined },
     "Returning to shot preserves explicitly cleared marks",
+  );
+  assert.deepEqual(
+    effectiveSourceRange(shotAsset, undefined),
+    { start: 0, end: 66 },
+    "Cleared Source range resolves to full source span consistently for Add, Edit, and drag",
+  );
+  assert.deepEqual(
+    effectiveSourceRange(shotAsset, { start: 12, end: 14 }),
+    { start: 12, end: 14 },
+    "Explicit Source range passes through unchanged",
   );
 
   console.log("Workspace, folder navigation, offline presets, keyframe drag safety, saved shots, and multi-draft checks passed.");

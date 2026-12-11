@@ -164,7 +164,7 @@ export function Timeline({
       event.preventDefault();
       const anchor = Math.max(
         0,
-        event.clientX - element.getBoundingClientRect().left - 132,
+        event.clientX - element.getBoundingClientRect().left - 168,
       );
       const baseScroll = nextScroll.current ?? element.scrollLeft;
       const delta = event.deltaY * (event.deltaMode === 1 ? 16 : 1);
@@ -546,7 +546,7 @@ export function Timeline({
         className="timeline-grid"
         style={
           {
-            width: width + 132,
+            width: width + 168,
             "--tick": `${tick * pps}px`,
           } as React.CSSProperties
         }
@@ -763,12 +763,12 @@ export function Timeline({
           <span>Drop here to add a track</span>
         </div>
         {current * pps >= scroll.left - 0.001 && (
-          <div className={`playhead ${current === 0 ? "at-start" : ""}`} style={{ left: 132 + Math.max(0, current) * pps }}>
+          <div className={`playhead ${current === 0 ? "at-start" : ""}`} style={{ left: 168 + Math.max(0, current) * pps }}>
             <span>{timecode(current, project.fps)}</span>
           </div>
         )}
         {snapAt !== null && (
-          <div className="snap-guide" style={{ left: 132 + snapAt * pps }} />
+          <div className="snap-guide" style={{ left: 168 + snapAt * pps }} />
         )}
       </div>
       {marquee && createPortal(<div className="timeline-marquee" style={marquee} aria-hidden="true" />, document.body)}

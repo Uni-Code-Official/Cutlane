@@ -71,7 +71,7 @@ import { Select } from "./select";
 import { mergeTranscript, transcriptEntries } from "./timeline-index";
 import { EditorSearch, type SearchEntry } from "./editor-search";
 import { PlayheadTimecode, ProjectStart } from "./editor-dialogs";
-import { SourceViewer, type SourceEdit, type SourcePlaybackControl, type SourceSession } from "./source-viewer";
+import { effectiveSourceRange, SourceViewer, type SourceEdit, type SourcePlaybackControl, type SourceSession } from "./source-viewer";
 import { ChapterDraft, insertChapters } from "./chapter-draft";
 import { SubtitleEditor } from "./subtitle-editor";
 import { CaptionFormatting, ReviewMarkers, SubtitleCheck } from "./review-tools";
@@ -3647,7 +3647,7 @@ function App() {
     if (!scroller) return;
     const x = Math.max(0, at * pps);
     if (x < scroller.scrollLeft || x > scroller.scrollLeft + scroller.clientWidth - 160)
-      scroller.scrollLeft = Math.max(0, x - (scroller.clientWidth - 132) / 2);
+      scroller.scrollLeft = Math.max(0, x - (scroller.clientWidth - 168) / 2);
   }
 
   function applyMarkedEdit(extract: boolean) {
@@ -4242,7 +4242,7 @@ function App() {
     if (!timeline) return;
     const rawTime = Math.max(
       0,
-      (target.x - timeline.getBoundingClientRect().left + timeline.scrollLeft - 132) / pps,
+      (target.x - timeline.getBoundingClientRect().left + timeline.scrollLeft - 168) / pps,
     );
     const at = roundTime(rawTime, project.fps);
     const lane = project.tracks.find((track) => track.id === target.track);
@@ -7687,8 +7687,7 @@ function App() {
                     setViewerMode("program");
                   } : undefined}
                   add={(range) => {
-                    const effectiveRange = range ?? (sourceAsset.initialRange ? { start: 0, end: sourceAsset.duration } : undefined);
-                    addAsset(sourceAsset.id, undefined, undefined, undefined, false, effectiveRange);
+                    addAsset(sourceAsset.id, undefined, undefined, undefined, false, effectiveSourceRange(sourceAsset, range));
                     setViewerMode("program");
                   }}
                   tracks={project.tracks.filter((track) => track.kind === (sourceAsset.kind === "audio" ? "audio" : "video") && !track.locked)}
@@ -7709,11 +7708,15 @@ function App() {
                   } : undefined}
                   audioTracks={sourceAsset.kind === "video" && sourceAsset.audio
                     ? project.tracks.filter((track) => track.kind === "audio" && !track.locked) : []}
-                  edit={(track, mode, range, patch, channel) => {
-                    const effectiveRange = range ?? (sourceAsset.initialRange ? { start: 0, end: sourceAsset.duration } : undefined);
-                    placeSource(sourceAsset, track, mode, effectiveRange, patch, channel);
-                  }}
-                  drag={(event, range) => drag.begin(event, { kind: "media", id: sourceAsset.id, label: sourceAsset.name, range })}
+                  edit={(track, mode, range, patch, channel) =>
+                    placeSource(sourceAsset, track, mode, effectiveSourceRange(sourceAsset, range), patch, channel)}
+                  drag={(event, range) =>
+                    drag.begin(event, {
+                      kind: "media",
+                      id: sourceAsset.id,
+                      label: sourceAsset.name,
+                      range: effectiveSourceRange(sourceAsset, range),
+                    })}
                   ignoreClick={drag.preventDragClick}
                 />
               ) : (
