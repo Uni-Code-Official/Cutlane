@@ -95,7 +95,8 @@ fn correction_samples(input: &mut impl Read, radius: isize, aspect: f64) -> Resu
     while input.read(&mut next[..1]).map_err(str_error)? != 0 {
         input.read_exact(&mut next[1..]).map_err(str_error)?;
         estimated = match measured_delta(&old, &next, radius) {
-            Some(delta) => (estimated * 0.83 + delta * aspect).clamp(-0.18, 0.18),
+            // FFmpeg's shear samples the source at x + shx*y. Cancel the measured motion.
+            Some(delta) => (estimated * 0.83 - delta * aspect).clamp(-0.18, 0.18),
             None => estimated * 0.6,
         };
         corrections.push(estimated);
@@ -198,6 +199,10 @@ mod tests {
         }
         let delta = measured_delta(&texture, &skewed, 6).unwrap();
         assert!((delta + 4.0 / 42.0).abs() < 0.01);
+        let frames = [texture.as_slice(), skewed.as_slice()].concat();
+        let correction = correction_samples(&mut frames.as_slice(), 6, 1.0).unwrap();
+        assert_eq!(correction.len(), 2);
+        assert!((correction[1] + delta).abs() < 1e-6);
         assert!(measured_delta(&[0; WIDTH * HEIGHT], &[255; WIDTH * HEIGHT], 6).is_none());
     }
 }
