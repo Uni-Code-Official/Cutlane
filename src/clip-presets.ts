@@ -116,7 +116,7 @@ export function parseClipPreset(value: unknown): ClipPreset {
         Object.entries(inputs).every(([key, input]) => id(key) && key !== "constructor" && validFrameInput(input))) ||
       !optional(style.motions, (motions) => array(motions, 200, (motion) => isRecord(motion) && id(motion.id) &&
         /^a\d{3}$/.test(motion.id) && !!clipMotionProfile(motion.id) && motion.asset === undefined && validPresetCurve(motion.strengthKeys) &&
-        ["strength", "speed", "delay", "seed"].every((key) => optional(motion[key], (input) => number(input, 0, 100000))) &&
+        ["strength", "speed", "duration", "delay", "seed"].every((key) => optional(motion[key], (input) => number(input, 0, 100000))) &&
         optional(motion.ease, (ease) => ["Default", "Linear", "In", "Out", "Smooth", "Bounce"].includes(String(ease))) &&
         optional(motion.options, scalars)))) throw new Error("The clip preset contains unsupported styling data.");
   const { x, y, scale, rotation, opacity, look, effects, keys, fontSize, color: foreground, interpolation: ease,
@@ -152,7 +152,7 @@ export function applyClipPreset(clip: Clip, preset: ClipPreset, overrides: Parti
   const { textVisual, textOutline, textBox, fontSize, color, ...style } = preset.style;
   const scaleTime = (time?: number) => time === undefined ? undefined : time * factor;
   const motions = style.motions?.map((motion) => ({ ...motion,
-    delay: scaleTime(motion.delay), strength: strength ?? motion.strength }));
+    delay: scaleTime(motion.delay), duration: scaleTime(motion.duration), strength: strength ?? motion.strength }));
   const keys = scaleKeys(style.keys).map((key) => (opacity === undefined || key.opacity === undefined ? key
     : { ...key, opacity: Math.min(100, Math.max(0, key.opacity + opacity - style.opacity)) }));
   return { ...clip, ...style, ...overridesForStyle, keys, motions,

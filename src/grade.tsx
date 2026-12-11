@@ -367,6 +367,13 @@ export function ColorWorkspace({
     );
   }
   const points = stage?.curves[channel] ?? [];
+  function placeCurvePoint(x: number, y: number, remove = false) {
+    if (!stage || locked || x < .02 || x > .98) return;
+    const next = points.filter(([px]) => Math.abs(x - px) > .04);
+    if (!remove && next.length < 12) next.push([Number(x.toFixed(4)), Number(y.toFixed(4))]);
+    patch({ curves: { ...stage.curves, [channel]: next.sort((a, b) => a[0] - b[0]) } });
+  }
+
   function number(
     label: string,
     value: number,
@@ -608,18 +615,7 @@ export function ColorWorkspace({
                       y = clip01(
                         1 - (event.clientY - bounds.top) / bounds.height,
                       );
-                    if (x < 0.02 || x > 0.98) return;
-                    const next = points.filter(
-                      ([px]) => Math.abs(x - px) > 0.04,
-                    );
-                    if (!event.shiftKey && next.length < 12)
-                      next.push([Number(x.toFixed(4)), Number(y.toFixed(4))]);
-                    patch({
-                      curves: {
-                        ...stage.curves,
-                        [channel]: next.sort((a, b) => a[0] - b[0]),
-                      },
-                    });
+                    placeCurvePoint(x, y, event.shiftKey);
                   }}
                 >
                   {[25, 50, 75].map((v) => (
@@ -656,6 +652,19 @@ export function ColorWorkspace({
                   Click to place a point. Shift-click near a point to remove
                   it.
                 </small>
+                <form className="editor-form" onSubmit={(event) => {
+                  event.preventDefault();
+                  const data = new FormData(event.currentTarget);
+                  placeCurvePoint(Number(data.get("input")) / 100, Number(data.get("output")) / 100);
+                }}>
+                  <label className="field">Curve input (%)
+                    <input name="input" type="number" min={2} max={98} defaultValue={50} required />
+                  </label>
+                  <label className="field">Curve output (%)
+                    <input name="output" type="number" min={0} max={100} defaultValue={50} required />
+                  </label>
+                  <button type="submit" disabled={locked}>Set curve point</button>
+                </form>
                 <div className="curve-points">
                   {points.map(([x, y], index) => (
                     <label key={x}>
@@ -676,6 +685,11 @@ export function ColorWorkspace({
                             },
                           }),
                       )}
+                      <button type="button" disabled={locked} onClick={() => patch({
+                        curves: { ...stage.curves, [channel]: points.filter((_point, at) => at !== index) },
+                      })}>
+                        Remove point {index + 1}
+                      </button>
                     </label>
                   ))}
                 </div>

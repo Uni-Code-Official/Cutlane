@@ -84,6 +84,11 @@ export function Spectrogram({ asset, clip, at, apply }: {
   const left = area ? Math.min(area.first.x, area.last.x) : 0, right = area ? Math.max(area.first.x, area.last.x) : 0;
   const top = area ? Math.min(area.first.y, area.last.y) : 0, bottom = area ? Math.max(area.first.y, area.last.y) : 0;
   const cuts = clip.audioStrip?.fx?.spectralNotches ?? [];
+  function addCut(cut: SpectralNotch) {
+    apply([...cuts, cut]);
+    setArea(undefined);
+  }
+
   return <div className="editor-form">
     <p className="minor-copy">Drag across an unwanted tone or noise between 60 Hz and 8 kHz. The selected band is reduced during export.</p>
     <div className="spectrogram">
@@ -105,9 +110,38 @@ export function Spectrogram({ asset, clip, at, apply }: {
     {status && <p role="status">{status}</p>}
     <div className="property-tools">
       <button type="button" disabled={!ready || (right - left) * seconds < .01 || frequency(top) - frequency(bottom) < 10 || cuts.length >= 64}
-        onClick={() => { apply([...cuts, { start: start + left * seconds, end: start + right * seconds, low: frequency(bottom), high: frequency(top) }]); setArea(undefined); }}>Reduce selected band</button>
+        onClick={() => addCut({ start: start + left * seconds, end: start + right * seconds, low: frequency(bottom), high: frequency(top) })}>
+        Reduce selected band
+      </button>
       <button type="button" disabled={!cuts.length} onClick={() => apply([])}>Clear spectral edits</button>
     </div>
+    {ready && <form className="editor-form" onSubmit={(event) => {
+      event.preventDefault();
+      if (cuts.length >= 64) return;
+      const data = new FormData(event.currentTarget);
+      const from = Number(data.get("from")), to = Number(data.get("to"));
+      const low = Number(data.get("low")), high = Number(data.get("high"));
+      if (to - from < .01 || high - low < 10) {
+        setStatus("Choose a range of at least 0.01 seconds and a frequency band at least 10 Hz wide.");
+        return;
+      }
+      setStatus("");
+      addCut({ start: from, end: to, low, high });
+    }}>
+      <label className="field">Clip start time (s)
+        <input name="from" type="number" step="any" min={start} max={start + seconds} defaultValue={start} required />
+      </label>
+      <label className="field">Clip end time (s)
+        <input name="to" type="number" step="any" min={start} max={start + seconds} defaultValue={start + seconds} required />
+      </label>
+      <label className="field">Low frequency (Hz)
+        <input name="low" type="number" min={60} max={7990} defaultValue={400} required />
+      </label>
+      <label className="field">High frequency (Hz)
+        <input name="high" type="number" min={70} max={8000} defaultValue={500} required />
+      </label>
+      <button type="submit" disabled={cuts.length >= 64}>Reduce band by time and frequency</button>
+    </form>}
     {cuts.map((cut, i) => <div className="property-tools" key={i}>
       <small>{cut.start.toFixed(2)}–{cut.end.toFixed(2)} s · {Math.round(cut.low)}–{Math.round(cut.high)} Hz</small>
       <button type="button" onClick={() => apply(cuts.filter((_, index) => index !== i))}>Remove</button>

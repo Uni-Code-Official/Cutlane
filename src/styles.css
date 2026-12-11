@@ -3395,6 +3395,10 @@ button.home-create:is(:hover, :focus-visible):not(:disabled) {
   background-color: #56482f;
 }
 .frame-warp-grid i { pointer-events: none; }
+.frame-warp-grid .brush-cursor { background: transparent; border: 1px dashed currentColor; }
+.frame-warp-grid button:focus-visible { outline: 2px solid currentColor; outline-offset: 2px; }
+.brush-coordinate-controls { min-inline-size: 0; border: 1px solid var(--line); margin: 0; padding: 8px; }
+
 
 .viewer-pair { display: grid; min-height: 0; min-width: 0; }
 .viewer-pair.with-source { grid-template-columns: minmax(0, 42%) minmax(0, 1fr); }

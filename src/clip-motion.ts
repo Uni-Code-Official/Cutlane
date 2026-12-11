@@ -5,10 +5,17 @@ import type { Mask } from "./mask";
 export type MotionPhase = "enter" | "exit" | "loop" | "camera" | "hit";
 type MotionOption = { key:string; label:string; default:number|string; min?:number; max?:number; step?:number; choices?:string[]; color?:boolean };
 type MotionProfile = { name:string; duration:number; phase:MotionPhase; ease:string; options:MotionOption[]; depth?:boolean };
-export type ClipMotion = { id:string; asset?:string; strength?:number; strengthKeys?:PresetKey[]; speed?:number; delay?:number; ease?:string; seed?:number; options?:Record<string,number|string> };
+export type ClipMotion = { id:string; asset?:string; strength?:number; strengthKeys?:PresetKey[]; duration?:number; speed?:number; delay?:number; ease?:string; seed?:number; options?:Record<string,number|string> };
 type Surface = CanvasRenderingContext2D | OffscreenCanvasRenderingContext2D;
 type Picture = HTMLCanvasElement | OffscreenCanvas | HTMLImageElement;
-const profiles = definitions as Record<string,MotionProfile>;
+const profiles: Record<string,MotionProfile> = {
+  ...definitions as Record<string,MotionProfile>,
+  a901: { name: "Fade in", duration: 0.6, phase: "enter", ease: "Linear", options: [] },
+  a902: { name: "Fade out", duration: 0.6, phase: "exit", ease: "Linear", options: [] },
+  a903: { name: "Zoom reveal", duration: 0.6, phase: "enter", ease: "Linear", options: [] },
+  a904: { name: "Zoom exit", duration: 0.6, phase: "exit", ease: "Linear", options: [] },
+};
+
 export const clipMotionProfile = (id?:string) => id ? profiles[id] : undefined;
 const pi=Math.PI, tau=2*pi;
 const clamp=(x:number)=>Math.min(1,Math.max(0,x));
@@ -29,7 +36,8 @@ function configuration(settings:ClipMotion,time:number,length:number,fps:number)
   const strength=number(settings.strength,100,0,175)/100*presetCurveValue(settings.strengthKeys,time,length);
   const speed=number(settings.speed,1,.15,5);
   const delay=number(settings.delay,0,0,length);
-  const duration=Math.max(1/fps,[39,41].includes(id)?length/speed:Math.min(length,profile.duration/speed));
+  const authoredDuration=number(settings.duration,profile.duration,1/fps,Math.max(length,1/fps));
+  const duration=Math.max(1/fps,[39,41].includes(id)?length/speed:Math.min(length,authoredDuration/speed));
   const leaving=profile.phase==="exit" && !(id===65 && settings.options?.dir==="Entrance");
   const origin=leaving ? Math.max(0,length-duration-delay) : delay;
   const local=Math.max(0,time-origin);
@@ -154,6 +162,10 @@ export function createClipMotionPainter() {
         case 68: break;
         case 69: case 70: case 71: case 72: case 73: case 74: case 75: special="reveal";break;
         case 76: special="split";break;
+        case 901: alpha=p;break;
+        case 902: alpha=rest;break;
+        case 903: scale(1+.2*rest);break;
+        case 904: scale(1+.2*p);break;
       }
       if(plate.canvas.width!==w || plate.canvas.height!==h) {
         plate.canvas.width=mask.canvas.width=w;plate.canvas.height=mask.canvas.height=h;

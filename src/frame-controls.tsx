@@ -13,6 +13,7 @@ export function FrameControls({id,clip,assets,clips,change,trackPoint}: {
   const kind = frameType(id);
   const input = clip.frameInputs?.[id] ?? {};
   const [error,setError] = useState("");
+  const [brushCursor, setBrushCursor] = useState({ x: 50, y: 50 });
   if (!kind) return null;
   if (effectStyle(id)) return <EffectStyleControls id={id} clip={clip} assets={assets} change={change} trackPoint={trackPoint} />;
   const update = (patch: Partial<FrameInput>)=>change({...input,...patch});
@@ -141,21 +142,53 @@ export function FrameControls({id,clip,assets,clips,change,trackPoint}: {
       <div className="frame-warp-grid" aria-label="Liquify brush area" onPointerDown={(event)=>touch(event,true)}
         onPointerMove={(event)=>touch(event,false)}>
         {input.brush?.map(([x,y],i)=><i key={i} style={{left:`${x*100}%`,top:`${y*100}%`}} />)}
+        <i className="brush-cursor" aria-hidden="true" style={{ left: `${brushCursor.x}%`, top: `${brushCursor.y}%` }} />
       </div>
+      <fieldset className="brush-coordinate-controls">
+        <legend>Place a liquify brush point</legend>
+        {(["x", "y"] as const).map((axis) => <label key={axis} className="field">
+          <span>{axis.toUpperCase()} position (%)</span>
+          <input type="range" min={0} max={100} value={brushCursor[axis]}
+            onChange={(event) => setBrushCursor({ ...brushCursor, [axis]: event.currentTarget.valueAsNumber })} />
+          <output>{brushCursor[axis]}%</output>
+        </label>)}
+        <button type="button" onClick={() => update({ brush: [...(input.brush ?? []), [brushCursor.x / 100, brushCursor.y / 100, 1]].slice(-16) })}>
+          Add brush point
+        </button>
+        <button type="button" disabled={!input.brush?.length} onClick={() => update({ brush: input.brush?.slice(0, -1) })}>
+          Remove last brush point
+        </button>
+      </fieldset>
     </>}
     {kind === "mesh" && <div className="frame-warp-grid" aria-label="Warp mesh">
       {Array.from({length:16},(_,index)=>{
         const x=(index%4+.5)/4,y=(Math.floor(index/4)+.5)/4;
         const [dx,dy]=input.mesh?.[index] ?? [0,0];
-        return <button key={index} aria-label={`Warp point ${index+1}`}
+        const setPoint = (targetX: number, targetY: number) => {
+          const next = Array.from({length:16},(_,i)=>input.mesh?.[i] ?? [0,0]);
+          next[index] = [x - unit(targetX), y - unit(targetY)];
+          update({ mesh: next });
+        };
+        return <button type="button" key={index} aria-label={`Warp point ${index+1}, X ${Math.round((x-dx)*100)} percent, Y ${Math.round((y-dy)*100)} percent`}
+          title="Arrow keys move the point. Shift moves farther. Home resets the point."
+          onKeyDown={(event) => {
+            const movement: Record<string, [number, number]> = {
+              ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, -1], ArrowDown: [0, 1],
+            };
+            const delta = movement[event.key];
+            if (!delta && event.key !== "Home") return;
+            event.preventDefault();
+            event.stopPropagation();
+            const step = event.shiftKey ? 0.1 : 0.01;
+            if (delta) setPoint(x - dx + delta[0] * step, y - dy + delta[1] * step);
+            else setPoint(x, y);
+          }}
           style={{left:`${unit(x-dx)*100}%`,top:`${unit(y-dy)*100}%`}}
           onPointerDown={(event)=>event.currentTarget.setPointerCapture(event.pointerId)}
           onPointerMove={(event)=> {
             if (!event.currentTarget.hasPointerCapture(event.pointerId)) return;
             const box=event.currentTarget.parentElement!.getBoundingClientRect();
-            const next=Array.from({length:16},(_,i)=>input.mesh?.[i] ?? [0,0]);
-            next[index]=[x-unit((event.clientX-box.left)/box.width),y-unit((event.clientY-box.top)/box.height)];
-            update({mesh:next});
+            setPoint((event.clientX-box.left)/box.width, (event.clientY-box.top)/box.height);
           }} />;
       })}
     </div>}

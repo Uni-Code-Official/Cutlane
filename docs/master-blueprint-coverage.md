@@ -85,7 +85,7 @@ F001 through F250 contain 244 implemented, 6 partial and 0 open requirements.
 | F069 | First-run tutorial | Implemented | Editable sample project with guided seek, split and undo actions and shortcut hints. |
 | F070 | Localization | Partial | English, Hindi and Arabic shell, settings and dialog heading translations. Arabic preserves left-to-right canvas, time and timeline coordinates. Some tool and inspector content remains untranslated. |
 | F071 | Status bar | Implemented | Status bar shows save state, measured local cache size and progress for the active background task. |
-| F072 | Accessibility basics | Partial | High contrast, scaling, modal focus, F6 panel navigation, keyboard clip movement, resizing and mask entry. Shift+F10 opens clip actions with arrow navigation and focus restoration. The full pointer-only control audit remains. |
+| F072 | Accessibility basics | Partial | High contrast, scaling, modal focus, F6 panel navigation, keyboard clip movement, resizing and mask entry. Shift+F10 opens clip actions with arrow navigation and focus restoration. Keyboard controls cover mesh points, liquify, grade curves and spectral edits. The full pointer-only control audit remains. |
 
 ## Speed Layer
 
@@ -106,7 +106,7 @@ F001 through F250 contain 244 implemented, 6 partial and 0 open requirements.
 | F085 | Timeline search | Implemented | Search clips, effects, marker names and comments, captions and saved source transcripts. Jump to the matching timeline position. |
 | F086 | Tidy timeline | Implemented | Tidy timelines or align selected audio takes against picture and tidy in one edit. Respects locked tracks and occupied ranges. |
 | F087 | One-click animation presets | Implemented | Apply Pop, Slide, Bounce, Spin, Zoom, Fade and Wiggle to selected picture, title and shape clips. In, out and looping modes produce editable keyframes. |
-| F088 | Strength and Speed sliders | Partial | Clip and title catalog animations expose strength and speed sliders and editable hold, linear and smooth strength keys. Transform motion recipes generate editable keys. Some older presets expose duration only. |
+| F088 | Strength and Speed sliders | Partial | Clip and title catalog animations expose strength and speed sliders and editable hold, linear and smooth strength keys. Transform motion recipes generate editable keys. Older fade and zoom animations can be upgraded in the inspector. Other legacy preset types still need a controls audit. |
 | F089 | Text animation presets | Implemented | Text-animation presets with character, word and line variants. |
 | F090 | Hover preview | Implemented | Hover or focus ready titles, effects, filters, animations and visual transitions to see them in the project viewer without changing the timeline. |
 | F091 | Speed-ramp presets | Implemented | Hero moment, bullet time, montage pulse and flash in/out can align to beat markers. Each preset preserves the source range and cut duration in an editable compound. |

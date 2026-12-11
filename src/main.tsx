@@ -1037,6 +1037,14 @@ function Inspector({
                   {clip.visualFadeOut ? numeric("Fade out duration (s)", "visualFadeOut", 0, clip.length, 0.01) : null}
                   {clip.zoomIn ? numeric("Zoom reveal duration (s)", "zoomIn", 0, clip.length, 0.01) : null}
                   {clip.zoomOut ? numeric("Zoom exit duration (s)", "zoomOut", 0, clip.length, 0.01) : null}
+                  <button type="button" className="wide" onClick={() => {
+                    const phases = [
+                      ["a901", clip.visualFadeIn], ["a902", clip.visualFadeOut], ["a903", clip.zoomIn], ["a904", clip.zoomOut],
+                    ] as const;
+                    const motions = phases.flatMap(([id, duration]) => duration && duration > 0 ? [{ id, duration }] : []);
+                    patch({ motions: [...(clip.motions ?? []), ...motions],
+                      visualFadeIn: undefined, visualFadeOut: undefined, zoomIn: undefined, zoomOut: undefined });
+                  }}>Open strength and speed controls</button>
                   <button className="wide" onClick={() => patch({
                     visualFadeIn: undefined, visualFadeOut: undefined, zoomIn: undefined, zoomOut: undefined,
                   })}>Remove clip animation</button>
