@@ -1571,6 +1571,9 @@ function App() {
   const [proxyBuilding, setProxyBuilding] = useState("");
   const [notice, setNotice] = useState("");
   const activeDraftId = useRef<string>(uid());
+  const deletedDraftIds = useRef(new Set<string>());
+  const backupTimer = useRef<number | undefined>(undefined);
+  const suppressBackupHistory = useRef<HistoryState | null>(null);
   const [drafts, setDrafts] = useState<io.SavedDraftSummary[]>(() => (io.desktop ? [] : listBrowserDrafts()));
   const [importProgress, setImportProgress] = useState<{
     jobId: string;
@@ -2665,17 +2668,42 @@ function App() {
     };
   }, []);
   useEffect(() => {
-    if (!history.past.length && !history.future.length &&
-        !rootProject.assets.length && !rootProject.clips.length && !rootProject.sequences?.length) return;
+    if (
+      home ||
+      suppressBackupHistory.current === history ||
+      (!history.past.length &&
+        !history.future.length &&
+        !rootProject.assets.length &&
+        !rootProject.clips.length &&
+        !rootProject.sequences?.length)
+    )
+      return;
+    suppressBackupHistory.current = null;
+    const scheduledDraftId = activeDraftId.current;
+    const scheduledEpoch = projectEpoch.current;
+    if (deletedDraftIds.current.has(scheduledDraftId)) return;
+    if (backupTimer.current !== undefined) {
+      window.clearTimeout(backupTimer.current);
+    }
     const timer = window.setTimeout(() => {
-      void queueBackup(history).catch((error) =>
+      if (backupTimer.current === timer) backupTimer.current = undefined;
+      if (
+        deletedDraftIds.current.has(scheduledDraftId) ||
+        projectEpoch.current !== scheduledEpoch
+      )
+        return;
+      void queueBackup(history, scheduledDraftId, scheduledEpoch).catch((error) =>
         setNotice(
           `Recovery draft could not be saved. ${errorMessage(error)}`,
         ),
       );
     }, backupDelay * 1000);
-    return () => window.clearTimeout(timer);
-  }, [history, backupDelay]);
+    backupTimer.current = timer;
+    return () => {
+      window.clearTimeout(timer);
+      if (backupTimer.current === timer) backupTimer.current = undefined;
+    };
+  }, [history, backupDelay, home]);
 
   useEffect(() => {
     function failed(event: PromiseRejectionEvent) {
@@ -2698,12 +2726,21 @@ function App() {
       setDrafts(listBrowserDrafts());
     }
   }
-  function queueBackup(value: HistoryState, slotId = activeDraftId.current) {
+  function queueBackup(
+    value: HistoryState,
+    slotId = activeDraftId.current,
+    epoch = projectEpoch.current,
+  ) {
+    if (deletedDraftIds.current.has(slotId)) {
+      return backupQueue.current.catch(() => {});
+    }
     const result = backupQueue.current
       .catch(() => {})
       .then(async () => {
+        if (deletedDraftIds.current.has(slotId) || projectEpoch.current !== epoch) return;
         if (io.desktop) {
           await io.saveDraft(slotId, value.current, saveHistory(value));
+          if (deletedDraftIds.current.has(slotId)) return;
           setDrafts(await io.listDrafts());
         } else {
           setDrafts(saveBrowserDraftFromHistory(slotId, value));
@@ -2794,6 +2831,10 @@ function App() {
   }
   function returnHome() {
     transitionPreviewEnd.current = null;
+    if (backupTimer.current !== undefined) {
+      window.clearTimeout(backupTimer.current);
+      backupTimer.current = undefined;
+    }
     setHome(true);
     setPlaying(false);
     setDialog(null);
@@ -2801,9 +2842,11 @@ function App() {
     setTrackMenu(false);
     setContext(undefined);
     if (mode === "Photo") setMode("Edit");
-    if (dirty && mode !== "Photo") {
+    if (dirty && mode !== "Photo" && suppressBackupHistory.current !== history) {
+      const slotId = activeDraftId.current;
+      const epoch = projectEpoch.current;
       setRecover(history);
-      void queueBackup(history).catch((error) => setNotice(errorMessage(error)));
+      void queueBackup(history, slotId, epoch).catch((error) => setNotice(errorMessage(error)));
     } else {
       void refreshDrafts();
     }
@@ -2828,7 +2871,13 @@ function App() {
     revision?: string,
     draftSlotId?: string,
   ) {
+    if (backupTimer.current !== undefined) {
+      window.clearTimeout(backupTimer.current);
+      backupTimer.current = undefined;
+    }
+    suppressBackupHistory.current = null;
     activeDraftId.current = draftSlotId ?? uid();
+    deletedDraftIds.current.delete(activeDraftId.current);
     p = synchronizeSequenceInstances(p);
     setBatchTimelines([]);
     setRenderCache(undefined);
@@ -2901,50 +2950,84 @@ function App() {
     });
   }
   async function renameSavedDraft(id: string, nextName: string) {
+    const expectedEpoch = projectEpoch.current;
+    const op = backupQueue.current
+      .catch(() => {})
+      .then(async () => {
+        if (deletedDraftIds.current.has(id)) return;
+        if (io.desktop) {
+          await io.renameDraft(id, nextName);
+          await refreshDrafts();
+        } else {
+          setDrafts(renameBrowserDraft(id, nextName));
+        }
+        if (activeDraftId.current === id && projectEpoch.current === expectedEpoch) {
+          commitRoot((p) => ({ ...p, name: nextName }));
+        }
+      });
+    backupQueue.current = op;
     try {
-      if (io.desktop) {
-        await io.renameDraft(id, nextName);
-        await refreshDrafts();
-      } else {
-        setDrafts(renameBrowserDraft(id, nextName));
-      }
-      if (activeDraftId.current === id) {
-        commitRoot((p) => ({ ...p, name: nextName }));
-      }
+      await op;
     } catch (error) {
       setNotice(errorMessage(error));
     }
   }
   async function deleteSavedDraft(id: string) {
-    try {
-      if (io.desktop) {
-        await io.deleteDraft(id);
-        await refreshDrafts();
-        const recovered = await io.recoverProject();
-        setRecover(recovered ? restoreHistory(recovered.project, recovered.history) : null);
-      } else {
-        setDrafts(deleteBrowserDraft(id));
-        if (id === "latest") setRecover(null);
+    deletedDraftIds.current.add(id);
+    if (id === "latest" || id === "legacy-recovery") {
+      deletedDraftIds.current.add("latest");
+      deletedDraftIds.current.add("legacy-recovery");
+    }
+    if (
+      id === activeDraftId.current ||
+      (id === "latest" && activeDraftId.current === "legacy-recovery")
+    ) {
+      if (backupTimer.current !== undefined) {
+        window.clearTimeout(backupTimer.current);
+        backupTimer.current = undefined;
       }
+      suppressBackupHistory.current = history;
+      activeDraftId.current = uid();
+      setRecover(null);
+    }
+    const op = backupQueue.current
+      .catch(() => {})
+      .then(async () => {
+        if (io.desktop) {
+          await io.deleteDraft(id);
+          await refreshDrafts();
+          const recovered = await io.recoverProject();
+          setRecover(recovered ? restoreHistory(recovered.project, recovered.history) : null);
+        } else {
+          setDrafts(deleteBrowserDraft(id));
+          if (id === "latest") setRecover(null);
+        }
+      });
+    backupQueue.current = op;
+    try {
+      await op;
     } catch (error) {
       setNotice(errorMessage(error));
     }
   }
   async function renameRecentProject(path: string, nextName: string) {
+    const expectedPath = projectPath;
+    const expectedEpoch = projectEpoch.current;
+    const expectedRevision = projectRevision;
+    const wasCurrent = expectedPath === path;
     try {
-      const isCurrent = projectPath === path;
       let nextRevision: string | undefined;
       if (io.desktop) {
         nextRevision = await io.renameSavedProject(
           path,
           nextName,
-          isCurrent ? projectRevision : undefined,
+          wasCurrent ? expectedRevision : undefined,
         );
       }
       setRecent((items) =>
         storeRecent(items.map((item) => (item.path === path ? { ...item, name: nextName } : item))),
       );
-      if (isCurrent) {
+      if (wasCurrent && projectEpoch.current === expectedEpoch) {
         if (nextRevision) setProjectRevision(nextRevision);
         setSaved((current) => (current ? { ...current, name: nextName } : current));
         commitRoot((p) => ({ ...p, name: nextName }));
