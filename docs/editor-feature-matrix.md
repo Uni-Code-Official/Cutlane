@@ -1,6 +1,6 @@
 # Cutlane feature matrix
 
-This matrix tracks 204 features and acceptance criteria from Cutlane's editor audit. Available means that the functionality ships in the current editor. Partial means that a named part of the workflow is available. Open entries still require implementation. The matrix incorporates workflows documented by CapCut, Premiere, DaVinci Resolve and Kdenlive. See the [research and audit](editor-feature-audit.md) for the source material.
+This matrix records the earlier 204-item editor audit. Use the [407-feature blueprint coverage](master-blueprint-coverage.md) for current feature status and the [v0.26.0 release notes](releases/0.26.0.md) for the latest installer in this audit. The [research and audit](editor-feature-audit.md) describes the original numbering and source material.
 
 | Area | Available | Partial | Open |
 | --- | ---: | ---: | ---: |

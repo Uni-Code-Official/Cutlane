@@ -76,6 +76,7 @@ import { ChapterDraft, insertChapters } from "./chapter-draft";
 import { SubtitleEditor } from "./subtitle-editor";
 import { CaptionFormatting, ReviewMarkers, SubtitleCheck } from "./review-tools";
 import { BeatMarkers } from "./beat-markers";
+import { BeatAssembly } from "./beat-assembly";
 import { WaveformSync } from "./waveform-sync";
 import { buildMulticam, MulticamMonitor, MulticamSetup } from "./multicam";
 import { arrangeSplitLayout, splitLayouts, type SplitLayout } from "./layout-templates";
@@ -145,8 +146,10 @@ import {
   saveBrowserDraftFromHistory,
 } from "./drafts";
 import { addSourceWordTimes, SpeechSearch } from "./speech-search";
+import { TranscriptAssemblyPanel } from "./transcript-assembly-panel";
+import { buildTranscriptSequence, type TranscriptEdit } from "./transcript-assembly";
 import { SpeechPanel, type SpeechScan } from "./speech-panel";
-import { reorderSpeech, trimSpeech } from "./speech-edit";
+import { reorderSpeech, tightenTalkingHead, trimSpeech } from "./speech-edit";
 import { advancedTrim, attributeGroups, deleteClips, fourPointEdit, styleSelectedCuts, timelineGaps, transferKeyframes, type BatchCutStyle, chaptersFromMarkers, editMarkedRange, matchCanvas, mediaMetadata, pasteClipAttributes,
   batchClipSpeed, retimedLength, cutTime, dissolveCuts, linkedSelection, setClipLinks, sourcePatchClips, nudgeClips, placeSourceOnTrack, selectedExport, sourceReplace, splitAt, tidyTimeline, type AttributeGroup, type NudgeMode } from "./editor-tools";
 import { captionClips, parseSubtitles, subtitleImportLimit, writeSubtitles, type SubtitleFormat } from "./subtitles";
@@ -283,6 +286,7 @@ import {
   type CutTransition,
   type MediaBin,
   type Project,
+  type Sequence,
   type Tab,
   type Track,
 } from "./model";
@@ -382,6 +386,8 @@ type Dialog =
   | "clip-presets"
   | "visual-analysis"
   | "speech-search"
+  | "transcript-assembly"
+  | "beat-assembly"
   | "speech"
   | "edit-log"
   | "project-activity"
@@ -449,6 +455,8 @@ const dialogNames: Record<Exclude<Dialog, null>, string> = {
   "audio-mixer": "Audio mixer",
   "batch-silence": "Batch trim silent edges",
   "speech-search": "Search source speech",
+  "transcript-assembly": "Transcript assembly",
+  "beat-assembly": "Assemble to music",
   speech: "Speech editing",
   "edit-log": "Edit log",
   "project-activity": "Project activity",
@@ -1523,6 +1531,7 @@ function App() {
   const [speech, setSpeech] = useState<SpeechDraft>();
   const [visualDraft, setVisualDraft] = useState<VisualDraft>();
   const speechJobs = useRef(new Set<string>());
+  const talkingHeadJobs = useRef(new Map<string, { root: Project; address: TimelineAddress; clip: Clip; epoch: number }>());
   const transcriptJobs = useRef(new Map<string, { epoch: number; asset: Asset; start: number; length: number }>());
   const speechIndex = useRef<{ id: string; epoch: number; paths: Map<string, string>; results: Map<string, io.SpeechIndexItem> }>(undefined);
   const [speechIndexId, setSpeechIndexId] = useState<string>();
@@ -2556,6 +2565,7 @@ function App() {
         cutoutRequests.current.delete(job.id);
         pluginJobs.current.delete(job.id);
         transcriptJobs.current.delete(job.id);
+        if (talkingHeadJobs.current.delete(job.id) && job.state === "failed") setNotice(job.detail ?? "Talking-head analysis failed.");
         if (speechJobs.current.delete(job.id)) setSpeech((draft) => draft?.id === job.id
           ? { ...draft, running: undefined, error: job.state === "failed" ? job.detail : "Analysis canceled." } : draft);
         setVisualDraft((draft) => draft?.id === job.id
@@ -2575,6 +2585,25 @@ function App() {
       void prepareFrames({ ...snapshot, width, height }, frames, batch);
     });
     const pauses = io.watchPauses(({ id, pauses }) => {
+      const tighten = talkingHeadJobs.current.get(id);
+      if (tighten) {
+        talkingHeadJobs.current.delete(id);
+        if (tighten.epoch !== projectEpoch.current) return;
+        if (tighten.root !== latestProject.current) {
+          setNotice("The project changed during the pause scan. Run Talking-head tightener again.");
+          return;
+        }
+        try {
+          const view = timelineView(tighten.root, tighten.address);
+          const next = tightenTalkingHead(view, tighten.clip, pauses);
+          if (next === view) { setNotice("No pauses met the Talking-head tightener settings."); return; }
+          const entry = { id: uid(), action: "Tightened talking-head pauses with punch-ins", clip: tighten.clip.label };
+          commitRoot((root) => root === tighten.root ? ({ ...changeTimeline(root, tighten.address, () => next),
+            automationEdits: [...(root.automationEdits ?? []), entry] }) : root);
+          setNotice("Pauses trimmed and punch-ins added. Use Undo to restore the previous edit.");
+        } catch (error) { setNotice(errorMessage(error)); }
+        return;
+      }
       speechJobs.current.delete(id);
       setSpeech((draft) => draft?.id === id ? { ...draft, pauses, running: undefined } : draft);
     });
@@ -3867,7 +3896,15 @@ function App() {
       if (rootProject.assets.some((asset) => asset.audio)) action("speech-search", "Search source speech", () => {
         setPlaying(false); setDialog("speech-search");
       }, undefined, "index transcribe all media spoken words");
+      if (rootProject.assets.some((asset) => asset.audio)) action("transcript-assembly", "Transcript assembly", () => {
+        setPlaying(false); setDialog("transcript-assembly");
+      }, undefined, "paper edit retake finder script rough cut word edits across sources");
+      if (rootProject.assets.some((asset) => asset.kind === "audio")) action("beat-assembly", "Assemble to music", () => {
+        setPlaying(false); setDialog("beat-assembly");
+      }, undefined, "cut b-roll on beats music montage soundtrack rhythm");
       if (canTranscribe) action("speech", "Speech editing", openSpeech, undefined, "silence pauses transcript filler words");
+      if (canTranscribe && pluginAsset?.kind === "video") action("talking-head-tightener", "Tighten talking head", tightenSelectedTalkingHead,
+        undefined, "remove silent pauses add subtle punch-ins jump cuts rhythm");
       if (io.desktop && clip && !isLocked && pluginAsset?.kind === "video")
         action("freeze-frame", "Insert freeze frame", () => void freezeFrame(clip), undefined, "hold still frame");
       if (io.desktop && project.assets.some((asset) => asset.audio))
@@ -5710,6 +5747,18 @@ function App() {
     }]);
   }
 
+  function addAssembledTimeline(sequence: Sequence, action: string) {
+    const entry = { id: uid(), action, clip: sequence.name };
+    commitRoot((root) => ({ ...root, sequences: [...(root.sequences ?? []), sequence],
+      automationEdits: [...(root.automationEdits ?? []), entry] }));
+    switchTimeline({ sequence: sequence.id, path: [] });
+    setNotice(`${action}. Use Undo to remove the new timeline.`);
+  }
+
+  function createTranscriptRoughCut(edits: TranscriptEdit[], name: string) {
+    addAssembledTimeline(buildTranscriptSequence(rootProject, edits, name), "Assembled a transcript rough cut");
+  }
+
   function openSpeech() {
     if (!clip || !canTranscribe) {
       setNotice("Select an unlocked local clip with audio, up to 30 minutes long.");
@@ -5719,6 +5768,20 @@ function App() {
     setSpeech((draft) => draft?.clip === clip && draft.address === key ? draft : { clip, address: key });
     setPlaying(false);
     setDialog("speech");
+  }
+
+  function tightenSelectedTalkingHead() {
+    if (!clip || !canTranscribe || pluginAsset?.kind !== "video" || missingMedia.has(pluginAsset.path) || talkingHeadJobs.current.size) return;
+    const id = uid();
+    const epoch = projectEpoch.current;
+    const seconds = Math.min(clip.length * clip.rate, pluginAsset.duration - clip.source);
+    talkingHeadJobs.current.set(id, { root: rootProject, address: activeAddress, clip, epoch });
+    setPlaying(false);
+    setNotice("Scanning the selected clip for pauses.");
+    setExportQueue((items) => [...items, { id, name: `Tighten ${pluginAsset.name}`, epoch,
+      run: () => io.startPauseScan(id, pluginAsset, clip.source, seconds, -36, .45 * clip.rate),
+      cleanup: (error) => { if (talkingHeadJobs.current.delete(id)) setNotice(error); },
+    }]);
   }
 
   function scanSpeech(mode: SpeechScan, threshold: number, minimum: number) {
@@ -8422,7 +8485,7 @@ function App() {
         >
           <section
             ref={modal}
-            className="modal"
+            className={dialog === "transcript-assembly" ? "modal transcript-assembly-modal" : "modal"}
             tabIndex={-1}
             role="dialog"
             aria-modal="true"
@@ -9384,6 +9447,13 @@ function App() {
                     showSource(asset, undefined, at);
                     setDialog(null);
                   }} />
+              ) : dialog === "transcript-assembly" ? (
+                <TranscriptAssemblyPanel assets={rootProject.assets.filter((asset) => asset.audio && !missingMedia.has(asset.path))}
+                  fps={project.fps} notice={indexNotice} scanning={!!speechIndexId} index={io.desktop ? indexSourceSpeech : undefined}
+                  cancel={() => speechIndexId && stopJob(speechIndexId)} create={createTranscriptRoughCut} />
+              ) : dialog === "beat-assembly" ? (
+                <BeatAssembly assets={rootProject.assets.filter((asset) => !missingMedia.has(asset.path))} fps={project.fps}
+                  create={(sequence) => addAssembledTimeline(sequence, "Assembled B-roll to music beats")} />
               ) : dialog === "speech" ? (
                 speech && speech.clip === clip ? <SpeechPanel key={speech.clip.id} label={speech.clip.label}
                   start={speech.clip.start} length={speech.clip.length} rate={speech.clip.rate} fps={project.fps}
