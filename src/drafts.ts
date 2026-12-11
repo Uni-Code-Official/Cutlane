@@ -53,16 +53,19 @@ function readRawDrafts(): StoredBrowserDraft[] {
   }
 }
 
-function writeRawDrafts(drafts: StoredBrowserDraft[]) {
+function writeDraftsPreservingExisting(drafts: StoredBrowserDraft[], minKeepCount: number) {
   const ordered = [...drafts].sort((a, b) => b.updatedAt - a.updatedAt).slice(0, MAX_BROWSER_DRAFTS);
-  for (let limit = ordered.length; limit >= 0; limit -= 1) {
+  const start = ordered.length;
+  const min = Math.min(start, Math.max(0, minKeepCount));
+  for (let limit = start; limit >= min; limit -= 1) {
     try {
       localStorage.setItem(BROWSER_DRAFTS_KEY, JSON.stringify(ordered.slice(0, limit)));
       return;
     } catch {
-      /* Retry with fewer older drafts when localStorage quota is tight. */
+      /* Retry with fewer older drafts while never wiping existing drafts below minKeepCount. */
     }
   }
+  throw new Error("Browser storage is full. Previous saved drafts were kept intact, but this change could not be written.");
 }
 
 export function saveBrowserDraft(id: string, project: Project, history?: SavedHistory): SavedDraftSummary[] {
@@ -79,7 +82,7 @@ export function saveBrowserDraft(id: string, project: Project, history?: SavedHi
     history,
   };
   const next = [entry, ...readRawDrafts().filter((item) => item.id !== id)];
-  writeRawDrafts(next);
+  writeDraftsPreservingExisting(next, 1);
   return listBrowserDrafts();
 }
 
@@ -103,16 +106,17 @@ export function openBrowserDraft(id: string): HistoryState | null {
 export function renameBrowserDraft(id: string, name: string): SavedDraftSummary[] {
   const clean = name.trim();
   if (!clean) return listBrowserDrafts();
-  const next = readRawDrafts().map((item) =>
+  const existing = readRawDrafts();
+  const next = existing.map((item) =>
     item.id === id ? { ...item, name: clean, project: { ...item.project, name: clean } } : item,
   );
-  writeRawDrafts(next);
+  writeDraftsPreservingExisting(next, next.length);
   return listBrowserDrafts();
 }
 
 export function deleteBrowserDraft(id: string): SavedDraftSummary[] {
   const next = readRawDrafts().filter((item) => item.id !== id);
-  writeRawDrafts(next);
+  writeDraftsPreservingExisting(next, next.length);
   return listBrowserDrafts();
 }
 

@@ -157,6 +157,28 @@ try {
   assert.equal(afterDelete.length, 1);
   assert.equal(afterDelete[0].id, "draft-1");
 
+  // Finding 3: Quota overflow on write must preserve existing drafts and throw cleanly
+  const priorRaw = globalThis.localStorage.getItem("cutlane.drafts.v1");
+  const baseSetItem = globalThis.localStorage.setItem;
+  globalThis.localStorage.setItem = () => {
+    throw new DOMException("QuotaExceededError");
+  };
+  try {
+    assert.throws(
+      () => saveBrowserDraft("oversized-draft", p2),
+      /storage|quota/i,
+    );
+  } finally {
+    globalThis.localStorage.setItem = baseSetItem;
+  }
+  assert.equal(
+    globalThis.localStorage.getItem("cutlane.drafts.v1"),
+    priorRaw,
+    "Existing browser drafts must stay intact when a write runs out of storage",
+  );
+  assert.equal(listBrowserDrafts().length, 1);
+  assert.equal(listBrowserDrafts()[0].id, "draft-1");
+
   console.log("Workspace, folder navigation, and multi-draft checks passed.");
 } finally {
   await vite.close();

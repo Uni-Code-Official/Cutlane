@@ -3865,6 +3865,19 @@ button.home-create:is(:hover, :focus-visible):not(:disabled) {
   border-radius: 7px;
   background: #171c23;
 }
+.audio-source-dock.is-targeted {
+  border-color: #63b5a7;
+}
+.audio-dock-actions select {
+  height: 24px;
+  max-width: 96px;
+  padding: 0 5px;
+  border: 1px solid #38414f;
+  border-radius: 4px;
+  background: #1d222b;
+  color: #e4eaf3;
+  font-size: 11px;
+}
 .audio-dock-tabs {
   display: flex;
   align-items: center;

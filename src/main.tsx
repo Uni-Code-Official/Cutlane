@@ -1400,6 +1400,8 @@ function App() {
   const [mediaSelected, setMediaSelected] = useState<string | null>(null);
   const [source, setSource] = useState<{ asset: string; jump?: { time: number }; clip?: string }>();
   const sourceEdit = useRef<SourceEdit>(null);
+  const audioSourceEdit = useRef<SourceEdit>(null);
+  const [activeSourceTarget, setActiveSourceTarget] = useState<"video" | "audio" | null>(null);
   const voiceStart = useRef(0);
   const captureKind = useRef<CaptureKind>("microphone");
   const [mediaFilter, setMediaFilter] = useState("all");
@@ -2764,10 +2766,15 @@ function App() {
     }
     if (!io.desktop) {
       const snapshot = history;
-      saveBrowserDraftFromHistory(activeDraftId.current, snapshot);
-      void refreshDrafts();
+      let warning = "";
+      try {
+        setDrafts(saveBrowserDraftFromHistory(activeDraftId.current, snapshot));
+      } catch (error) {
+        warning = errorMessage(error);
+      }
       load(next, null, false);
       setRecover(snapshot);
+      if (warning) setNotice(warning);
       return;
     }
     void withBusy("Saving recovery draft", async () => {
@@ -2863,6 +2870,7 @@ function App() {
     setActiveAudioPreviewId(undefined);
     setAudioPreviewJump(undefined);
     setSource(undefined);
+    setActiveSourceTarget(null);
     setMediaFilter("all");
     setLibraryFilter(defaultLibraryFilter);
     setRecover(null);
@@ -2912,23 +2920,33 @@ function App() {
       if (io.desktop) {
         await io.deleteDraft(id);
         await refreshDrafts();
+        const recovered = await io.recoverProject();
+        setRecover(recovered ? restoreHistory(recovered.project, recovered.history) : null);
       } else {
         setDrafts(deleteBrowserDraft(id));
+        if (id === "latest") setRecover(null);
       }
-      if (id === "latest") setRecover(null);
     } catch (error) {
       setNotice(errorMessage(error));
     }
   }
   async function renameRecentProject(path: string, nextName: string) {
     try {
+      const isCurrent = projectPath === path;
+      let nextRevision: string | undefined;
       if (io.desktop) {
-        await io.renameSavedProject(path, nextName);
+        nextRevision = await io.renameSavedProject(
+          path,
+          nextName,
+          isCurrent ? projectRevision : undefined,
+        );
       }
       setRecent((items) =>
         storeRecent(items.map((item) => (item.path === path ? { ...item, name: nextName } : item))),
       );
-      if (projectPath === path) {
+      if (isCurrent) {
+        if (nextRevision) setProjectRevision(nextRevision);
+        setSaved((current) => (current ? { ...current, name: nextName } : current));
         commitRoot((p) => ({ ...p, name: nextName }));
       }
     } catch (error) {
@@ -3327,12 +3345,14 @@ function App() {
     const offset = from ? clamp(position.current - from.start, 0, Math.max(0, from.length - 1 / project.fps)) : 0;
     const jumpTime = from ? from.source + offset * from.rate : asset.initialRange?.start;
     if (asset.kind === "audio") {
+      setActiveSourceTarget("audio");
       setAudioPreviewIds((ids) => (ids.includes(asset.id) ? ids : [...ids, asset.id]));
       setActiveAudioPreviewId(asset.id);
       if (jumpTime !== undefined) setAudioPreviewJump({ id: asset.id, time: jumpTime });
       if (tab !== "Media" && tab !== "Audio") setTab("Media");
       return;
     }
+    setActiveSourceTarget("video");
     setSource({ asset: asset.id, clip: from?.id, jump: jumpTime === undefined ? undefined : { time: jumpTime } });
   }
 
@@ -5423,7 +5443,16 @@ function App() {
   }
 
   function editSource(mode: "insert" | "overwrite") {
-    if (!sourceEdit.current?.(mode)) setNotice("Open media in the Source viewer and choose an unlocked track.");
+    const target =
+      activeSourceTarget ??
+      (audioPreviewAssets.length ? "audio" : videoSourceAsset ? "video" : null);
+    const ok =
+      target === "audio"
+        ? Boolean(audioSourceEdit.current?.(mode))
+        : target === "video"
+          ? Boolean(sourceEdit.current?.(mode))
+          : false;
+    if (!ok) setNotice("Open media in the Source viewer and choose an unlocked track.");
   }
 
   function togglePlay() {
@@ -7013,26 +7042,38 @@ function App() {
                             assets={audioPreviewAssets}
                             activeId={activeAudioPreviewId}
                             jump={audioPreviewJump}
+                            tracks={project.tracks.filter((track) => track.kind === "audio" && !track.locked)}
+                            editRef={audioSourceEdit}
+                            activeTarget={activeSourceTarget === "audio" || (!videoSourceAsset && audioPreviewAssets.length > 0)}
+                            onActivate={() => setActiveSourceTarget("audio")}
                             urlFor={(asset) => (missingMedia.has(asset.path) ? undefined : io.mediaUrl(asset.path))}
                             select={(id) => {
                               setActiveAudioPreviewId(id);
                               setMediaSelected(id);
+                              setActiveSourceTarget("audio");
                             }}
                             closeAsset={(id) => {
                               const current = audioPreviewAssets.find((item) => item.id === id);
                               if (current && activeAudioPreviewId === id) audioPreviewHub.pause();
+                              const remaining = audioPreviewAssets.filter((item) => item.id !== id);
                               setAudioPreviewIds((ids) => ids.filter((entry) => entry !== id));
                               if (activeAudioPreviewId === id) {
-                                const fallback = audioPreviewAssets.find((item) => item.id !== id);
-                                setActiveAudioPreviewId(fallback?.id);
+                                setActiveAudioPreviewId(remaining[0]?.id);
+                              }
+                              if (remaining.length === 0 && activeSourceTarget === "audio") {
+                                setActiveSourceTarget(videoSourceAsset ? "video" : null);
                               }
                             }}
                             closeAll={() => {
                               audioPreviewHub.pause();
                               setAudioPreviewIds([]);
                               setActiveAudioPreviewId(undefined);
+                              if (activeSourceTarget === "audio") {
+                                setActiveSourceTarget(videoSourceAsset ? "video" : null);
+                              }
                             }}
                             addToTimeline={(asset, span) => addAsset(asset.id, undefined, undefined, undefined, false, span)}
+                            edit={(asset, track, mode, span) => placeSource(asset, track, mode, span)}
                             pauseProgram={() => setPlaying(false)}
                           />
                         )}
@@ -7195,34 +7236,44 @@ function App() {
               >
                 {videoSourceAsset && (
                   <>
-                    <SourceViewer
-                      key={`${videoSourceAsset.id}:${compatibilityPreview(videoSourceAsset, compatibilitySources.has(videoSourceAsset.path)) || videoSourceAsset.optimized || videoSourceAsset.path}`}
-                      previewPath={compatibilityPreview(videoSourceAsset, compatibilitySources.has(videoSourceAsset.path)) || videoSourceAsset.optimized || videoSourceAsset.path}
-                      onPreviewError={useCompatiblePreview} asset={videoSourceAsset} fps={project.fps}
-                      editRef={sourceEdit} jump={source?.jump} playing={playing} pauseProgram={() => setPlaying(false)} close={() => setSource(undefined)}
-                      reveal={source?.clip && project.clips.some(({ id }) => id === source.clip) ? (at) => revealSourceFrame(source.clip!, at) : undefined}
-                      add={(range) => addAsset(videoSourceAsset.id, undefined, undefined, undefined, false, range)}
-                      tracks={project.tracks.filter((track) => track.kind === "video" && !track.locked)}
-                      saveSubclip={(name, span) => commit((p) => ({ ...p, assets: p.assets.map((asset) =>
-                        asset.id === videoSourceAsset.id ? { ...asset, sourceRanges: [...(asset.sourceRanges ?? []), { id: uid(), name, ...span }] } : asset) }))}
-                      deleteSubclip={(id) => commit((p) => ({ ...p, assets: p.assets.map((asset) =>
-                        asset.id === videoSourceAsset.id ? { ...asset, sourceRanges: asset.sourceRanges?.filter((item) => item.id !== id) } : asset) }))}
-                      fourPoint={range ? (track, mode, sourceRange) => {
-                        const item = { ...newClip(track, range.start, videoSourceAsset), source: sourceRange.start,
-                          length: sourceRange.end - sourceRange.start };
-                        try {
-                          const next = fourPointEdit(project, item, range, mode);
-                          commit(() => next);
-                          seek(range.start);
-                          setClipSelection(item.id);
-                        } catch (error) { setNotice(errorMessage(error)); }
-                      } : undefined}
-                      audioTracks={videoSourceAsset.kind === "video" && videoSourceAsset.audio
-                        ? project.tracks.filter((track) => track.kind === "audio" && !track.locked) : []}
-                      edit={(track, mode, range, patch, channel) => placeSource(videoSourceAsset, track, mode, range, patch, channel)}
-                      drag={(event, range) => drag.begin(event, { kind: "media", id: videoSourceAsset.id, label: videoSourceAsset.name, range })}
-                      ignoreClick={drag.preventDragClick}
-                    />
+                    <div
+                      style={{ display: "contents" }}
+                      onPointerDownCapture={() => setActiveSourceTarget("video")}
+                      onFocusCapture={() => setActiveSourceTarget("video")}
+                    >
+                      <SourceViewer
+                        key={`${videoSourceAsset.id}:${compatibilityPreview(videoSourceAsset, compatibilitySources.has(videoSourceAsset.path)) || videoSourceAsset.optimized || videoSourceAsset.path}`}
+                        previewPath={compatibilityPreview(videoSourceAsset, compatibilitySources.has(videoSourceAsset.path)) || videoSourceAsset.optimized || videoSourceAsset.path}
+                        onPreviewError={useCompatiblePreview} asset={videoSourceAsset} fps={project.fps}
+                        editRef={sourceEdit} jump={source?.jump} playing={playing} pauseProgram={() => setPlaying(false)}
+                        close={() => {
+                          setSource(undefined);
+                          setActiveSourceTarget(audioPreviewAssets.length ? "audio" : null);
+                        }}
+                        reveal={source?.clip && project.clips.some(({ id }) => id === source.clip) ? (at) => revealSourceFrame(source.clip!, at) : undefined}
+                        add={(range) => addAsset(videoSourceAsset.id, undefined, undefined, undefined, false, range)}
+                        tracks={project.tracks.filter((track) => track.kind === "video" && !track.locked)}
+                        saveSubclip={(name, span) => commit((p) => ({ ...p, assets: p.assets.map((asset) =>
+                          asset.id === videoSourceAsset.id ? { ...asset, sourceRanges: [...(asset.sourceRanges ?? []), { id: uid(), name, ...span }] } : asset) }))}
+                        deleteSubclip={(id) => commit((p) => ({ ...p, assets: p.assets.map((asset) =>
+                          asset.id === videoSourceAsset.id ? { ...asset, sourceRanges: asset.sourceRanges?.filter((item) => item.id !== id) } : asset) }))}
+                        fourPoint={range ? (track, mode, sourceRange) => {
+                          const item = { ...newClip(track, range.start, videoSourceAsset), source: sourceRange.start,
+                            length: sourceRange.end - sourceRange.start };
+                          try {
+                            const next = fourPointEdit(project, item, range, mode);
+                            commit(() => next);
+                            seek(range.start);
+                            setClipSelection(item.id);
+                          } catch (error) { setNotice(errorMessage(error)); }
+                        } : undefined}
+                        audioTracks={videoSourceAsset.kind === "video" && videoSourceAsset.audio
+                          ? project.tracks.filter((track) => track.kind === "audio" && !track.locked) : []}
+                        edit={(track, mode, range, patch, channel) => placeSource(videoSourceAsset, track, mode, range, patch, channel)}
+                        drag={(event, range) => drag.begin(event, { kind: "media", id: videoSourceAsset.id, label: videoSourceAsset.name, range })}
+                        ignoreClick={drag.preventDragClick}
+                      />
+                    </div>
                     <div
                       role="separator"
                       aria-orientation="vertical"

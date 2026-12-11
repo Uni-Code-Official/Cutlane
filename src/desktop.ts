@@ -279,7 +279,7 @@ export const renameDraft = (id: string, name: string) => invoke<void>("rename_dr
 
 export const deleteDraft = (id: string) => invoke<void>("delete_draft", { id });
 
-export const renameSavedProject = (path: string, name: string) =>
-  invoke<void>("rename_saved_project", { path, name });
+export const renameSavedProject = (path: string, name: string, revision?: string) =>
+  invoke<string>("rename_saved_project", { path, name, revision: revision ?? null });
 
 export const deleteSavedProject = (path: string) => invoke<void>("delete_saved_project", { path });

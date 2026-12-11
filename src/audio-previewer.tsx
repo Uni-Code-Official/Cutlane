@@ -1,6 +1,7 @@
 import { Pause, Play, Plus, RotateCcw, X } from "lucide-react";
-import { useEffect, useMemo, useRef, useState } from "react";
-import type { Asset, EditRange } from "./model";
+import { useEffect, useImperativeHandle, useMemo, useRef, useState, type RefObject } from "react";
+import type { Asset, EditRange, Track } from "./model";
+import type { SourceEdit } from "./source-viewer";
 
 const sampleWaveform = (peaks: number[] | undefined, count: number): number[] => {
   if (peaks && peaks.length > 0) {
@@ -271,25 +272,36 @@ export function AudioSourceDock({
   assets,
   activeId,
   jump,
+  tracks = [],
+  editRef,
+  activeTarget = false,
+  onActivate,
   urlFor,
   select,
   closeAsset,
   closeAll,
   addToTimeline,
+  edit,
   pauseProgram,
 }: {
   assets: Asset[];
   activeId?: string;
   jump?: { id: string; time: number };
+  tracks?: Track[];
+  editRef?: RefObject<SourceEdit | null>;
+  activeTarget?: boolean;
+  onActivate?: () => void;
   urlFor: (asset: Asset) => string | undefined;
   select: (id: string) => void;
   closeAsset: (id: string) => void;
   closeAll: () => void;
   addToTimeline: (asset: Asset, range?: EditRange) => void;
+  edit?: (asset: Asset, track: Track, mode: "insert" | "overwrite", range?: EditRange) => void;
   pauseProgram: () => void;
 }) {
   const active = assets.find((asset) => asset.id === activeId) ?? assets[assets.length - 1];
   const [ranges, setRanges] = useState<Record<string, { start?: number; end?: number }>>({});
+  const [trackId, setTrackId] = useState<string>("");
   const state = useAudioPreviewState(active?.id ?? "");
   const scrubbing = useRef(false);
 
@@ -300,19 +312,31 @@ export function AudioSourceDock({
   }, [jump, active?.id]);
 
   const bars = useMemo(() => sampleWaveform(active?.peaks, 84), [active?.id, active?.peaks]);
+  const targetTrack = tracks.find((track) => track.id === trackId) ?? tracks[0];
+  const duration = Math.max(0.05, active?.duration || state.duration || 1);
+  const mark = active ? ranges[active.id] ?? {} : {};
+  const inTime = mark.start ?? 0;
+  const outTime = mark.end ?? duration;
+  const hasRange = mark.start !== undefined || mark.end !== undefined;
+  const invalidCustomRange = hasRange && outTime - inTime < 0.05;
+  const selectedRange =
+    hasRange && !invalidCustomRange ? { start: inTime, end: outTime } : undefined;
+
+  useImperativeHandle(
+    editRef,
+    () => (mode) => {
+      if (!active || !targetTrack || !edit || invalidCustomRange) return false;
+      edit(active, targetTrack, mode, selectedRange);
+      return true;
+    },
+    [active, targetTrack, edit, invalidCustomRange, selectedRange],
+  );
 
   if (!active) return null;
 
   const url = urlFor(active);
-  const duration = Math.max(0.05, active.duration || state.duration || 1);
   const currentTime = state.active ? state.currentTime : 0;
   const playRatio = Math.max(0, Math.min(1, currentTime / duration));
-  const mark = ranges[active.id] ?? {};
-  const inTime = mark.start ?? 0;
-  const outTime = mark.end ?? duration;
-  const hasRange = mark.start !== undefined || mark.end !== undefined;
-  const selectedRange =
-    hasRange && outTime - inTime >= 0.05 ? { start: inTime, end: outTime } : undefined;
 
   const seekFromClientX = (element: HTMLDivElement, clientX: number, autoplay = false) => {
     if (!url) return;
@@ -325,7 +349,12 @@ export function AudioSourceDock({
   };
 
   return (
-    <section className="audio-source-dock" aria-label="Audio media previewer">
+    <section
+      className={`audio-source-dock${activeTarget ? " is-targeted" : ""}`}
+      aria-label="Audio media previewer"
+      onPointerDownCapture={() => onActivate?.()}
+      onFocusCapture={() => onActivate?.()}
+    >
       <div className="audio-dock-tabs">
         <div className="audio-dock-tab-list">
           {assets.map((asset) => (
@@ -468,6 +497,39 @@ export function AudioSourceDock({
             >
               <RotateCcw size={12} />
             </button>
+          )}
+          {tracks.length > 0 && (
+            <select
+              aria-label="Audio destination track"
+              value={targetTrack?.id ?? ""}
+              onChange={(event) => setTrackId(event.currentTarget.value)}
+            >
+              {tracks.map((track) => (
+                <option key={track.id} value={track.id}>
+                  {track.name}
+                </option>
+              ))}
+            </select>
+          )}
+          {edit && (
+            <>
+              <button
+                type="button"
+                disabled={!targetTrack || invalidCustomRange}
+                onClick={() => edit(active, targetTrack!, "insert", selectedRange)}
+                title="Insert audio range at playhead"
+              >
+                Insert
+              </button>
+              <button
+                type="button"
+                disabled={!targetTrack || invalidCustomRange}
+                onClick={() => edit(active, targetTrack!, "overwrite", selectedRange)}
+                title="Overwrite with audio range at playhead"
+              >
+                Overwrite
+              </button>
+            </>
           )}
           <button
             type="button"

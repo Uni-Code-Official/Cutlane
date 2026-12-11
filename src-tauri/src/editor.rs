@@ -1416,6 +1416,8 @@ fn read_project(app: &AppHandle, file: &Path) -> Result<ProjectDocument> {
     }
     Ok(document)
 }
+static DRAFT_LOCK: Mutex<()> = Mutex::new(());
+
 fn backup_path(app: &AppHandle) -> Result<PathBuf> {
     let dir = app.path().app_data_dir().map_err(str_error)?;
     fs::create_dir_all(&dir).map_err(str_error)?;
@@ -1424,12 +1426,19 @@ fn backup_path(app: &AppHandle) -> Result<PathBuf> {
 
 #[tauri::command]
 pub async fn backup_project(app: AppHandle, project: Project, history: Option<SavedHistory>) -> Result<()> {
-    worker(move || project_file::write(&backup_path(&app)?, ProjectDocument { project, history })).await
+    worker(move || {
+        let _guard = DRAFT_LOCK.lock().map_err(str_error)?;
+        migrate_legacy_draft_locked(&app)?;
+        project_file::write(&backup_path(&app)?, ProjectDocument { project, history })
+    })
+    .await
 }
 
 #[tauri::command]
 pub async fn recover_project(app: AppHandle) -> Result<Option<ProjectDocument>> {
     worker(move || {
+        let _guard = DRAFT_LOCK.lock().map_err(str_error)?;
+        migrate_legacy_draft_locked(&app)?;
         let path = backup_path(&app)?;
         if !path.is_file() {
             return Ok(None);
@@ -1459,19 +1468,17 @@ fn drafts_dir(app: &AppHandle) -> Result<PathBuf> {
 }
 
 fn resolve_draft_path(app: &AppHandle, id: &str) -> Result<PathBuf> {
-    if id == "latest" {
-        return backup_path(app);
-    }
     let clean = id.trim();
-    if clean.is_empty()
-        || clean.len() > 80
-        || !clean
+    let mapped = if clean == "latest" { "legacy-recovery" } else { clean };
+    if mapped.is_empty()
+        || mapped.len() > 80
+        || !mapped
             .bytes()
             .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-' || byte == b'_')
     {
         return Err("Invalid draft identifier.".into());
     }
-    Ok(drafts_dir(app)?.join(format!("{clean}.cutlane")))
+    Ok(drafts_dir(app)?.join(format!("{mapped}.cutlane")))
 }
 
 fn draft_summary(app: &AppHandle, id: String, path: &Path) -> Option<SavedDraftSummary> {
@@ -1513,6 +1520,54 @@ fn draft_summary(app: &AppHandle, id: String, path: &Path) -> Option<SavedDraftS
     })
 }
 
+fn collect_drafts_locked(app: &AppHandle) -> Result<Vec<(PathBuf, SavedDraftSummary)>> {
+    let dir = drafts_dir(app)?;
+    let mut items = Vec::new();
+    if let Ok(entries) = fs::read_dir(&dir) {
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if path.extension().and_then(|ext| ext.to_str()) != Some("cutlane") {
+                continue;
+            }
+            let Some(id) = path.file_stem().and_then(|stem| stem.to_str()) else {
+                continue;
+            };
+            if let Some(summary) = draft_summary(app, id.to_owned(), &path) {
+                items.push((path, summary));
+            }
+        }
+    }
+    items.sort_by(|a, b| b.1.updated_at.cmp(&a.1.updated_at));
+    Ok(items)
+}
+
+fn migrate_legacy_draft_locked(app: &AppHandle) -> Result<()> {
+    let dir = drafts_dir(app)?;
+    let marker = dir.join(".legacy-migrated");
+    if marker.is_file() {
+        return Ok(());
+    }
+    let legacy = backup_path(app)?;
+    if legacy.is_file() && draft_summary(app, "legacy-recovery".into(), &legacy).is_some() {
+        let target = dir.join("legacy-recovery.cutlane");
+        if !target.is_file() {
+            fs::copy(&legacy, &target).map_err(str_error)?;
+        }
+    }
+    fs::write(&marker, b"1").map_err(str_error)?;
+    Ok(())
+}
+
+fn sync_latest_backup_locked(app: &AppHandle) -> Result<()> {
+    let latest = backup_path(app)?;
+    if let Some((newest_path, _)) = collect_drafts_locked(app)?.into_iter().next() {
+        fs::copy(&newest_path, &latest).map_err(str_error)?;
+    } else if latest.is_file() {
+        fs::remove_file(&latest).map_err(str_error)?;
+    }
+    Ok(())
+}
+
 #[tauri::command]
 pub async fn save_draft(
     app: AppHandle,
@@ -1521,10 +1576,11 @@ pub async fn save_draft(
     history: Option<SavedHistory>,
 ) -> Result<()> {
     worker(move || {
+        let _guard = DRAFT_LOCK.lock().map_err(str_error)?;
+        migrate_legacy_draft_locked(&app)?;
         let path = resolve_draft_path(&app, &id)?;
-        let latest = backup_path(&app)?;
         project_file::write(&path, ProjectDocument { project, history })?;
-        let _ = fs::copy(&path, &latest);
+        sync_latest_backup_locked(&app)?;
         Ok(())
     })
     .await
@@ -1533,32 +1589,12 @@ pub async fn save_draft(
 #[tauri::command]
 pub async fn list_drafts(app: AppHandle) -> Result<Vec<SavedDraftSummary>> {
     worker(move || {
-        let dir = drafts_dir(&app)?;
-        let mut items = Vec::new();
-        if let Ok(entries) = fs::read_dir(&dir) {
-            for entry in entries.flatten() {
-                let path = entry.path();
-                if path.extension().and_then(|ext| ext.to_str()) != Some("cutlane") {
-                    continue;
-                }
-                let Some(id) = path.file_stem().and_then(|stem| stem.to_str()) else {
-                    continue;
-                };
-                if let Some(summary) = draft_summary(&app, id.to_owned(), &path) {
-                    items.push(summary);
-                }
-            }
-        }
-        if items.is_empty() {
-            let legacy = backup_path(&app)?;
-            if legacy.is_file() {
-                if let Some(summary) = draft_summary(&app, "latest".into(), &legacy) {
-                    items.push(summary);
-                }
-            }
-        }
-        items.sort_by(|a, b| b.updated_at.cmp(&a.updated_at));
-        Ok(items)
+        let _guard = DRAFT_LOCK.lock().map_err(str_error)?;
+        migrate_legacy_draft_locked(&app)?;
+        Ok(collect_drafts_locked(&app)?
+            .into_iter()
+            .map(|(_, summary)| summary)
+            .collect())
     })
     .await
 }
@@ -1566,6 +1602,8 @@ pub async fn list_drafts(app: AppHandle) -> Result<Vec<SavedDraftSummary>> {
 #[tauri::command]
 pub async fn open_draft(app: AppHandle, id: String) -> Result<Option<ProjectDocument>> {
     worker(move || {
+        let _guard = DRAFT_LOCK.lock().map_err(str_error)?;
+        migrate_legacy_draft_locked(&app)?;
         let path = resolve_draft_path(&app, &id)?;
         if !path.is_file() {
             return Ok(None);
@@ -1582,13 +1620,17 @@ pub async fn rename_draft(app: AppHandle, id: String, name: String) -> Result<()
         return Err("Enter a project name.".into());
     }
     worker(move || {
+        let _guard = DRAFT_LOCK.lock().map_err(str_error)?;
+        migrate_legacy_draft_locked(&app)?;
         let path = resolve_draft_path(&app, &id)?;
         if !path.is_file() {
             return Err("Draft file was not found.".into());
         }
         let mut document = project_file::read(&path)?;
         document.project.name = next_name;
-        project_file::write(&path, document)
+        project_file::write(&path, document)?;
+        sync_latest_backup_locked(&app)?;
+        Ok(())
     })
     .await
 }
@@ -1596,17 +1638,20 @@ pub async fn rename_draft(app: AppHandle, id: String, name: String) -> Result<()
 #[tauri::command]
 pub async fn delete_draft(app: AppHandle, id: String) -> Result<()> {
     worker(move || {
+        let _guard = DRAFT_LOCK.lock().map_err(str_error)?;
+        migrate_legacy_draft_locked(&app)?;
         let path = resolve_draft_path(&app, &id)?;
         if path.is_file() {
             fs::remove_file(&path).map_err(str_error)?;
         }
+        sync_latest_backup_locked(&app)?;
         Ok(())
     })
     .await
 }
 
 #[tauri::command]
-pub async fn rename_saved_project(path: PathBuf, name: String) -> Result<()> {
+pub async fn rename_saved_project(path: PathBuf, name: String, revision: Option<String>) -> Result<String> {
     let next_name = name.trim().to_owned();
     if next_name.is_empty() {
         return Err("Enter a project name.".into());
@@ -1620,9 +1665,16 @@ pub async fn rename_saved_project(path: PathBuf, name: String) -> Result<()> {
         {
             return Err("Choose a valid Cutlane project file.".into());
         }
-        let mut document = project_file::read(&path)?;
+        let (mut document, current_revision) = project_file::read_revision(&path)
+            .map_err(|error| format!("Could not read project. {error}"))?;
+        if revision
+            .as_deref()
+            .is_some_and(|expected| expected != current_revision)
+        {
+            return Err("Project changed on disk.".into());
+        }
         document.project.name = next_name;
-        project_file::write(&path, document)
+        project_file::write_checked(&path, document, Some(&current_revision))
     })
     .await
 }
