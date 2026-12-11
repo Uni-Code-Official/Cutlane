@@ -1,13 +1,24 @@
 import assert from "node:assert/strict";
 import { createServer } from "vite";
 
-const vite = await createServer({ configFile: false, server: { middlewareMode: true }, appType: "custom" });
+const vite = await createServer({ configFile: false, optimizeDeps: { noDiscovery: true }, server: { middlewareMode: true }, appType: "custom" });
 try {
   const { emptyProject, newClip, endOf, sliceClip, renderClips } = await vite.ssrLoadModule("/src/model.ts");
   const { advancedTrim, batchClipSpeed, splitAudioDuration, deleteClips, fourPointEdit, styleSelectedCuts, transferKeyframes, chaptersFromMarkers, cutTime, dissolveCuts, editMarkedRange, matchCanvas, nudgeClips, parseTimecode,
     pasteClipAttributes, placeSourceOnTrack, setClipLinks, sourcePatchClips, selectedExport, sourceReplace, splitAt, tidyTimeline, timelineGaps } =
     await vite.ssrLoadModule("/src/editor-tools.ts");
   const { parseSubtitles, writeSubtitles, captionClips, checkCaptions, formatCaptions } = await vite.ssrLoadModule("/src/subtitles.ts");
+
+  const { parseLanguagePack } = await vite.ssrLoadModule("/src/interface-language.ts");
+  const pack = { version:1, name:"Fixture", locale:"ar-EG", direction:"rtl", messages:{"Timeline height":"ارتفاع الخط الزمني", "Placeholder":""} };
+  assert.deepEqual(parseLanguagePack(pack).messages, {"Timeline height":"ارتفاع الخط الزمني"});
+  assert.throws(() => parseLanguagePack({ ...pack, direction:"sideways" }), /direction/);
+  const { retuneTransformPreset } = await vite.ssrLoadModule("/src/transform-preset-controls.tsx");
+  const presetDemoTitle = newClip(emptyProject().tracks.find(track=>track.kind==="text"), 0);
+  const tuned = retuneTransformPreset({ ...presetDemoTitle, length:2, x:-50, keys:[{ at:1, x:0 }] }, 50, 2, "last");
+  assert.equal(tuned.x, -25);
+  assert.deepEqual(tuned.keys, [{at:0.5,x:0}]);
+
 
   const { callToAction, emphasizeCaptions, readTitleCsv, tutorialProject } = await vite.ssrLoadModule("/src/title-workflows.ts");
   const { validTitleAnimation } = await vite.ssrLoadModule("/src/title-motion.ts");

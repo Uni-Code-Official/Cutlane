@@ -555,6 +555,19 @@ export function Timeline({
           <div className="track-head ruler-head">Tracks</div>
           <div
             className="ruler"
+            role="group"
+            tabIndex={0}
+            aria-label={`Timeline ruler at ${timecode(current, project.fps)}. Use arrow keys to seek.`}
+            onKeyDown={(event) => {
+              if (event.target !== event.currentTarget) return;
+              const step = (event.shiftKey ? 10 : 1) / project.fps;
+              const value = event.key === "Home" ? 0 : event.key === "End" ? duration
+                : event.key === "ArrowLeft" ? current - step : event.key === "ArrowRight" ? current + step : undefined;
+              if (value === undefined) return;
+              event.preventDefault();
+              event.stopPropagation();
+              seek(clamp(value, 0, duration));
+            }}
             onPointerDown={(event) => {
               event.currentTarget.setPointerCapture(event.pointerId);
               if (event.button === 0) seekOn(event, true);

@@ -3767,3 +3767,5 @@ button.home-create:is(:hover, :focus-visible):not(:disabled) {
 .youtube-fields { border: 0; min-inline-size: 0; margin: 0; padding: 0; }
 
 .preset-curve-key { min-inline-size: 0; border: 1px solid var(--line); margin: 0; padding: 8px; }
+
+.timeline-resize:focus-visible, .ruler:focus-visible { outline: 2px solid currentColor; outline-offset: -1px; }

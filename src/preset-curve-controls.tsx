@@ -23,7 +23,7 @@ export function PresetCurveControls({ value, length, change }: {
     change([...keys, key].sort((a, b) => a.at - b.at));
   }
   return <details className="frame-controls">
-    <summary>Edit strength keyframes</summary>
+    <summary>Edit keyframes</summary>
     <div className="editor-form">
       {keys.map((key, index) => <fieldset key={index} className="preset-curve-key">
         <legend>Strength key {index + 1}</legend>

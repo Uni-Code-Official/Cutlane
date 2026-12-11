@@ -27,6 +27,13 @@ export function ClipMotionControls({motions,length,assets,snap,change}:{
           <output>{settings.speed ?? 1}×</output>
         </label>
         <PresetCurveControls value={settings.strengthKeys} length={length} change={(strengthKeys)=>apply({strengthKeys})} />
+        {settings.duration !== undefined && <label className="field"><span>Base duration (s)</span>
+          <input type="number" min={0.01} max={length} step={0.01} value={settings.duration}
+            onChange={(event) => {
+              const duration = event.currentTarget.valueAsNumber;
+              if (Number.isFinite(duration) && duration > 0) apply({ duration: Math.min(length, duration) });
+            }} />
+        </label>}
         <label className="field"><span>Delay (s)</span>
           <input type="number" min={0} max={length} step={.03} value={settings.delay ?? 0}
             onChange={(event)=>apply({delay:Number(event.currentTarget.value)})} />

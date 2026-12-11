@@ -53,8 +53,8 @@ export const freezeSourceFrame = (asset: Asset, time: number) =>
 export const exportHdrSource = (asset: Asset, start: number, seconds: number) =>
   invoke<string | null>("export_hdr_source", { asset, start, seconds });
 
-export const stabilizeClip = (asset: Asset, start: number, seconds: number, radius: number, crop: number, skew: number, autoSkew: boolean) =>
-  invoke<Asset>("stabilize_clip_range", { asset, start, seconds, radius, crop, skew, autoSkew });
+export const stabilizeClip = (asset: Asset, start: number, seconds: number, radius: number, crop: number, skew: number, autoSkew: boolean, smoothing?: number, zoom?: boolean) =>
+  invoke<Asset>("stabilize_clip_range", { asset, start, seconds, radius, crop, skew, autoSkew, smoothing, zoom });
 export const reverseMediaRange = (asset: Asset, start: number, seconds: number) =>
   invoke<Asset>("reverse_media_range", { asset, start, seconds });
 export const saveRecording = async (recording: Blob, kind: NonNullable<Asset["recordingKind"]>) =>
@@ -191,3 +191,42 @@ export type PublishedVideo = { id: string; url: string; visibility: string; publ
 export const publishYouTube = (
   id: string, options: { title: string; description: string; visibility: string; publishAt?: string; madeForKids: boolean },
 ) => invoke<PublishedVideo | null>("publish_youtube", { id, options });
+
+export type SocialProvider = "tikTok" | "instagram" | "x" | "linkedIn";
+export type SocialCreator = {
+  id: string;
+  name: string;
+  privacyOptions: string[];
+  commentDisabled: boolean;
+  duetDisabled: boolean;
+  stitchDisabled: boolean;
+  maxSeconds?: number;
+};
+export type SocialPost = {
+  provider: SocialProvider;
+  accessToken: string;
+  creatorId: string;
+  title: string;
+  description: string;
+  publishAt?: string;
+  privacy?: string;
+  comments: boolean;
+  duet: boolean;
+  stitch: boolean;
+  ownBrand: boolean;
+  paidPartnership: boolean;
+};
+export type SocialJob = {
+  id: string;
+  provider: SocialProvider;
+  title: string;
+  state: "scheduled" | "publishing" | "canceled" | "published" | "failed";
+  publishAt?: string;
+  detail?: string;
+};
+
+export const socialCreator = (provider: SocialProvider, accessToken: string) =>
+  invoke<SocialCreator>("social_creator", { provider, accessToken });
+export const startSocialPost = (id: string, post: SocialPost) => invoke<string>("start_social_post", { id, post });
+export const listSocialJobs = () => invoke<SocialJob[]>("social_publish_jobs");
+export const cancelSocialJob = (id: string) => invoke<void>("cancel_social_job", { id });

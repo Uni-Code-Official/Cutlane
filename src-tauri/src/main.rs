@@ -13,6 +13,8 @@ mod ograf;
 #[cfg(target_os = "windows")]
 mod youtube_publish;
 #[cfg(target_os = "windows")]
+mod social_publish;
+#[cfg(target_os = "windows")]
 mod silence;
 #[cfg(target_os = "windows")]
 mod cutout;
@@ -166,6 +168,7 @@ mod windows {
         tauri::Builder::default()
             .manage(HostView::default())
             .manage(crate::editor::EditorJobs::default())
+            .manage(crate::editor::SocialQueue::default())
             .manage(crate::review_share::ReviewShare::default())
             .manage(crate::editor::TitleExports::default())
             .invoke_handler(tauri::generate_handler![
@@ -221,6 +224,10 @@ mod windows {
                 crate::editor::start_review_share,
                 crate::editor::review_share_notes,
                 crate::editor::publish_youtube,
+                crate::editor::social_creator,
+                crate::editor::social_publish_jobs,
+                crate::editor::cancel_social_job,
+                crate::editor::start_social_post,
                 crate::editor::stop_review_share,
                 crate::editor::preview_export_output,
                 crate::editor::start_batch_export,

@@ -740,6 +740,67 @@ fn tagged_hdr_sources_make_rec709_proxies_and_exports() {
 }
 
 #[test]
+fn hdr_timeline_composites_hlg_pq_sdr_and_titles_at_ten_bit() {
+    use media::{export_with_options, DeliveryExtras, ExportFormat, ExportOptions};
+    let work = tempfile::tempdir().unwrap();
+    let tools = Ffmpeg::locate(None);
+    let mut assets = Vec::new();
+    for (name, level, transfer, primaries, matrix) in [
+        ("pq", 800, "smpte2084", "bt2020", "bt2020nc"),
+        ("hlg", 750, "arib-std-b67", "bt2020", "bt2020nc"),
+        ("sdr", 940, "bt709", "bt709", "bt709"),
+    ] {
+        let source = work.path().join(format!("{name}.mkv"));
+        let color = format!("format=yuv420p10le,geq=lum={level}:cb=512:cr=512,setparams=color_primaries={primaries}:colorspace={matrix}:color_trc={transfer}:range=limited");
+        assert!(media::quiet_cmd(&tools.ffmpeg).args(["-v", "error", "-f", "lavfi", "-i", "color=gray:s=320x240:r=24:d=1.2",
+            "-vf", &color, "-c:v", "ffv1", "-color_primaries", primaries, "-colorspace", matrix,
+            "-color_trc", transfer, "-color_range", "tv"]).arg(&source).status().unwrap().success());
+        let asset = tools.probe(&source, name.into(), work.path()).unwrap();
+        assert_eq!(serde_json::to_value(&asset).unwrap()["inputColor"]["signal"], if name == "sdr" { "rec709" } else { name });
+        assets.push(asset);
+    }
+    let mut top = clip("sdr-overlay", "overlay", "sdr", 0.0, 1.0);
+    top["scale"] = json!(25.0);
+    let mut caption = clip("title", "title", "", 0.1, 1.8);
+    caption["assetId"] = Value::Null;
+    caption["text"] = json!("HDR");
+    caption["y"] = json!(-30.0);
+    let project: Project = serde_json::from_value(json!({
+        "version":1,"name":"Mixed HDR","width":320,"height":240,"fps":24,
+        "assets": assets, "tracks":[track("title","text"),track("overlay","video"),track("base","video")],
+        "clips":[clip("pq","base","pq",0.0,1.0), clip("hlg","base","hlg",1.0,1.0), top, caption]
+    })).unwrap();
+    let output = work.path().join("composited-hdr.mp4");
+    let options = ExportOptions { format: ExportFormat::Av1,
+        extras: DeliveryExtras { hdr_pq: true, ..Default::default() }, ..Default::default() };
+    export_with_options(&tools, &project, &output, "fast", None, &Default::default(),
+        &AtomicBool::new(false), false, options, |_| {}).unwrap();
+    let original = tools.probe(&output, "hdr".into(), work.path()).unwrap();
+    let tags = serde_json::to_value(&original).unwrap();
+    assert_eq!(tags["inputColor"]["signal"], "pq");
+    assert_eq!(tags["inputColor"]["primaries"], "bt2020");
+    let get_plane = |at: &str| {
+        let decoded = media::quiet_cmd(&tools.ffmpeg).args(["-v", "error", "-ss", at, "-i"]).arg(&output)
+            .args(["-frames:v","1","-pix_fmt","yuv420p10le","-f","rawvideo","-threads","1","pipe:1"]).output().unwrap();
+        assert!(decoded.status.success(), "{}", media::error_tail(&decoded.stderr));
+        decoded.stdout
+    };
+    let at = |plane: &[u8], x: usize, y: usize| {
+        let i = (y * 320 + x) * 2;
+        u16::from_le_bytes([plane[i], plane[i + 1]])
+    };
+    let frame = get_plane("0.5");
+    let highlights = at(&frame, 20, 20);
+    let overlay = at(&frame, 160, 120);
+    assert!((790..810).contains(&highlights), "PQ highlights changed to {highlights}");
+    assert!((35..62).any(|y| (132..189).any(|x| at(&frame, x, y) < highlights - 100)),
+        "The SDR title did not composite into the HDR picture.");
+    assert!((500..620).contains(&overlay), "SDR white was not mapped to reference white: {overlay}");
+    let hlg = get_plane("1.4");
+    assert!((400..850).contains(&at(&hlg, 20, 20)));
+}
+
+#[test]
 fn surround_delivery_preserves_sources_and_routes_selected_channels() {
     use media::{export_with_options, DeliveryExtras, ExportFormat, ExportOptions};
     let work = tempfile::tempdir().unwrap();
@@ -2151,6 +2212,12 @@ fn stabilization_preserves_a_trimmed_clip_and_audio_with_edge_crop() {
     let metadata = serde_json::to_value(result).unwrap();
     assert_eq!(metadata["width"], 306);
     assert_eq!(metadata["height"], 230);
+    let warped = workspace.path().join("warp-stabilized.mp4");
+    let result = tools.warp_stabilize_range(&asset, 0.3, 1.2, 16, 8, 0.5, true, 0.0, true,
+        &warped, workspace.path()).unwrap();
+    assert!((result.duration - 1.2).abs() < 0.06, "{}", result.duration);
+    assert!(result.audio);
+    assert_eq!((result.width, result.height), (320, 240));
 }
 
 #[test]

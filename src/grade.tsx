@@ -718,16 +718,34 @@ function ColorWheel({
     x: (values[0] - (values[1] + values[2]) / 2) / 0.45,
     y: ((values[2] - values[1]) * Math.sqrt(3)) / (0.45 * 2),
   };
+  const average = values.reduce((sum, value) => sum + value, 0) / 3;
+  function colorBalance(x: number, y: number) {
+    const distance = Math.max(1, Math.hypot(x, y));
+    const [lo, hi] = name === "lift" ? [-0.5, 0.5] : [0.1, 3];
+    const output = [x, -0.5 * x - 0.866 * y, -0.5 * x + 0.866 * y].map(
+      (value) => Number(Math.min(hi, Math.max(lo, average + (0.3 * value) / distance)).toFixed(2)),
+    ) as [number, number, number];
+    change(output);
+  }
   return (
     <button
       type="button"
       className="color-wheel"
       disabled={disabled}
       aria-label={`${name} color balance`}
-      title={`${name} color balance. Click or drag, double-click to neutralize.`}
-      onDoubleClick={() => {
-        const average = values.reduce((sum, value) => sum + value, 0) / 3;
-        change([average, average, average]);
+      title={`${name} color balance. Use arrow keys to adjust and Home to reset.`}
+      onDoubleClick={() => change([average, average, average])}
+      onKeyDown={(event) => {
+        const step = event.shiftKey ? 0.25 : 0.08;
+        const offset: Record<string, [number, number]> = {
+          ArrowLeft: [-step, 0], ArrowRight: [step, 0], ArrowUp: [0, -step], ArrowDown: [0, step],
+        };
+        const delta = offset[event.key];
+        if (!delta && event.key !== "Home") return;
+        event.preventDefault();
+        event.stopPropagation();
+        if (!delta) change([average, average, average]);
+        else colorBalance(vector.x + delta[0], vector.y + delta[1]);
       }}
       onPointerDown={(event) => {
         if (event.button !== 0) return;
@@ -738,15 +756,7 @@ function ColorWheel({
         const box = event.currentTarget.getBoundingClientRect();
         const x = (2 * (event.clientX - box.left)) / box.width - 1,
           y = (2 * (event.clientY - box.top)) / box.height - 1;
-        const distance = Math.max(1, Math.hypot(x, y));
-        const average = values.reduce((sum, value) => sum + value, 0) / 3;
-        const [lo, hi] = name === "lift" ? [-0.5, 0.5] : [0.1, 3];
-        const output = [x, -0.5 * x - 0.866 * y, -0.5 * x + 0.866 * y].map(
-          (v) => Math.min(hi, Math.max(lo, average + (0.3 * v) / distance)),
-        );
-        change(
-          output.map((v) => Number(v.toFixed(2))) as [number, number, number],
-        );
+        colorBalance(x, y);
       }}
     >
       <span

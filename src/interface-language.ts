@@ -1,7 +1,117 @@
-export type InterfaceLanguage = "en" | "hi" | "ar";
+export type InterfaceLanguage = "en" | "hi" | "ar" | "custom";
+export type LanguagePack = { version: 1; locale: string; name: string; direction: "ltr" | "rtl"; messages: Record<string, string> };
+const customKey = "cutlane.interface-pack.v1";
+let customPack: LanguagePack | undefined;
+let active: InterfaceLanguage | undefined;
+
+export function parseLanguagePack(input: unknown): LanguagePack {
+  if (!input || typeof input !== "object" || Array.isArray(input)) throw new Error("Choose a Cutlane language pack.");
+  const pack = input as Partial<LanguagePack>;
+  if (pack.version !== 1 || typeof pack.name !== "string" || !pack.name.trim() || pack.name.length > 80 ||
+      typeof pack.locale !== "string" || !/^[a-z]{2,8}(?:-[a-z0-9]{1,8}){0,5}$/i.test(pack.locale) ||
+      !["ltr", "rtl"].includes(pack.direction ?? "") || !pack.messages || typeof pack.messages !== "object" || Array.isArray(pack.messages)) {
+    throw new Error("The language pack needs a locale, name, reading direction, and message list.");
+  }
+  const entries = Object.entries(pack.messages);
+  if (entries.length > 12_000 || entries.some(([key, value]) => !key.length || key.length > 3000 || typeof value !== "string" || value.length > 6000)) {
+    throw new Error("The language pack contains an invalid translation.");
+  }
+  return { version: 1, locale: pack.locale, name: pack.name.trim(), direction: pack.direction!,
+    messages: Object.fromEntries(entries.filter(([, value]) => value.length)) };
+}
+
+export function readLanguagePack() {
+  if (!customPack && typeof localStorage !== "undefined") {
+    try { customPack = parseLanguagePack(JSON.parse(localStorage.getItem(customKey) ?? "null")); } catch { /* Default locales are always available. */ }
+  }
+  return customPack;
+}
+
+export function installLanguagePack(pack: LanguagePack) {
+  localStorage.setItem(customKey, JSON.stringify(pack));
+  customPack = pack;
+}
+
 const key = "cutlane.interface-language";
 
 const hindi: Record<string, string | undefined> = {
+  "Publish video": "वीडियो प्रकाशित करें",
+  "Platform": "प्लैटफ़ॉर्म",
+  "Publishing queue": "प्रकाशन कतार",
+  "Review connected account": "कनेक्ट किए खाते की पुष्टि करें",
+  "Choose who can view this post": "चुनें कि यह पोस्ट कौन देख सकता है",
+  "Send to publishing queue": "प्रकाशन कतार में भेजें",
+  "Cancel scheduled post": "शेड्यूल की गई पोस्ट रद्द करें",
+  "Change account": "खाता बदलें",
+  "Publish time in this computer’s time zone": "इस कंप्यूटर के समय क्षेत्र में प्रकाशन समय",
+  "Allow comments": "टिप्पणियों की अनुमति दें",
+  "Allow duets": "डुएट की अनुमति दें",
+  "Allow stitches": "स्टिच की अनुमति दें",
+  "Visibility": "दृश्यता",
+  "Title": "शीर्षक",
+  "Description": "विवरण",
+  "Output color space": "आउटपुट का कलर स्पेस",
+  "Rec.709 (SDR)": "Rec.709 (SDR)",
+  "BT.2020 PQ (HDR)": "BT.2020 PQ (HDR)",
+  "Play original HDR export": "मूल HDR एक्सपोर्ट चलाएँ",
+  "Export HDR source range": "HDR स्रोत की चुनी हुई अवधि एक्सपोर्ट करें",
+  "Stabilization method": "स्थिरीकरण विधि",
+  "Warp and smooth": "वार्प करके गति स्मूद करें",
+  "Rigid stabilization": "पूरे फ़्रेम का स्थिरीकरण",
+  "Warp smoothing (seconds)": "वार्प स्मूदिंग (सेकंड)",
+  "Zoom cropped warp to the original frame size": "काटे हुए फ़्रेम को मूल आकार तक ज़ूम करें",
+  "Motion search": "गति की खोज",
+  "Small movement": "थोड़ी गति",
+  "Medium movement": "मध्यम गति",
+  "Large movement": "तेज़ गति",
+  "Edge crop": "किनारों की कटाई",
+  "Manual skew correction (°)": "हाथ से झुकाव सुधारें (°)",
+  "Analyze rolling-shutter skew across the clip": "क्लिप में रोलिंग शटर का झुकाव जाँचें",
+  "Stabilize clip": "क्लिप स्थिर करें",
+  "Download language template": "भाषा टेम्पलेट डाउनलोड करें",
+  "Import language pack": "भाषा पैक इम्पोर्ट करें",
+  "Source viewer": "स्रोत व्यूअर",
+  "Source playhead": "स्रोत का प्लेहेड",
+  "Mark source in": "स्रोत का शुरुआती बिंदु लगाएँ",
+  "Mark source out": "स्रोत का अंतिम बिंदु लगाएँ",
+  "Clear source marks": "स्रोत के निशान हटाएँ",
+  "Close source viewer": "स्रोत व्यूअर बंद करें",
+  "Timeline height": "टाइमलाइन की ऊँचाई",
+  "Resize timeline": "टाइमलाइन का आकार बदलें",
+  "Add timeline": "टाइमलाइन जोड़ें",
+  "Timeline tabs": "टाइमलाइन टैब",
+  "Edit keyframes": "कीफ़्रेम संपादित करें",
+  "Transform preset strength and speed": "ट्रांसफ़ॉर्म प्रीसेट की ताकत और गति",
+  "Apply to current keyframes": "वर्तमान कीफ़्रेम पर लागू करें",
+  "Keep this pose fixed": "यह स्थिति स्थिर रखें",
+  "First pose": "पहली स्थिति",
+  "Last pose": "आखिरी स्थिति",
+  "Strength (%)": "ताकत (%)",
+  "Strength multiplier (%)": "ताकत का गुणक (%)",
+  "Add strength curve": "ताकत का वक्र जोड़ें",
+  "Add strength key": "ताकत का कीफ़्रेम जोड़ें",
+  "Linear": "रैखिक",
+  "Smooth": "स्मूद",
+  "Hold": "स्थिर",
+  "Speed": "गति",
+  "Duration (seconds)": "अवधि (सेकंड)",
+  "Delay (s)": "देरी (सेकंड)",
+  "Base duration (s)": "मूल अवधि (सेकंड)",
+  "Transform keyframes": "ट्रांसफ़ॉर्म कीफ़्रेम",
+  "Clip animations": "क्लिप ऐनिमेशन",
+  "Tracks": "ट्रैक",
+  "Curve to next key": "अगले कीफ़्रेम तक का वक्र",
+  "Choose OGraf package": "OGraf पैकेज चुनें",
+  "No screen or window selected": "कोई स्क्रीन या विंडो नहीं चुनी गई",
+  "New project": "नया प्रोजेक्ट",
+  "Open source viewer": "स्रोत व्यूअर खोलें",
+  "Review file": "फ़ाइल की समीक्षा करें",
+  "Back to background jobs": "बैकग्राउंड कार्यों पर लौटें",
+  "Add brush point": "ब्रश बिंदु जोड़ें",
+  "Remove last brush point": "आखिरी ब्रश बिंदु हटाएँ",
+  "Reduce band by time and frequency": "समय और फ़्रीक्वेंसी से बैंड घटाएँ",
+  "Set curve point": "वक्र का बिंदु सेट करें",
+  "Checked": "चुना हुआ",
   "Clip actions": "क्लिप के विकल्प",
   "HDR source preview and export": "HDR स्रोत का पूर्वावलोकन और एक्सपोर्ट",
   "Activity log name": "गतिविधि लॉग में नाम",
@@ -114,6 +224,83 @@ const hindi: Record<string, string | undefined> = {
 };
 
 const arabic: Record<string, string | undefined> = {
+  "Publish video": "نشر الفيديو",
+  "Platform": "المنصة",
+  "Publishing queue": "قائمة انتظار النشر",
+  "Review connected account": "راجع الحساب المتصل",
+  "Choose who can view this post": "اختر من يمكنه مشاهدة المنشور",
+  "Send to publishing queue": "أرسل إلى قائمة انتظار النشر",
+  "Cancel scheduled post": "إلغاء المنشور المجدول",
+  "Change account": "تغيير الحساب",
+  "Publish time in this computer’s time zone": "وقت النشر حسب المنطقة الزمنية لهذا الكمبيوتر",
+  "Allow comments": "السماح بالتعليقات",
+  "Allow duets": "السماح بالثنائيات",
+  "Allow stitches": "السماح بالدمج",
+  "Visibility": "الظهور",
+  "Title": "العنوان",
+  "Description": "الوصف",
+  "Output color space": "فضاء ألوان الناتج",
+  "Rec.709 (SDR)": "Rec.709 (SDR)",
+  "BT.2020 PQ (HDR)": "BT.2020 PQ (HDR)",
+  "Play original HDR export": "شغّل التصدير الأصلي بتقنية HDR",
+  "Export HDR source range": "تصدير النطاق المحدد من مصدر HDR",
+  "Stabilization method": "طريقة التثبيت",
+  "Warp and smooth": "تشويه الصورة وتنعيم الحركة",
+  "Rigid stabilization": "تثبيت الإطار بالكامل",
+  "Warp smoothing (seconds)": "تنعيم التشويه (ثوانٍ)",
+  "Zoom cropped warp to the original frame size": "كبّر الإطار المقصوص إلى حجمه الأصلي",
+  "Motion search": "البحث عن الحركة",
+  "Small movement": "حركة صغيرة",
+  "Medium movement": "حركة متوسطة",
+  "Large movement": "حركة كبيرة",
+  "Edge crop": "اقتصاص الحواف",
+  "Manual skew correction (°)": "تصحيح الميل يدويًا (°)",
+  "Analyze rolling-shutter skew across the clip": "تحليل ميل الغالق المتدحرج عبر المقطع",
+  "Stabilize clip": "ثبّت المقطع",
+  "Download language template": "تنزيل قالب اللغة",
+  "Import language pack": "استيراد حزمة لغة",
+  "Source viewer": "عارض المصدر",
+  "Source playhead": "مؤشر تشغيل المصدر",
+  "Mark source in": "تحديد بداية المصدر",
+  "Mark source out": "تحديد نهاية المصدر",
+  "Clear source marks": "مسح علامات المصدر",
+  "Close source viewer": "إغلاق عارض المصدر",
+  "Timeline height": "ارتفاع الخط الزمني",
+  "Resize timeline": "تغيير حجم الخط الزمني",
+  "Add timeline": "إضافة خط زمني",
+  "Timeline tabs": "علامات تبويب الخط الزمني",
+  "Edit keyframes": "تحرير الإطارات الرئيسية",
+  "Transform preset strength and speed": "قوة وسرعة إعداد التحويل",
+  "Apply to current keyframes": "تطبيق على الإطارات الرئيسية الحالية",
+  "Keep this pose fixed": "ثبّت هذا الوضع",
+  "First pose": "الوضع الأول",
+  "Last pose": "الوضع الأخير",
+  "Strength (%)": "القوة (%)",
+  "Strength multiplier (%)": "مضاعف القوة (%)",
+  "Add strength curve": "إضافة منحنى القوة",
+  "Add strength key": "إضافة إطار رئيسي للقوة",
+  "Linear": "خطي",
+  "Smooth": "سلس",
+  "Hold": "ثابت",
+  "Speed": "السرعة",
+  "Duration (seconds)": "المدة (ثوانٍ)",
+  "Delay (s)": "التأخير (ثانية)",
+  "Base duration (s)": "المدة الأساسية (ثانية)",
+  "Transform keyframes": "الإطارات الرئيسية للتحويل",
+  "Clip animations": "حركة المقاطع",
+  "Tracks": "المسارات",
+  "Curve to next key": "المنحنى إلى الإطار الرئيسي التالي",
+  "Choose OGraf package": "اختر حزمة OGraf",
+  "No screen or window selected": "لم يتم اختيار شاشة أو نافذة",
+  "New project": "مشروع جديد",
+  "Open source viewer": "فتح عارض المصدر",
+  "Review file": "مراجعة الملف",
+  "Back to background jobs": "العودة إلى مهام الخلفية",
+  "Add brush point": "إضافة نقطة فرشاة",
+  "Remove last brush point": "إزالة آخر نقطة فرشاة",
+  "Reduce band by time and frequency": "خفّض النطاق حسب الوقت والتردد",
+  "Set curve point": "تحديد نقطة المنحنى",
+  "Checked": "محدد",
   "Clip actions": "إجراءات المقطع",
   "HDR source preview and export": "معاينة وتصدير مصدر HDR",
   "Activity log name": "الاسم في سجل النشاط",
@@ -220,16 +407,28 @@ const arabic: Record<string, string | undefined> = {
 const translations: Partial<Record<InterfaceLanguage, Record<string, string | undefined>>> = { ar: arabic, hi: hindi };
 
 export function readInterfaceLanguage(): InterfaceLanguage {
-  const language = localStorage.getItem(key);
+  const language = typeof localStorage === "undefined" ? "en" : localStorage.getItem(key);
+  if (language === "custom" && readLanguagePack()) return "custom";
   return language === "hi" || language === "ar" ? language : "en";
 }
 
 export function setInterfaceLanguage(language: InterfaceLanguage) {
+  active = language;
   localStorage.setItem(key, language);
-  document.documentElement.lang = language;
-  document.documentElement.dir = language === "ar" ? "rtl" : "ltr";
+  const pack = language === "custom" ? readLanguagePack() : undefined;
+  document.documentElement.lang = pack?.locale ?? language;
+  document.documentElement.dir = pack?.direction ?? (language === "ar" ? "rtl" : "ltr");
 }
 
 export function interfaceText(language: InterfaceLanguage, text: string) {
-  return translations[language]?.[text] ?? text;
+  const entries = language === "custom" ? readLanguagePack()?.messages : translations[language];
+  return entries && Object.hasOwn(entries, text) ? entries[text] ?? text : text;
+}
+
+export function translatedUiText(text: string, fields: unknown[] = []) {
+  const key = text.trim();
+  const translation = interfaceText(active ?? readInterfaceLanguage(), key);
+  const message = (text.slice(0, text.length - text.trimStart().length) + translation +
+    text.slice(text.trimEnd().length));
+  return fields.length ? message.replace(/\{(\d+)\}/g, (match, index) => Number(index) < fields.length ? String(fields[Number(index)]) : match) : message;
 }

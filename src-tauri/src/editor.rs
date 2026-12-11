@@ -94,6 +94,113 @@ pub async fn publish_youtube(
     }).await
 }
 
+#[derive(Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SocialJob {
+    id: String,
+    provider: crate::social_publish::Provider,
+    title: String,
+    state: &'static str,
+    publish_at: Option<String>,
+    detail: Option<String>,
+}
+
+#[derive(Default)]
+pub struct SocialQueue(Mutex<VecDeque<(SocialJob, Arc<AtomicBool>)>>);
+
+fn require_online(app: &AppHandle) -> Result<()> {
+    if offline_flag(app)?.is_file() {
+        return Err("Turn off local-only mode before using direct publishing.".into());
+    }
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn social_creator(
+    app: AppHandle, provider: crate::social_publish::Provider, access_token: String,
+) -> Result<crate::social_publish::Creator> {
+    require_online(&app)?;
+    worker(move || crate::social_publish::creator(provider, access_token.trim())).await
+}
+
+#[tauri::command]
+pub fn social_publish_jobs(queue: State<'_, SocialQueue>) -> Result<Vec<SocialJob>> {
+    Ok(queue.0.lock().map_err(str_error)?.iter().map(|(job, _)| job.clone()).collect())
+}
+
+#[tauri::command]
+pub fn cancel_social_job(queue: State<'_, SocialQueue>, id: String) -> Result<()> {
+    let mut jobs = queue.0.lock().map_err(str_error)?;
+    let (job, canceled) = jobs.iter_mut().find(|(job, _)| job.id == id).ok_or("This post is no longer in the queue.")?;
+    if job.state != "scheduled" {
+        return Err("Only posts that are waiting for their scheduled time can be canceled.".into());
+    }
+    canceled.store(true, Ordering::Release);
+    job.state = "canceled";
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn start_social_post(app: AppHandle, id: String, post: crate::social_publish::Post) -> Result<String> {
+    require_online(&app)?;
+    let at = post.validate()?;
+    let path = completed_file(&app, &id)?;
+    let (file, bytes) = crate::social_publish::open_export(&path)?;
+    let seconds = {
+        let tools = ffmpeg(&app);
+        worker(move || {
+            let probe = quiet_cmd(&tools.ffprobe).args(["-v", "error", "-show_entries", "format=duration",
+                "-of", "default=nk=1:nw=1"]).arg(&path).output().map_err(str_error)?;
+            let value = std::str::from_utf8(&probe.stdout).ok().and_then(|text| text.trim().parse::<f64>().ok());
+            value.filter(|seconds| probe.status.success() && seconds.is_finite() && *seconds > 0.0)
+                .ok_or_else(|| "Could not read the duration of the finished export.".into())
+        }).await?
+    };
+    let queue = app.state::<SocialQueue>();
+    let mut jobs = queue.0.lock().map_err(str_error)?;
+    jobs.retain(|(job, _)| job.state != "canceled");
+    if jobs.iter().filter(|(job, _)| matches!(job.state, "scheduled" | "publishing")).count() >= 8 {
+        return Err("Wait for a publishing job to finish before adding another.".into());
+    }
+    if jobs.len() >= 30 {
+        if let Some(index) = jobs.iter().rposition(|(job, _)| !matches!(job.state, "scheduled" | "publishing")) {
+            jobs.remove(index);
+        }
+    }
+    let job_id = uuid::Uuid::new_v4().to_string();
+    let canceled = Arc::new(AtomicBool::new(false));
+    jobs.push_front((SocialJob {
+        id: job_id.clone(), provider: post.provider, title: post.title.clone(),
+        state: if at.is_some() { "scheduled" } else { "publishing" }, publish_at: post.publish_at.clone(), detail: None,
+    }, canceled.clone()));
+    drop(jobs);
+    let task_id = job_id.clone();
+    std::thread::spawn(move || {
+        if let Some(at) = at {
+            while time::OffsetDateTime::now_utc() < at {
+                if canceled.load(Ordering::Acquire) { return; }
+                std::thread::sleep(std::time::Duration::from_secs(1));
+            }
+            let queue = app.state::<SocialQueue>();
+            let Ok(mut jobs) = queue.0.lock() else { return; };
+            let Some((job, _)) = jobs.iter_mut().find(|(job, _)| job.id == task_id) else { return; };
+            if job.state != "scheduled" || canceled.load(Ordering::Acquire) { return; }
+            job.state = "publishing";
+        }
+        let result = require_online(&app).and_then(|_| crate::social_publish::send_post(&post, file, bytes, seconds));
+        let queue = app.state::<SocialQueue>();
+        if let Ok(mut jobs) = queue.0.lock() {
+            if let Some((job, _)) = jobs.iter_mut().find(|(job, _)| job.id == task_id) {
+                match result {
+                    Ok(id) => { job.state = "published"; job.detail = Some(format!("{} post ID {id}", job.provider.label())); }
+                    Err(error) => { job.state = "failed"; job.detail = Some(error); }
+                }
+            }
+        };
+    });
+    Ok(job_id)
+}
+
 #[tauri::command]
 pub async fn start_review_share(app: AppHandle, id: String, address: String) -> Result<ReviewLinks> {
     let address: std::net::Ipv4Addr = address.trim().parse().map_err(|_| "Enter a private IPv4 address for this computer.")?;
@@ -537,10 +644,18 @@ pub async fn export_hdr_source(app: AppHandle, asset: Asset, start: f64, seconds
 }
 
 #[tauri::command]
-pub async fn stabilize_clip_range(app: AppHandle, asset: Asset, start: f64, seconds: f64, radius: u8, crop: u8, skew: Option<f64>, auto_skew: Option<bool>) -> Result<Asset> {
+pub async fn stabilize_clip_range(app: AppHandle, asset: Asset, start: f64, seconds: f64, radius: u8, crop: u8, skew: Option<f64>, auto_skew: Option<bool>, smoothing: Option<f64>, zoom: Option<bool>) -> Result<Asset> {
     worker(move || {
         let path = generated_media(&app, &format!("{}-stabilized.mp4", uuid::Uuid::new_v4()))?;
-        let media = ffmpeg(&app).stabilize_range(&asset, start, seconds, radius, crop, skew.unwrap_or(0.0), auto_skew.unwrap_or(false), &path, &cache(&app)?)?;
+        let tools = ffmpeg(&app);
+        let cache = cache(&app)?;
+        let skew = skew.unwrap_or(0.0);
+        let auto_skew = auto_skew.unwrap_or(false);
+        let media = match smoothing {
+            Some(smoothing) => tools.warp_stabilize_range(&asset, start, seconds, radius, crop, smoothing,
+                zoom.unwrap_or(true), skew, auto_skew, &path, &cache)?,
+            None => tools.stabilize_range(&asset, start, seconds, radius, crop, skew, auto_skew, &path, &cache)?,
+        };
         allow_asset(&app, &media);
         Ok(media)
     }).await

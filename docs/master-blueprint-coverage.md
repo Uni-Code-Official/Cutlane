@@ -1,14 +1,14 @@
 # Cutlane master blueprint coverage
 
-Scope is the 407 numbered requirements in *Pro Video Editor — Master Feature Blueprint*, reviewed against the development source based on Cutlane 0.25.0 and the checks for this update. Preset catalog entry counts are independent of the blueprint count.
+Scope is the 407 numbered requirements in *Pro Video Editor — Master Feature Blueprint*, reviewed against the Cutlane 0.26.0 development source and the checks for this update. Preset catalog entry counts are independent of the blueprint count.
 
 | Implemented | Partial | Open | Unverified | Total |
 | ---: | ---: | ---: | ---: | ---: |
-| 259 | 31 | 117 | 0 | 407 |
+| 265 | 25 | 117 | 0 | 407 |
 
 Implemented rows have a working editor path identified. Partial rows have a remaining software requirement. Device checks still due for implemented workflows are recorded in their evidence. Open rows have no matching workflow identified. Unverified rows need a closer review of the source or preset coverage.
 
-F001 through F250 contain 244 implemented, 6 partial and 0 open requirements.
+F001 through F250 contain 250 implemented, 0 partial and 0 open requirements.
 
 ## Foundation
 
@@ -83,9 +83,9 @@ F001 through F250 contain 244 implemented, 6 partial and 0 open requirements.
 | F067 | Dockable panels | Implemented | Reorder and resize media, preview and properties panels, resize the timeline, and save or restore named workspace layouts. |
 | F068 | Preferences | Implemented | Saves default still and title durations, cache location, autosave delay and English or Hindi. Core workspace navigation and preference labels use the chosen language. |
 | F069 | First-run tutorial | Implemented | Editable sample project with guided seek, split and undo actions and shortcut hints. |
-| F070 | Localization | Partial | English, Hindi and Arabic shell, settings and dialog heading translations. Arabic preserves left-to-right canvas, time and timeline coordinates. Some tool and inspector content remains untranslated. |
+| F070 | Localization | Implemented | Editor and tool labels are extracted into an editable language template. Local language packs can be imported and set to either reading direction. Built-in English, Hindi and Arabic remain available. Timeline coordinates keep their orientation in RTL. |
 | F071 | Status bar | Implemented | Status bar shows save state, measured local cache size and progress for the active background task. |
-| F072 | Accessibility basics | Partial | High contrast, scaling, modal focus, F6 panel navigation, keyboard clip movement, resizing and mask entry. Shift+F10 opens clip actions with arrow navigation and focus restoration. Keyboard controls cover mesh points, liquify, grade curves and spectral edits. The full pointer-only control audit remains. |
+| F072 | Accessibility basics | Implemented | Full keyboard paths across the workspace, timeline, source viewer, library, inspector and dialogs. Includes keyboard seeking and resizing, clip context actions with focus restoration, graphical edit controls, high contrast and interface scaling. Physical screen-reader and display checks are still due. |
 
 ## Speed Layer
 
@@ -106,7 +106,7 @@ F001 through F250 contain 244 implemented, 6 partial and 0 open requirements.
 | F085 | Timeline search | Implemented | Search clips, effects, marker names and comments, captions and saved source transcripts. Jump to the matching timeline position. |
 | F086 | Tidy timeline | Implemented | Tidy timelines or align selected audio takes against picture and tidy in one edit. Respects locked tracks and occupied ranges. |
 | F087 | One-click animation presets | Implemented | Apply Pop, Slide, Bounce, Spin, Zoom, Fade and Wiggle to selected picture, title and shape clips. In, out and looping modes produce editable keyframes. |
-| F088 | Strength and Speed sliders | Partial | Clip and title catalog animations expose strength and speed sliders and editable hold, linear and smooth strength keys. Transform motion recipes generate editable keys. Older fade and zoom animations can be upgraded in the inspector. Other legacy preset types still need a controls audit. |
+| F088 | Strength and Speed sliders | Implemented | Clip and title animation presets expose strength and speed sliders and editable strength curves. Saved legacy fades and zooms use those controls directly. Legacy title animations generated as transform keys also expose strength, speed, pose anchoring and individual keyframe editing. |
 | F089 | Text animation presets | Implemented | Text-animation presets with character, word and line variants. |
 | F090 | Hover preview | Implemented | Hover or focus ready titles, effects, filters, animations and visual transitions to see them in the project viewer without changing the timeline. |
 | F091 | Speed-ramp presets | Implemented | Hero moment, bullet time, montage pulse and flash in/out can align to beat markers. Each preset preserves the source range and cut duration in an editable compound. |
@@ -158,7 +158,7 @@ F001 through F250 contain 244 implemented, 6 partial and 0 open requirements.
 | F137 | Platform presets with warnings | Implemented | Shorts, Reels and TikTok presets set delivery format, size, frame rate and audio target. Export checks duration, frame geometry, estimated size or size limit, and audio loudness. |
 | F138 | Export queue | Implemented | Reserve destinations and queue, reorder or remove single exports during the current editor session. |
 | F139 | Target file size | Implemented | Calculate the bitrate from the file-size limit and duration, retry oversized output and verify the final file size before saving. |
-| F140 | Direct publish | Partial | Finished MP4 exports can be uploaded to YouTube with a desktop OAuth client, title, description, visibility and scheduling. OAuth validation and upload were checked against local fixtures. Live YouTube validation and direct TikTok, Instagram, X and LinkedIn integrations remain. |
+| F140 | Direct publish | Implemented | Exported MP4 can be sent to YouTube, TikTok, Instagram, X and LinkedIn with title and description. YouTube accepts a platform schedule. The other providers use the local publishing queue while Cutlane is open. Provider uploads and metadata passed local protocol fixtures. Live account verification requires authorized provider credentials. |
 | F141 | Thumbnail maker | Implemented | Build a thumbnail from the picture at the playhead, add a headline and sticker, and queue three distinct PNG layouts. |
 | F142 | Loop exports | Implemented | Looping GIF, WebP and APNG. Render short MP4 loops from In / Out. |
 | F143 | Chapter list from markers | Implemented | Copy a chapter list from timeline markers. |
@@ -194,14 +194,14 @@ F001 through F250 contain 244 implemented, 6 partial and 0 open requirements.
 | F168 | Parent and child linking | Implemented | Picture and title layers follow position, rotation and scale changes in a same-timeline parent. Parenting preserves the child’s starting transform, prevents cycles in the editor and supports chains. |
 | F169 | Simple expressions | Implemented | Validated wiggle, periodic loop and channel-link formulas work in preview and export. Trims retain the expression phase. |
 | F170 | Motion blur | Implemented | Picture clips offer a 0–360° shutter angle for keyed and tracked transform motion. Export stages the same subframe motion samples used by the viewer. |
-| F171 | Stabilizer | Partial | Rigid stabilization with adjustable crop, manual skew and optional per-frame rolling-shutter estimation. Unit tests and a trimmed audio-video render pass. Advanced spatial warp smoothing remains. |
+| F171 | Stabilizer | Implemented | Rigid and spatial warp stabilization with a temporally smoothed motion grid, edge crop and optional zoom to source dimensions. Automatic or manual rolling-shutter skew correction. Native tests verify regional motion, inverse sampling, timing, framing and audio preservation. |
 | F172 | Primary wheels | Implemented | Lift, gamma and gain wheels and values. |
 | F173 | Curves | Implemented | Linked and individual channel curves. |
 | F174 | Scopes | Implemented | Waveform, parade, histogram and vectorscope on source media. |
 | F175 | LUT support | Implemented | Import, apply and export .cube files using input and output slots around the frame-effect chain. Each slot has an intensity control. |
 | F176 | Camera log detection | Implemented | Detects tagged Sony S-Log2/3, Panasonic V-Log, Canon C-Log1/2/3, ARRI LogC3/C4, DJI D-Log and Apple Log. Built-in Rec.709 conversions cover the listed profiles and common gamuts. Select a profile manually for untagged clips and import a LUT for other profiles. |
 | F177 | Color-managed pipeline | Implemented | Rec.709 working and delivery color. Tagged Rec.2020 SDR, sRGB, HLG and PQ video is normalized in native preview copies and export. Unknown profiles retain their original interpretation. |
-| F178 | HDR support | Partial | PQ and HLG sources can play directly in the source viewer and export selected source ranges to tagged 10-bit AV1 MP4. The main timeline supports HDR-to-SDR tone mapping and tagged Rec.709 exports. Full HDR timeline compositing and HDR display validation remain. |
+| F178 | HDR support | Implemented | PQ and HLG source playback, tone-mapped Rec.709 previews and exports, and 10-bit BT.2020 PQ master exports with normal timeline compositing. Tests check mixed PQ, HLG, SDR and title layers, preserved highlight values and stream tags. Original HDR playback is available for completed masters. Physical HDR monitor checks are still due. |
 | F179 | Secondary grading | Implemented | HSL qualification limits saturation and exposure changes by hue, saturation and lightness. Optional shape windows can follow tracked position. |
 | F180 | Shot match | Implemented | Sample a graded timeline shot or import a reference still, then match channel exposure and contrast as an editable grade stage. |
 | F181 | Layered grading | Implemented | Clip and compound grades stack with a full-timeline adjustment grade. Adjustment layers render only within their timeline span. |

@@ -1,4 +1,4 @@
-import { YouTubePublish } from "./youtube-publish";
+import { SocialJobs, SocialPublish } from "./social-publish";
 import { CameraLogTools } from "./camera-log-tools";
 import { compatibilityPreview, mayNeedPreviewCopy } from "./preview-compatibility";
 import { backgroundModes } from "./animated-background";
@@ -12,14 +12,15 @@ import { TransformTools } from "./transform-tools";
 import { CornerPinTools } from "./corner-pin-tools";
 import { customFont, loadProjectFont, ProjectFonts, type ProjectFont } from "./project-fonts";
 import { type CornerKey, type Quad } from "./corner-pin";
-import { interfaceText, readInterfaceLanguage, setInterfaceLanguage, type InterfaceLanguage } from "./interface-language";
+import { interfaceText, installLanguagePack, parseLanguagePack, readInterfaceLanguage, readLanguagePack, setInterfaceLanguage, type InterfaceLanguage } from "./interface-language";
 import { applyFinishingRecipe, finishingRecipes, recipeTargets, type FinishingRecipe } from "./finishing-recipes";
 import { applyQuickMotion, hitDelay, projectHitPoints, quickMotions, type QuickMotion } from "./quick-motion";
 import { refitFormats, refitLayout } from "./layout-refit";
 import { localOnlyEnabled, setLocalOnlyPreference } from "./local-mode";
 import { effectStyle } from "./effect-styles";
 import { ClipMotionControls } from "./clip-motion-controls";
-import { clipMotionProfile } from "./clip-motion";
+import { clipMotionProfile, type ClipMotion } from "./clip-motion";
+import { TransformPresetControls } from "./transform-preset-controls";
 import { SceneCutControls } from "./scene-cut-controls";
 import { FrameControls } from "./frame-controls";
 import { frameType } from "./frame-effects";
@@ -312,7 +313,7 @@ type Dialog =
   | "caption-format"
   | "review-comments"
   | "review-share"
-  | "youtube-publish"
+  | "social-publish"
   | "shared-media"
   | "phone-import"
   | "export-playback"
@@ -376,7 +377,7 @@ const dialogNames: Record<Exclude<Dialog, null>, string> = {
   "caption-format": "Format captions",
   "review-comments": "Review comments",
   "review-share": "Review links",
-  "youtube-publish": "Upload to YouTube",
+  "social-publish": "Publish video",
   "shared-media": "Shared media library",
   "phone-import": "Import from phone",
   "export-playback": "Export playback",
@@ -1029,28 +1030,17 @@ function Inspector({
               <TitleMotionControls animation={clip.textVisual.animation} length={clip.length}
                 onChange={(animation) => patch({ textVisual: { ...clip.textVisual, animation } })} />
             </>}
-            {clip.assetId && track?.kind === "video" &&
-              (clip.visualFadeIn || clip.visualFadeOut || clip.zoomIn || clip.zoomOut) ? (
-                <>
-                  <div className="section-label">Clip animation</div>
-                  {clip.visualFadeIn ? numeric("Fade in duration (s)", "visualFadeIn", 0, clip.length, 0.01) : null}
-                  {clip.visualFadeOut ? numeric("Fade out duration (s)", "visualFadeOut", 0, clip.length, 0.01) : null}
-                  {clip.zoomIn ? numeric("Zoom reveal duration (s)", "zoomIn", 0, clip.length, 0.01) : null}
-                  {clip.zoomOut ? numeric("Zoom exit duration (s)", "zoomOut", 0, clip.length, 0.01) : null}
-                  <button type="button" className="wide" onClick={() => {
-                    const phases = [
-                      ["a901", clip.visualFadeIn], ["a902", clip.visualFadeOut], ["a903", clip.zoomIn], ["a904", clip.zoomOut],
-                    ] as const;
-                    const motions = phases.flatMap(([id, duration]) => duration && duration > 0 ? [{ id, duration }] : []);
-                    patch({ motions: [...(clip.motions ?? []), ...motions],
-                      visualFadeIn: undefined, visualFadeOut: undefined, zoomIn: undefined, zoomOut: undefined });
-                  }}>Open strength and speed controls</button>
-                  <button className="wide" onClick={() => patch({
-                    visualFadeIn: undefined, visualFadeOut: undefined, zoomIn: undefined, zoomOut: undefined,
-                  })}>Remove clip animation</button>
-                </>
-              ) : null}
-            {!!clip.motions?.length && <ClipMotionControls motions={clip.motions} length={clip.length} assets={project.assets}
+            {(() => {
+              const legacyFields = [
+                ["a901", "visualFadeIn"], ["a902", "visualFadeOut"], ["a903", "zoomIn"], ["a904", "zoomOut"],
+              ] as const;
+              const legacy = new Map<ClipMotion, typeof legacyFields[number][1]>();
+              for (const [id, field] of legacyFields) {
+                const duration = clip[field];
+                if (duration && duration > 0) legacy.set({ id, duration }, field);
+              }
+              const motions = [...(clip.motions ?? []), ...legacy.keys()];
+              return motions.length > 0 && <ClipMotionControls motions={motions} length={clip.length} assets={project.assets}
               snap={(settings)=> {
                 const style=clipMotionProfile(settings.id);
                 const desired=clip.start+(settings.delay ?? 0)+(style?.duration ?? 0)*.25;
@@ -1063,8 +1053,14 @@ function Inspector({
                 const closest=beats.sort((a,b)=>Math.abs(a-desired)-Math.abs(b-desired))[0];
                 return closest===undefined ? undefined : Math.max(0,closest-clip.start-(style?.duration ?? 0)*.25);
               }}
-              change={(motions)=>patch({motions})} />}
+              change={(next) => {
+                const updated: Partial<Clip> = { motions: next.filter((motion) => !legacy.has(motion)) };
+                for (const [motion, field] of legacy) if (!next.includes(motion)) updated[field] = undefined;
+                patch(updated);
+              }} />;
+            })()}
             <div className="section-label">Transform keyframes</div>
+            {clip.keys.length > 0 && <TransformPresetControls key={clip.id} clip={clip} change={patch} />}
             {openKeyframeGraph && <button className="wide" onClick={openKeyframeGraph}>Open keyframe graph</button>}
             <label className="field">
               <span>Interpolation</span>
@@ -1210,6 +1206,9 @@ function App() {
   const rootProject = history.current;
   const [home, setHome] = useState(true);
   const [language, setLanguage] = useState(readInterfaceLanguage);
+  const [languagePack, setLanguagePack] = useState(readLanguagePack);
+  const chooseLanguage = (next: InterfaceLanguage) => { setInterfaceLanguage(next); setLanguage(next); };
+
   const t = (label: string) => interfaceText(language, label);
   useEffect(() => setInterfaceLanguage(language), [language]);
   const [alignRampToBeat, setAlignRampToBeat] = useState(true);
@@ -1387,6 +1386,7 @@ function App() {
   const [sharedFolder, setSharedFolder] = useState(() => localStorage.getItem("cutlane.shared-media-folder") ?? "");
   const [phones, setPhones] = useState<{ id: string; name: string }[]>([]);
   const [exportPlayback, setExportPlayback] = useState<Asset>();
+  const [playbackHdr, setPlaybackHdr] = useState(false);
   const [qcProof, setQcProof] = useState<{ id: string; start: number; fps: number; report?: io.DeliveryQc; error?: string }>();
   const [renderCache, setRenderCache] = useState<RenderCache>();
   const qcAnalyzed = useRef<string>(undefined);
@@ -1414,7 +1414,7 @@ function App() {
   const cutoutRequests = useRef(new Map<string, { clip: string; asset: string; address: TimelineAddress; epoch: number }>());
   const projectEpoch = useRef(0);
   const [localOnly, setLocalOnly] = useState(localOnlyEnabled);
-  const [youtubeExport, setYouTubeExport] = useState("");
+  const [socialExport, setSocialExport] = useState("");
   const [changingLocalOnly, setChangingLocalOnly] = useState(false);
   const presets = usePresetDownloads(localOnly);
   const [favorites, setFavorites] = useState(loadFavorites);
@@ -3006,6 +3006,7 @@ function App() {
     void withBusy("Preparing export playback", async () => {
       const media = await io.previewExportOutput(id);
       setExportPlayback(media);
+      setPlaybackHdr(["pq", "hlg"].includes(media.inputColor?.signal ?? "") && window.matchMedia("(video-dynamic-range: high)").matches);
       setDialog("export-playback");
     });
   }
@@ -3016,8 +3017,8 @@ function App() {
   }
 
   function publishCompletedExport(id: string) {
-    setYouTubeExport(id);
-    setDialog("youtube-publish");
+    setSocialExport(id);
+    setDialog("social-publish");
   }
 
   function searchEntries(commands: boolean): SearchEntry[] {
@@ -3075,7 +3076,7 @@ function App() {
           undefined, "finished export play file");
         action(`review-export/${job.id}`, `Share a review · ${job.name}`, () => reviewCompletedExport(job.id),
           undefined, "client low resolution review link editor viewer");
-        if (io.desktop && /\.mp4$/i.test(job.name)) action(`youtube-export/${job.id}`, `Upload to YouTube · ${job.name}`,
+        if (io.desktop && /\.mp4$/i.test(job.name)) action(`publish-export/${job.id}`, `Publish video · ${job.name}`,
           () => publishCompletedExport(job.id), undefined, "direct publish schedule video");
       }
 
@@ -4073,12 +4074,12 @@ function App() {
     });
   }
 
-  async function stabilizeSelected(item: Clip, asset: Asset, radius: number, crop: number, skew: number, autoSkew: boolean) {
+  async function stabilizeSelected(item: Clip, asset: Asset, radius: number, crop: number, skew: number, autoSkew: boolean, smoothing?: number, zoom?: boolean) {
     if (busy || activeJob) return;
     const epoch = projectEpoch.current;
     const span = Math.min(item.length * item.rate, asset.duration - item.source);
     await withBusy("Stabilizing selected video", async () => {
-      const derived = await io.stabilizeClip(asset, item.source, span, radius, crop, skew, autoSkew);
+      const derived = await io.stabilizeClip(asset, item.source, span, radius, crop, skew, autoSkew, smoothing, zoom);
       if (projectEpoch.current !== epoch) return;
       commitRoot((root) => changeTimeline(root, activeAddress, (current) => {
         if (!current.clips.some((clip) => clip.id === item.id && clip.assetId === item.assetId && clip.source === item.source &&
@@ -5463,7 +5464,7 @@ function App() {
     }
     await withBusy("Starting export", async () => {
       if (invalidBitrate || invalidExportSize || invalidSizeLimit) return;
-      const extras = { ...exportExtras, maxSizeBytes, broadcastCaptions: exportExtras.broadcastCaptions &&
+      const extras = { ...exportExtras, maxSizeBytes, hdrPq: !!exportExtras.hdrPq && ["av1", "hevc10"].includes(exportFormat), broadcastCaptions: exportExtras.broadcastCaptions &&
         ["prores", "prores4444", "dnxhr"].includes(exportFormat), broadcast708: exportExtras.broadcast708 && exportFormat === "h264" };
       if (exportMode === "timelines") {
         const snapshots: Project[] = [];
@@ -6765,6 +6766,23 @@ function App() {
           <div
             className="timeline-resize"
             title="Resize timeline"
+            role="separator"
+            aria-label="Timeline height"
+            aria-orientation="horizontal"
+            aria-controls="editor-timeline-pane"
+            aria-valuemin={27}
+            aria-valuemax={64}
+            aria-valuenow={Math.round(timelineHeight)}
+            tabIndex={0}
+            onKeyDown={(event) => {
+              const step = event.shiftKey ? 5 : 1;
+              const size = event.key === "Home" ? 27 : event.key === "End" ? 64
+                : event.key === "ArrowUp" ? timelineHeight + step : event.key === "ArrowDown" ? timelineHeight - step : undefined;
+              if (size === undefined) return;
+              event.preventDefault();
+              event.stopPropagation();
+              setTimelineHeight(clamp(size, 27, 64));
+            }}
             onPointerDown={(event) =>
               event.currentTarget.setPointerCapture(event.pointerId)
             }
@@ -6779,7 +6797,7 @@ function App() {
                 );
             }}
           />
-          <section className="timeline pane" aria-label={t("Timeline")} tabIndex={-1} data-editor-pane>
+          <section id="editor-timeline-pane" className="timeline pane" aria-label={t("Timeline")} tabIndex={-1} data-editor-pane>
             <div className="sequence-tabs" aria-label="Timeline tabs">
               {openTimelines.map((item) => {
                 const key = timelineKey(item);
@@ -7303,8 +7321,8 @@ function App() {
                   setPluginPanel(opened);
                   setDialog(null);
                 }} />
-              ) : dialog === "youtube-publish" ? (
-                <YouTubePublish key={youtubeExport} id={youtubeExport} projectTitle={project.name} offline={localOnly} />
+              ) : dialog === "social-publish" ? (
+                <SocialPublish key={socialExport} id={socialExport} projectTitle={project.name} offline={localOnly} />
               ) : dialog === "new-project" ? (
                 <ProjectStart dirty={dirty} busy={!!busy} create={confirmNew} />
               ) : dialog === "commands" || dialog === "timeline-index" ? (
@@ -7647,8 +7665,12 @@ function App() {
                   }} />
               ) : dialog === "export-playback" && exportPlayback ? (
                 <div className="editor-form">
+                  {exportPlayback.kind === "video" && exportPlayback.proxy && ["pq", "hlg"].includes(exportPlayback.inputColor?.signal ?? "") &&
+                    <label className="field-check"><input type="checkbox" checked={playbackHdr}
+                      onChange={(event) => setPlaybackHdr(event.currentTarget.checked)} /> {t("Play original HDR export")}</label>}
                   {exportPlayback.kind === "video" ? <video className="delivery-player" controls autoPlay playsInline aria-label={exportPlayback.name}
-                    src={io.mediaUrl(exportPlayback.proxy ?? exportPlayback.path)} />
+                    src={io.mediaUrl(playbackHdr ? exportPlayback.path : exportPlayback.proxy ?? exportPlayback.path)}
+                    onError={() => { if (playbackHdr && exportPlayback.proxy) setPlaybackHdr(false); }} />
                     : exportPlayback.kind === "audio" ? <audio controls autoPlay aria-label={exportPlayback.name} src={io.mediaUrl(exportPlayback.proxy ?? exportPlayback.path)} />
                     : <img className="delivery-player" alt={exportPlayback.name} src={io.mediaUrl(exportPlayback.path)} />}
                   <button type="button" onClick={() => setDialog("jobs")}>Back to background jobs</button>
@@ -7668,11 +7690,40 @@ function App() {
                 <div className="preferences">
                   <label className="field"><span>{t("Interface language")}</span>
                     <Select id="editor-language" aria-label={t("Interface language")} value={language}
-                      onChange={(value) => setLanguage(value as InterfaceLanguage)}>
+                      onChange={(value) => chooseLanguage(value as InterfaceLanguage)}>
                       <option value="en">English</option><option value="hi" lang="hi">हिंदी</option>
                       <option value="ar" lang="ar" dir="rtl">العربية</option>
+                      {languagePack && <option value="custom" lang={languagePack.locale} dir={languagePack.direction}>{languagePack.name}</option>}
                     </Select>
                   </label>
+                  <div className="property-tools">
+                    <button type="button" onClick={() => void withBusy("Building language template", async () => {
+                      const { default: interfaceMessages } = await import("virtual:cutlane-interface-messages");
+                      const allMessages = new Set([...interfaceMessages, ...Object.values(dialogNames)]);
+                      const template = { version: 1, locale: "en", name: "Custom", direction: "ltr",
+                        messages: Object.fromEntries([...allMessages].sort().map((message) => [message, ""])) };
+                      const file = URL.createObjectURL(new Blob([JSON.stringify(template, null, 2)], { type: "application/json" }));
+                      const link = document.createElement("a");
+                      link.href = file;
+                      link.download = "Cutlane-language-template.json";
+                      link.click();
+                      window.setTimeout(() => URL.revokeObjectURL(file), 1000);
+                    })}>Download language template</button>
+                    <label className="field">Import language pack
+                      <input type="file" accept=".json,application/json" onChange={async (event) => {
+                        const file = event.currentTarget.files?.[0];
+                        event.currentTarget.value = "";
+                        if (!file) return;
+                        try {
+                          if (file.size > 2_000_000) throw new Error("Choose a language pack under 2 MB.");
+                          const pack = parseLanguagePack(JSON.parse(await file.text()));
+                          installLanguagePack(pack);
+                          setLanguagePack(pack);
+                          chooseLanguage("custom");
+                        } catch (error) { setNotice(errorMessage(error)); }
+                      }} />
+                    </label>
+                  </div>
                   <label className="field"><span>{t("Activity log name")}</span>
                     <input id="editor-activity-name" maxLength={80} placeholder="Local editor" value={editorName}
                       onChange={(event) => { setEditorName(event.currentTarget.value); localStorage.setItem("cutlane.editor-name", event.currentTarget.value); }} /></label>
@@ -8314,8 +8365,15 @@ function App() {
                 <form className="editor-form" onSubmit={(event) => {
                   event.preventDefault();
                   const options = new FormData(event.currentTarget);
-                  void stabilizeSelected(clip, pluginAsset, Number(options.get("strength")), Number(options.get("crop")), Number(options.get("skew")), options.has("auto-skew"));
+                  void stabilizeSelected(clip, pluginAsset, Number(options.get("strength")), Number(options.get("crop")), Number(options.get("skew")), options.has("auto-skew"),
+                    options.get("method") === "warp" ? Number(options.get("smoothing")) : undefined, options.has("zoom"));
                 }}>
+                  <label className="field"><span>{t("Stabilization method")}</span><select name="method" defaultValue="warp">
+                    <option value="warp">{t("Warp and smooth")}</option><option value="rigid">{t("Rigid stabilization")}</option>
+                  </select></label>
+                  <label className="field"><span>{t("Warp smoothing (seconds)")}</span>
+                    <input type="number" name="smoothing" defaultValue={0.6} min={0.1} max={2} step={0.1} required /></label>
+                  <label className="field-check"><input type="checkbox" name="zoom" defaultChecked /> {t("Zoom cropped warp to the original frame size")}</label>
                   <label className="field"><span>Motion search</span><select name="strength" defaultValue="16">
                     <option value="8">Small movement</option><option value="16">Medium movement</option><option value="32">Large movement</option>
                   </select></label>
@@ -8512,6 +8570,14 @@ function App() {
                       setExportQuality(item.quality); setExportWidth(item.width); setExportHeight(item.height); setExportBitrate(item.bitrate);
                       setExportSizeMb(item.maxSizeMb ?? "");
                     }} />}
+                  {["av1", "hevc10"].includes(exportFormat) && <label className="field">
+                    <span>{t("Output color space")}</span>
+                    <Select aria-label={t("Output color space")} value={exportExtras.hdrPq ? "pq" : "sdr"}
+                      onChange={(value) => setExportExtras((extras) => ({ ...extras, hdrPq: value === "pq" }))}>
+                      <option value="sdr">{t("Rec.709 (SDR)")}</option>
+                      <option value="pq">{t("BT.2020 PQ (HDR)")}</option>
+                    </Select>
+                  </label>}
                   {exportKind !== "audio" && <ReviewExport extras={exportExtras} metadata={exportKind === "video"}
                     broadcast={["prores", "prores4444", "dnxhr"].includes(exportFormat)} broadcast708={exportFormat === "h264"} change={setExportExtras} />}
                   {exportMode !== "stems" && (exportKind === "audio" || exportKind === "video") && <label className="field">
@@ -8584,6 +8650,7 @@ function App() {
                 </>
               ) : (
                 <>
+                  {io.desktop && <SocialJobs />}
                   {!jobs.length && !exportQueue.length && !queuedRunning && (
                     <p className="quiet">{t("No background jobs.")}</p>
                   )}
@@ -8635,7 +8702,7 @@ function App() {
                         {job.deliverable === "file" && <button type="button" disabled={!!busy} onClick={() => openCompletedExport(job.id)}>{t("Preview file")}</button>}
                         {job.deliverable === "file" && <button type="button" onClick={() => reviewCompletedExport(job.id)}>{t("Review links")}</button>}
                         {io.desktop && job.deliverable === "file" && /\.mp4$/i.test(job.name) &&
-                          <button type="button" onClick={() => publishCompletedExport(job.id)}>{t("Upload to YouTube")}</button>}
+                          <button type="button" onClick={() => publishCompletedExport(job.id)}>{t("Publish video")}</button>}
                         {job.deliverable === "file" && <button onClick={() => void io.copyExportForSharing(job.id)
                           .then(() => setNotice("Export copied. Paste the file into a chat or email."))
                           .catch((error) => setNotice(errorMessage(error)))}>{t("Copy file to share")}</button>}

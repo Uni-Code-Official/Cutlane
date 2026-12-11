@@ -10,10 +10,14 @@ mod audio_analysis;
 mod transform_expression;
 #[path = "input_color.rs"]
 mod input_color;
+#[path = "hdr_timeline.rs"]
+mod hdr_timeline;
 #[path = "cea708.rs"]
 mod cea708;
 #[path = "rolling_shutter.rs"]
 mod rolling_shutter;
+#[path = "warp_stabilization.rs"]
+mod warp_stabilization;
 #[path = "shared_media.rs"]
 pub mod shared_media;
 #[path = "corner_pin.rs"]
@@ -1094,6 +1098,27 @@ impl Ffmpeg {
         temp.persist(destination).map_err(str_error)
     }
 
+    pub fn warp_stabilize_range(
+        &self, asset: &Asset, start: f64, seconds: f64, radius: u8, crop: u8,
+        smoothing: f64, zoom: bool, skew: f64, auto_skew: bool, destination: &Path, cache: &Path,
+    ) -> Result<Asset> {
+        if asset.kind != "video" || asset.alpha_video || !asset.path.is_file() || !start.is_finite()
+            || !seconds.is_finite() || start < 0.0 || seconds < 0.1 || start + seconds > asset.duration + 0.05
+            || ![8, 16, 32].contains(&radius) || ![0, 4, 8, 12, 16].contains(&crop) || !skew.is_finite() {
+            return Err("Choose an available video range of at least 0.1 seconds without an alpha channel.".into());
+        }
+        warp_stabilization::export(self, asset, start, seconds, warp_stabilization::Settings {
+            search: radius, crop, smoothing, zoom, auto_skew, manual_skew: skew,
+        }, destination, cache)?;
+        match self.probe(destination, uuid::Uuid::new_v4().to_string(), cache) {
+            Ok(mut result) => {
+                result.name = format!("{} · Warp stabilized", asset.name);
+                Ok(result)
+            }
+            Err(error) => { let _ = fs::remove_file(destination); Err(error) }
+        }
+    }
+
     pub fn stabilize_range(&self, asset: &Asset, start: f64, seconds: f64, radius: u8,
         crop_percent: u8, skew_degrees: f64, auto_skew: bool, destination: &Path, cache: &Path) -> Result<Asset> {
         if asset.kind != "video" || asset.alpha_video || !asset.path.is_file() || !start.is_finite()
@@ -1578,6 +1603,7 @@ fn close_groups(
     groups: &mut Vec<(RenderGroup<'_>, String)>,
     keep: usize,
     next: usize,
+    hdr: bool,
 ) {
     while groups.len() > keep {
         let (group, parent) = groups.pop().expect("open compound group");
@@ -1591,7 +1617,7 @@ fn close_groups(
         }
         let tag = format!("group_out_{next}_{depth}");
         let (from, to) = (group.from, group.to);
-        let format = if groups.is_empty() {
+        let format = if hdr { ":format=yuv444p10" } else if groups.is_empty() {
             ""
         } else {
             ":format=auto"
@@ -1773,7 +1799,7 @@ fn build_title_frame_plan(project: &Project, range: Option<ExportRange>, embed_s
 fn overlay_program(
     graph: &mut Vec<String>, inputs: &mut Vec<(PathBuf, InputMode)>, source: &mut String,
     index: usize, fps: u32, span: Option<(f64, f64)>, range: Option<ExportRange>,
-    frames: &HashMap<usize, PreparedTitle>,
+    frames: &HashMap<usize, PreparedTitle>, hdr: bool,
 ) -> Result<()> {
     let Some((from, to)) = span else { return Ok(()); };
     let (first, end) = frame_window(from, to, fps, range);
@@ -1782,9 +1808,11 @@ fn overlay_program(
     if entry.first != first { return Err("Preset overlay timing changed during export.".into()); }
     let input = inputs.len();
     inputs.push((entry.path.clone(), InputMode::FrameSequence));
-    graph.push(format!("[{input}:v:0]format=rgba,settb=1/{fps},setpts=PTS+{first}[program{index}]"));
+    let preparation = if hdr { hdr_timeline::GRAPHIC } else { "format=rgba" };
+    graph.push(format!("[{input}:v:0]{preparation},settb=1/{fps},setpts=PTS+{first}[program{index}]"));
     let out = format!("programstage{index}");
-    graph.push(format!("[{source}][program{index}]overlay=format=auto:eof_action=pass:repeatlast=0[{out}]"));
+    let overlay = if hdr { hdr_timeline::OVERLAY } else { "auto" };
+    graph.push(format!("[{source}][program{index}]overlay=format={overlay}:eof_action=pass:repeatlast=0[{out}]"));
     *source = out;
     Ok(())
 }
@@ -2031,6 +2059,7 @@ pub struct DeliveryExtras {
     pub embedded_subtitles: bool,
     pub broadcast_captions: bool,
     pub broadcast708: bool,
+    pub hdr_pq: bool,
 }
 
 #[derive(Clone, Copy, Default, Deserialize, Serialize, PartialEq)]
@@ -2269,6 +2298,9 @@ pub struct ExportOptions {
 pub fn check_export_destination(tools: &Ffmpeg, output: &Path, seconds: f64,
     quality: &str, options: &ExportOptions) -> Result<()> {
     let format = options.format;
+    if options.extras.hdr_pq && !matches!(format, ExportFormat::Av1 | ExportFormat::Hevc10) {
+        return Err("Choose AV1 or 10-bit HEVC to export HDR PQ.".into());
+    }
     if options.extras.embedded_subtitles && options.extras.broadcast_captions && format.extension() != "mov" {
         return Err("Choose a MOV format for CEA-608 closed captions.".into());
     }
@@ -2316,12 +2348,21 @@ impl Graph {
             return Err("Add media or a title to the timeline before exporting.".into());
         }
         let (w, h, fps) = (project.width, project.height, project.fps);
+        let hdr = extras.hdr_pq && format.picture();
+        if hdr && !matches!(format, ExportFormat::Av1 | ExportFormat::Hevc10) {
+            return Err("Choose AV1 or 10-bit HEVC to export HDR PQ.".into());
+        }
+        if hdr && (extras.review.timecode || extras.review.safe_areas || !extras.review.watermark.is_empty()) {
+            return Err("Clear review proof overlays to make an HDR master. Export the proof in Rec.709.".into());
+        }
+        let overlay = if hdr { hdr_timeline::OVERLAY } else { "auto" };
+        let graphic = if hdr { hdr_timeline::GRAPHIC } else { "format=rgba" };
         let surround = extras.surround && format.supports_surround() && stem.is_none();
         let assets: HashMap<_, _> = project.assets.iter().map(|a| (a.id.as_str(), a)).collect();
         let mut graph = Vec::new();
         if format.picture() {
             let color = if format.alpha() { "black@0" } else { "black" };
-            let pixel_filter = if format.alpha() { ",format=rgba" } else { "" };
+            let pixel_filter = if hdr { ",format=yuv444p10le" } else if format.alpha() { ",format=rgba" } else { "" };
             graph.push(format!("color=c={color}:s={w}x{h}:r={fps}:d={duration:.6}{pixel_filter}[base]"));
         }
         let mut inputs = vec![];
@@ -2370,11 +2411,15 @@ impl Graph {
                     .zip(&target_groups)
                     .take_while(|((open, _), target)| std::ptr::eq(open.clip, target.clip))
                     .count();
-                close_groups(&mut graph, &mut previous, &mut groups, prefix, i);
+                close_groups(&mut graph, &mut previous, &mut groups, prefix, i, hdr);
                 for (depth, &group) in target_groups.iter().enumerate().skip(prefix) {
+                    if hdr && !group.clip.grades.is_empty() {
+                        return Err(format!("HDR export cannot preserve the compound color grade on ‘{}’.", group.clip.label));
+                    }
                     let tag = format!("group_{i}_{depth}");
+                    let group_format = if hdr { "yuva444p10le" } else { "rgba" };
                     graph.push(format!(
-                        "color=c=black@0:s={w}x{h}:r={fps}:d={duration:.6},format=rgba[{tag}]"
+                        "color=c=black@0:s={w}x{h}:r={fps}:d={duration:.6},format={group_format}[{tag}]"
                     ));
                     groups.push((group, std::mem::replace(&mut previous, tag)));
                 }
@@ -2409,6 +2454,9 @@ impl Graph {
             }
             let (length, source, rate) = (clip.length, clip.source, clip.rate);
             let enable = format!("gte(t,{from:.6})*lt(t,{to:.6})");
+            if hdr && !hidden && layer_blend(clip.blend_mode.as_deref()).is_some() {
+                return Err(format!("Choose Normal blend mode on ‘{}’ for an HDR export.", clip.label));
+            }
             if format.picture() && track.kind == "text" && !hidden {
                 if clip.caption && extras.embedded_subtitles && format.video() { continue; }
                 let text = clip.text.as_deref().unwrap_or(&clip.label);
@@ -2424,6 +2472,9 @@ impl Graph {
                     inputs.push((frames.path.clone(), InputMode::FrameSequence));
                     let configured = clip.text_visual.as_ref().and_then(|visual| visual.animation.as_ref());
                     let backdrop = configured.and_then(library_text::title_motion::backdrop);
+                    if hdr && backdrop.is_some() {
+                        return Err(format!("HDR export cannot preserve the backdrop refraction on ‘{}’.", clip.label));
+                    }
                     if let Some(backdrop) = backdrop {
                         let opacity = if backdrop == "frost" { 0.38 } else { 0.27 };
                         graph.push(format!("[{input}:v:0]format=rgba,settb=1/{fps},setpts=PTS+{first},split=2[ink{i}][glassmask{i}]"));
@@ -2442,13 +2493,13 @@ impl Graph {
                         graph.push(format!("[ink{i}]colorchannelmixer=aa={opacity}[animatedtitle{i}]"));
                         previous = format!("glass{i}");
                     } else {
-                        graph.push(format!("[{input}:v:0]format=rgba,settb=1/{fps},setpts=PTS+{first}[animatedtitle{i}]"));
+                        graph.push(format!("[{input}:v:0]{graphic},settb=1/{fps},setpts=PTS+{first}[animatedtitle{i}]"));
                     }
                     if let Some(mode) = layer_blend(clip.blend_mode.as_deref()) {
                         composite_blend(&mut graph, i, mode, &previous, &format!("animatedtitle{i}"),
                             (w, h, fps, duration), "x=0:y=0", &enable, format.alpha() || !groups.is_empty());
                     } else {
-                        graph.push(format!("[{previous}][animatedtitle{i}]overlay=eof_action=pass:repeatlast=0:format=auto:enable='{enable}'[stage{i}]"));
+                        graph.push(format!("[{previous}][animatedtitle{i}]overlay=eof_action=pass:repeatlast=0:format={overlay}:enable='{enable}'[stage{i}]"));
                     }
                     previous = format!("stage{i}");
                     continue;
@@ -2475,7 +2526,12 @@ impl Graph {
                 let y = transform.value(&clock, "y");
                 if let Some(plate) = visual.plate.as_deref().and_then(library_text::hex) {
                     let next = format!("title_plate{i}");
-                    graph.push(format!("[{previous}]drawbox=c=0x{plate}:t=fill:enable='{enable}'[{next}]"));
+                    if hdr {
+                        graph.push(format!("color=c=0x{plate}:s={w}x{h}:r={fps}:d={duration:.6},{graphic}[plate_color{i}]"));
+                        graph.push(format!("[{previous}][plate_color{i}]overlay=format={overlay}:enable='{enable}'[{next}]"));
+                    } else {
+                        graph.push(format!("[{previous}]drawbox=c=0x{plate}:t=fill:enable='{enable}'[{next}]"));
+                    }
                     previous = next;
                 }
                 let rotating = clip.rotation != 0.0 || clip.keys.iter().any(|key| key.rotation.is_some()) || transform.has_modifier("rotation");
@@ -2486,7 +2542,7 @@ impl Graph {
                     effect.filters(start, from, to, fontbase / h as f64 * clip.scale / 100.0, h));
                 let centered_text = rotating || stretch.is_some() || !animation_filters.is_empty();
                 let blend = layer_blend(clip.blend_mode.as_deref());
-                let isolated = centered_text || mask.is_some() || blur.is_some() || blend.is_some();
+                let isolated = hdr || centered_text || mask.is_some() || blur.is_some() || blend.is_some();
                 let source = if isolated {
                     let label = format!("title_layer{i}");
                     let seconds = to - from + 1.0 / fps as f64;
@@ -2610,6 +2666,7 @@ impl Graph {
                 }
                 if let Some(mask) = mask { draws.push(mask); }
                 if let Some(blur) = blur { draws.push(blur); }
+                if hdr { draws.push(hdr_timeline::GRAPHIC.into()); }
                 if isolated {
                     graph.push(format!("[{source}]{}[title_render{i}]", draws.join(",")));
                     let offset_x = if centered_text {
@@ -2620,7 +2677,7 @@ impl Graph {
                         composite_blend(&mut graph, i, mode, &previous, &format!("title_render{i}"),
                             (w, h, fps, duration), &format!("x='{offset_x}':y='{offset_y}'"), &enable, format.alpha() || !groups.is_empty());
                     } else {
-                        graph.push(format!("[{previous}][title_render{i}]overlay=x='{offset_x}':y='{offset_y}':format=auto:eof_action=pass:repeatlast=0:enable='{enable}'[stage{i}]"));
+                        graph.push(format!("[{previous}][title_render{i}]overlay=x='{offset_x}':y='{offset_y}':format={overlay}:eof_action=pass:repeatlast=0:enable='{enable}'[stage{i}]"));
                     }
                 } else {
                     graph.push(format!("[{source}]{}[stage{i}]", draws.join(",")));
@@ -2629,6 +2686,9 @@ impl Graph {
                 continue;
             }
             if format.picture() && track.kind == "effect" && !hidden {
+                if hdr && (!clip.grades.is_empty() || clip.look != "none" || !clip.effects.is_empty()) {
+                    return Err(format!("HDR export cannot preserve the adjustment effects on ‘{}’.", clip.label));
+                }
                 if let Some(spec) = clip.letterbox.as_ref() {
                     let aspect = if spec.aspect == "1.85" { 1.85 } else { 2.39 };
                     let bar = ((h as f64 - w as f64 / aspect) / 2.0).round().max(0.0) as u32;
@@ -2638,8 +2698,8 @@ impl Graph {
                             let p = format!("clip(min(t-({start:.6}),({:.6})-t)/{fade:.6},0,1)", start + length);
                             format!("({p})*({p})*(3-2*({p}))")
                         } else { "1".into() };
-                        let mode = if format.alpha() { ":format=auto" } else { "" };
-                        graph.push(format!("color=c=black:s=16x2:r={fps}:d={duration:.6},format=rgba,scale={w}:{bar},split=2[barTop{i}][barBottom{i}]"));
+                        let mode = if hdr { ":format=yuv444p10" } else if format.alpha() { ":format=auto" } else { "" };
+                        graph.push(format!("color=c=black:s=16x2:r={fps}:d={duration:.6},{graphic},scale={w}:{bar},split=2[barTop{i}][barBottom{i}]"));
                         graph.push(format!("[{previous}][barTop{i}]overlay=x=0:y='-{bar}*(1-({progress}))':enable='{enable}'{mode}[withTop{i}]"));
                         graph.push(format!("[withTop{i}][barBottom{i}]overlay=x=0:y='H-{bar}*({progress})':enable='{enable}'{mode}[withBars{i}]"));
                         previous = format!("withBars{i}");
@@ -2656,7 +2716,7 @@ impl Graph {
                 }
                 let clock = VisualClock { sources:&active_audio,start:from,span:to-from,zero:0.0 };
                 previous = render_effects(&mut graph, previous, &format!("effect{i}"), &clip.look, &clip.effects, Some(&enable), &clock);
-                overlay_program(&mut graph, &mut inputs, &mut previous, i, fps, program, range, title_frames)?;
+                overlay_program(&mut graph, &mut inputs, &mut previous, i, fps, program, range, title_frames, hdr)?;
                 continue;
             }
             let Some(asset) = clip
@@ -2702,6 +2762,20 @@ impl Graph {
 
             if render_video {
                 let raster = uses_raster(clip);
+                let source_hdr = hdr && hdr_timeline::is_hdr(asset.input_color.as_ref());
+                let conversion = clip.retime_interpolation.unwrap_or(extras.frame_conversion);
+                if source_hdr && (raster || clip.chroma_key.is_some() || clip.fit == "blur"
+                    || !clip.effects.is_empty() || clip.look != "none" || !clip.grades.is_empty()
+                    || clip.exposure.unwrap_or(0.0) != 0.0 || clip.contrast.unwrap_or(0.0) != 0.0
+                    || clip.saturation.unwrap_or(0.0) != 0.0 || clip.temperature.unwrap_or(0.0) != 0.0
+                    || clip.tint.unwrap_or(0.0) != 0.0 || clip.plane.is_some() || !clip.corner_pin.is_empty()
+                    || matches!(conversion, FrameConversion::OpticalFlow | FrameConversion::FrameBlend)) {
+                    return Err(format!("HDR export cannot preserve the SDR effect, perspective, or frame interpolation on ‘{}’. Use an HDR-compatible edit or export in Rec.709.", clip.label));
+                }
+                if hdr && (transition.as_ref().is_some_and(|cut| library_cuts::lookup(&cut.kind).is_some())
+                    || outgoing_cut.as_ref().is_some_and(|cut| library_cuts::lookup(&cut.kind).is_some())) {
+                    return Err(format!("Use a standard dissolve or wipe at ‘{}’ for HDR export.", clip.label));
+                }
                 let (fit_w, fit_h, cell_x, cell_y) = clip.layout_cell.as_ref()
                     .and_then(|cell| cell.dimensions(w, h)).unwrap_or((w, h, 0.0, 0.0));
                 let (picture, src_at, picture_rate) = if raster {
@@ -2714,13 +2788,12 @@ impl Graph {
                 };
                 let picture_length = length - freeze;
                 let frame_source = !raster && !image && !asset.alpha_video;
-                let conversion = clip.retime_interpolation.unwrap_or(extras.frame_conversion);
                 let source_rate = asset.fps.unwrap_or(fps as f64) * picture_rate;
                 let smooth = frame_source && matches!(conversion, FrameConversion::OpticalFlow | FrameConversion::FrameBlend)
                     && source_rate > 0.0 && source_rate < fps as f64 - 0.05;
                 let lookahead = if smooth { 4.0 * picture_rate / source_rate } else { 0.0 };
                 let mut edits = vec![format!("trim=start={src_at:.6}:duration={:.6}", picture_length * picture_rate + lookahead)];
-                if !raster && !asset.alpha_video {
+                if !hdr && !raster && !asset.alpha_video {
                     if let Some(filter) = asset.input_color.as_ref().and_then(input_color::InputColor::rec709) {
                         edits.push("pad=ceil(iw/2)*2:ceil(ih/2)*2".into());
                         edits.push(filter);
@@ -2827,7 +2900,15 @@ impl Graph {
                 if tint != 0.0 {
                     edits.push(format!("lutrgb=g='val*{:.6}'", 1.0 - tint));
                 }
-                edits.push("format=rgba".into());
+                if hdr {
+                    // Staged canvas and still assets carry sRGB, independent of the source file metadata.
+                    let srgb = raster || image || asset.alpha_video || !source_hdr &&
+                        (blurred || clip.chroma_key.is_some() || !clip.effects.is_empty() || !clip.grades.is_empty()
+                            || clip.look != "none" || temperature != 0.0 || tint != 0.0 || clip.plane.is_some() || !clip.corner_pin.is_empty());
+                    edits.push(hdr_timeline::clip_signal(asset.input_color.as_ref(), srgb)?);
+                } else {
+                    edits.push("format=rgba".into());
+                }
                 let input_label = if let Some(matte) = matte_graph {
                     if clip.fit != "cover" {
                         edits.push(format!("pad={fit_w}:{fit_h}:(ow-iw)/2:(oh-ih)/2:color=black@0"));
@@ -2837,7 +2918,8 @@ impl Graph {
                         edits.join(",")
                     ));
                     graph.push(format!("[getalpha{i}]alphaextract,setsar=1[alpha{i}]"));
-                    graph.push(format!("{matte}[matte{i}]"));
+                    let matte_format = if hdr { ",format=gray10le" } else { "" };
+                    graph.push(format!("{matte}{matte_format}[matte{i}]"));
                     graph.push(format!(
                         "[alpha{i}][matte{i}]blend=all_mode=multiply:shortest=1[maskedalpha{i}]"
                     ));
@@ -2879,12 +2961,10 @@ impl Graph {
                     if let Some((cut, axis)) = wipe {
                         mask.push_str(&format!("*lte({axis},min(1,T/{:.6}))", cut.duration));
                     }
-                    edits.push(format!("geq=r='r(X,Y)':g='g(X,Y)':b='b(X,Y)':a='{mask}'"));
+                    edits.push(hdr_timeline::alpha(&mask, hdr));
                 } else if clip.opacity < 100.0 {
-                    edits.push(format!(
-                        "colorchannelmixer=aa={:.4}",
-                        clip.opacity.clamp(0.0, 100.0) / 100.0
-                    ));
+                    let opacity = clip.opacity.clamp(0.0, 100.0) / 100.0;
+                    edits.push(if hdr { format!("lutyuv=a='val*{opacity:.4}'") } else { format!("colorchannelmixer=aa={opacity:.4}") });
                 }
                 let fade_in = legacy_cut
                     .filter(|cut| cut.kind == "dissolve")
@@ -2912,10 +2992,7 @@ impl Graph {
                     if cut.kind == "dissolve" {
                         edits.push(format!("fade=t=in:st=0:d={:.6}:alpha=1", cut.duration));
                     } else if let Some(axis) = wipe_axis(&cut.kind) {
-                        edits.push(format!(
-                            "geq=r='r(X,Y)':g='g(X,Y)':b='b(X,Y)':a='alpha(X,Y)*lte({axis},min(1,T/{:.6}))'",
-                            cut.duration
-                        ));
+                        edits.push(hdr_timeline::alpha(&format!("alpha(X,Y)*lte({axis},min(1,T/{:.6}))", cut.duration), hdr));
                     }
                 }
                 let visual_start = start - head_hold;
@@ -2968,7 +3045,7 @@ impl Graph {
                     }
                 }
                 let transparent_backdrop = format.alpha() || !groups.is_empty();
-                let format = if groups.is_empty() {
+                let format = if hdr { ":format=yuv444p10" } else if groups.is_empty() {
                     ""
                 } else {
                     ":format=auto"
@@ -3067,7 +3144,7 @@ impl Graph {
                     graph.push(format!("[{previous}][{video}]overlay={placement}:eof_action=pass:repeatlast=0{format}:enable='{enable}'[stage{i}]"));
                 }
                 previous = format!("stage{i}");
-                overlay_program(&mut graph, &mut inputs, &mut previous, i, fps, program, range, title_frames)?;
+                overlay_program(&mut graph, &mut inputs, &mut previous, i, fps, program, range, title_frames, hdr)?;
             }
 
             if render_audio {
@@ -3151,7 +3228,7 @@ impl Graph {
             }
         }
         for (_, matte) in outgoing_mattes { graph.push(format!("[{matte}]nullsink")); }
-        close_groups(&mut graph, &mut previous, &mut groups, 0, usize::MAX);
+        close_groups(&mut graph, &mut previous, &mut groups, 0, usize::MAX, hdr);
         let (mut video_trim, audio_trim, output_duration) = if let Some(range) = range {
             project.validate_range(range)?;
             let (start, end) = (range.start, range.end);
@@ -3174,7 +3251,9 @@ impl Graph {
             ExportFormat::Jpg => graph.push(format!("[{previous}]{video_trim}format=yuvj444p[vout]")),
             _ if format.picture() => {
                 let pixel_format = format.pixel_format();
-                if format.tags_rec709(project) {
+                if hdr {
+                    graph.push(format!("[{previous}]{video_trim}format={pixel_format},{}[vout]", hdr_timeline::FRAME_TAG));
+                } else if format.tags_rec709(project) {
                     let signal = input_color::REC709_FRAME_TAG;
                     graph.push(format!("[{previous}]{video_trim}format={pixel_format},{signal}[vout]"));
                 } else {
@@ -3516,7 +3595,8 @@ fn export_with_candidates(
                 command.args(["-bf", "0"]);
                 if codec == "libx264" { command.args(["-a53cc", "0"]); }
             }
-            if format.tags_rec709(project) {
+            if options.extras.hdr_pq { hdr_timeline::tag(&mut command, codec); }
+            else if format.tags_rec709(project) {
                 input_color::tag_rec709(&mut command, codec, matches!(format.extension(), "mp4" | "mov"));
             }
             #[cfg(test)]
