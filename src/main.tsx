@@ -1737,8 +1737,8 @@ function App() {
   );
   const sourceViewerResizeDrag = useRef<{ startX: number; width: number; startSplit: number } | null>(null);
   useEffect(() => {
-    if (playing) audioPreviewHub.pause();
-  }, [playing]);
+    if (playing || home || mode === "Photo") audioPreviewHub.pause();
+  }, [playing, home, mode]);
   const timelineCaptions = useMemo(() => captionClips(project), [project]);
   const exportSelection = useMemo(() => exportScope === "selected" ? selectedExport(project, selectedIds) : undefined,
     [exportScope, project, selectedIds]);
@@ -2063,6 +2063,10 @@ function App() {
   }
   function switchTimeline(target: TimelineAddress) {
     setSource(undefined);
+    if (activeSourceTarget === "video") {
+      setActiveSourceTarget(audioPreviewAssets.length ? "audio" : null);
+    }
+    audioPreviewHub.pause();
     setDroppedFrames(0);
     measuredFrames.current = new WeakMap();
     setClipSelection(null);
@@ -2831,6 +2835,7 @@ function App() {
   }
   function returnHome() {
     transitionPreviewEnd.current = null;
+    audioPreviewHub.pause();
     if (backupTimer.current !== undefined) {
       window.clearTimeout(backupTimer.current);
       backupTimer.current = undefined;
@@ -3423,10 +3428,15 @@ function App() {
     setPanel(kind === "audio" ? "Audio" : panel === "Cutout" ? "Cutout" : "Video");
   }
 
-  function showSource(asset: Asset, from?: Clip) {
+  function showSource(asset: Asset, from?: Clip, seekAt?: number) {
     setMediaSelected(asset.id);
     const offset = from ? clamp(position.current - from.start, 0, Math.max(0, from.length - 1 / project.fps)) : 0;
-    const jumpTime = from ? from.source + offset * from.rate : asset.initialRange?.start;
+    const jumpTime =
+      seekAt !== undefined
+        ? clamp(seekAt, 0, Math.max(0, asset.duration))
+        : from
+          ? from.source + offset * from.rate
+          : asset.initialRange?.start;
     if (asset.kind === "audio") {
       setActiveSourceTarget("audio");
       setAudioPreviewIds((ids) => (ids.includes(asset.id) ? ids : [...ids, asset.id]));
@@ -9371,8 +9381,7 @@ function App() {
                   start={io.desktop ? indexSourceSpeech : undefined} stop={() => speechIndexId && stopJob(speechIndexId)}
                   jump={(asset, at) => {
                     setPlaying(false);
-                    setMediaSelected(asset.id);
-                    setSource({ asset: asset.id, jump: { time: at } });
+                    showSource(asset, undefined, at);
                     setDialog(null);
                   }} />
               ) : dialog === "speech" ? (
