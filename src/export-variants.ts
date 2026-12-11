@@ -77,6 +77,7 @@ export type DeliveryExtras = {
   keywords?: string;
   embeddedSubtitles?: boolean;
   broadcastCaptions?: boolean;
+  broadcast708?: boolean;
 };
 
 export type ExportProfile = {

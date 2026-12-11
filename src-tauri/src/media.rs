@@ -10,6 +10,10 @@ mod audio_analysis;
 mod transform_expression;
 #[path = "input_color.rs"]
 mod input_color;
+#[path = "cea708.rs"]
+mod cea708;
+#[path = "rolling_shutter.rs"]
+mod rolling_shutter;
 #[path = "shared_media.rs"]
 pub mod shared_media;
 #[path = "corner_pin.rs"]
@@ -776,7 +780,7 @@ impl Ffmpeg {
         let resize = "scale=w='min(iw,854)':h='min(ih,480)':force_original_aspect_ratio=decrease:force_divisible_by=2";
         let filter = conversion.as_ref().map_or_else(|| resize.into(), |value| format!("{resize},{value}"));
         let encoders = self.encoders()?.into_iter().filter(|name| matches!(*name, "libx264" | "libopenh264" | "h264_mf"));
-        self.transcode_preview(&asset.path, destination, encoders, &[], |command, codec| {
+        self.transcode_preview(&asset.path, destination, encoders, &[], None, |command, codec| {
             command.args(["-map", "0:v:0", "-map", "0:a:0?", "-map_metadata", "-1", "-map_chapters", "-1", "-vf", &filter,
                 "-pix_fmt", "yuv420p", "-r", "30", "-c:v", codec, "-b:v", "1250k", "-threads", "2",
                 "-c:a", "aac", "-b:a", "96k", "-ac", "2", "-movflags", "+faststart"]);
@@ -994,6 +998,7 @@ impl Ffmpeg {
         destination: &Path,
         codecs: impl IntoIterator<Item = &'static str>,
         hardware: &[(&str, Option<&str>)],
+        seek: Option<f64>,
         configure: impl Fn(&mut Command, &str),
     ) -> Result<bool> {
         let mut error = "No H.264 encoder is available for the preview copy.".to_owned();
@@ -1009,6 +1014,7 @@ impl Ffmpeg {
                 } else {
                     command.args(["-hwaccel", "none"]);
                 }
+                if let Some(seek) = seek { command.args(["-ss", &format!("{seek:.6}")]); }
                 command.arg("-i").arg(source);
                 configure(&mut command, codec);
                 let output = command.arg(destination).output().map_err(missing_tool)?;
@@ -1032,7 +1038,7 @@ impl Ffmpeg {
         let filter = conversion.as_ref().map_or_else(|| "pad=ceil(iw/2)*2:ceil(ih/2)*2".into(), |value|
             format!("pad=ceil(iw/2)*2:ceil(ih/2)*2,{value}"));
         let codecs = self.encoders()?.into_iter().filter(|name| matches!(*name, "libx264" | "libopenh264"));
-        self.transcode_preview(&asset.path, &output_path, codecs, preferred_preview_decoders(), |command, codec| {
+        self.transcode_preview(&asset.path, &output_path, codecs, preferred_preview_decoders(), None, |command, codec| {
             command.args(["-map", "0:v:0", "-map", "0:a:0?", "-vf", &filter,
                 "-pix_fmt", "yuv420p", "-fps_mode", "passthrough", "-c:v", codec, "-g", "1",
                 "-threads", "2", "-c:a", "aac", "-b:a", "256k", "-movflags", "+faststart"]);
@@ -1048,8 +1054,48 @@ impl Ffmpeg {
         Ok(output_path)
     }
 
+    pub fn export_hdr_source(&self, asset: &Asset, start: f64, seconds: f64, destination: &Path) -> Result<()> {
+        if asset.kind != "video" || asset.alpha_video || !asset.path.is_file() || !start.is_finite()
+            || !seconds.is_finite() || start < 0.0 || seconds < 0.1 || start + seconds > asset.duration + 0.05 {
+            return Err("Choose a valid HDR source range of at least 0.1 seconds.".into());
+        }
+        let output_dir = destination.parent().ok_or("Choose an output folder.")?;
+        let input_color = asset.input_color.as_ref().ok_or("The source must have PQ or HLG color metadata.")?;
+        if input_color.primaries.as_deref().is_some_and(|primaries| primaries != "bt2020") {
+            return Err("HDR source export currently expects BT.2020 color primaries.".into());
+        }
+        let (transfer, transfer_code) = match input_color.signal {
+            Some(input_color::ColorSignal::Pq) => ("smpte2084", 16),
+            Some(input_color::ColorSignal::Hlg) => ("arib-std-b67", 18),
+            _ => return Err("The source must have PQ or HLG color metadata.".into()),
+        };
+        let (matrix, matrix_code) = match input_color.matrix.as_deref() {
+            Some("bt2020c") => ("bt2020c", 10),
+            Some("bt2020nc") | None => ("bt2020nc", 9),
+            _ => return Err("HDR source export currently expects a BT.2020 color matrix.".into()),
+        };
+        let range = if input_color.full_range { "pc" } else { "tv" };
+        let color = format!("pad=ceil(iw/2)*2:ceil(ih/2)*2,format=yuv420p10le,setparams=color_primaries=bt2020:color_trc={transfer}:colorspace={matrix}:range={range}");
+        let headers = format!("av1_metadata=color_primaries=9:transfer_characteristics={transfer_code}:matrix_coefficients={matrix_code}:color_range={range}");
+        let temp = tempfile::Builder::new().suffix(".mp4").tempfile_in(output_dir).map_err(str_error)?.into_temp_path();
+        let output = quiet_cmd(&self.ffmpeg).args(["-nostdin", "-v", "error", "-y", "-threads", "2",
+            "-ss", &format!("{start:.6}"), "-i"]).arg(&asset.path)
+            .args(["-t", &format!("{seconds:.6}"), "-map", "0:V:0", "-map", "0:a:0?", "-map_metadata", "-1", "-map_chapters", "-1",
+                "-vf", &color, "-pix_fmt", "yuv420p10le", "-fps_mode", "passthrough",
+                "-c:v", "libaom-av1", "-cpu-used", "6", "-row-mt", "1", "-crf", "25", "-b:v", "0", "-threads", "2",
+                "-color_primaries", "bt2020", "-color_trc", transfer, "-colorspace", matrix, "-color_range", range,
+                "-bsf:v", &headers, "-c:a", "aac", "-b:a", "256k", "-movflags", "+faststart+write_colr"])
+            .arg(&*temp).output().map_err(missing_tool)?;
+        if !output.status.success() { return Err(error_tail(&output.stderr)); }
+        let encoded = fs::OpenOptions::new().write(true).open(&*temp).map_err(str_error)?;
+        if encoded.metadata().map_err(str_error)?.len() == 0 { return Err("The HDR encoder returned an empty file.".into()); }
+        encoded.sync_all().map_err(str_error)?;
+        drop(encoded);
+        temp.persist(destination).map_err(str_error)
+    }
+
     pub fn stabilize_range(&self, asset: &Asset, start: f64, seconds: f64, radius: u8,
-        crop_percent: u8, skew_degrees: f64, destination: &Path, cache: &Path) -> Result<Asset> {
+        crop_percent: u8, skew_degrees: f64, auto_skew: bool, destination: &Path, cache: &Path) -> Result<Asset> {
         if asset.kind != "video" || asset.alpha_video || !asset.path.is_file() || !start.is_finite()
             || !seconds.is_finite() || start < 0.0 || seconds < 0.1 || start + seconds > asset.duration + 0.05
             || ![8, 16, 32].contains(&radius) || ![0, 4, 8, 12, 16].contains(&crop_percent) || !skew_degrees.is_finite() {
@@ -1057,11 +1103,25 @@ impl Ffmpeg {
         }
         let keep = 1.0 - f64::from(crop_percent) / 100.0;
         let skew = skew_degrees.clamp(-15.0, 15.0).to_radians().tan();
-        let correction = if skew == 0.0 { String::new() } else { format!("shear=shx={skew:.8}:interp=bilinear,") };
+        let mut work = None;
+        let mut correction = if skew == 0.0 { String::new() } else { format!("shear=shx={skew:.8}:interp=bilinear,") };
+        if auto_skew {
+            if seconds > 120.0 { return Err("Split this shot into ranges of up to two minutes for automatic rolling-shutter analysis.".into()); }
+            let folder = tempfile::tempdir_in(cache).map_err(str_error)?;
+            let samples = rolling_shutter::estimate(self, asset, start, seconds, radius, folder.path())?;
+            if !samples.is_empty() {
+                rolling_shutter::write_commands(&samples, skew, folder.path())?;
+                correction = "sendcmd=f=rolling-commands.txt,shear=interp=bilinear,".into();
+                work = Some(folder);
+            }
+        }
         let filters = format!("pad=ceil(iw/2)*2:ceil(ih/2)*2,deshake=rx={radius}:ry={radius}:edge=mirror:search=less:contrast=60,{correction}crop=trunc(iw*{keep}/2)*2:trunc(ih*{keep}/2)*2");
         let codecs = self.encoders()?.into_iter().filter(|codec| matches!(*codec, "libx264" | "libopenh264"));
-        self.transcode_preview(&asset.path, destination, codecs, &[], |cmd, codec| {
-            cmd.args(["-ss", &format!("{start:.6}"), "-t", &format!("{seconds:.6}"), "-vf", &filters,
+        let source = std::path::absolute(&asset.path).map_err(str_error)?;
+        let absolute_destination = std::path::absolute(destination).map_err(str_error)?;
+        self.transcode_preview(&source, &absolute_destination, codecs, &[], Some(start), |cmd, codec| {
+            if let Some(folder) = &work { cmd.current_dir(folder.path()); }
+            cmd.args(["-t", &format!("{seconds:.6}"), "-vf", &filters,
                 "-map", "0:v:0", "-map", "0:a:0?", "-c:v", codec, "-pix_fmt", "yuv420p", "-fps_mode", "passthrough",
                 "-c:a", "aac", "-b:a", "256k", "-threads", "2", "-movflags", "+faststart"]);
             if codec == "libx264" { cmd.args(["-preset", "veryfast", "-crf", "17"]); }
@@ -1078,7 +1138,7 @@ impl Ffmpeg {
 
     #[cfg(test)]
     pub fn preview_with_unusable_hardware(&self, source: &Path, output: &Path) -> Result<bool> {
-        self.transcode_preview(source, output, ["mpeg4"], &[("cuda", Some("2147483647"))], |command, codec| {
+        self.transcode_preview(source, output, ["mpeg4"], &[("cuda", Some("2147483647"))], None, |command, codec| {
             command.args(["-map", "0:v:0", "-an", "-c:v", codec, "-pix_fmt", "yuv420p"]);
         })
     }
@@ -1120,7 +1180,7 @@ impl Ffmpeg {
         let conversion = asset.input_color.as_ref().and_then(input_color::InputColor::rec709);
         let filter = conversion.as_ref().map_or_else(|| scale.into(), |value| format!("{scale},{value}"));
         let codecs = self.encoders()?.into_iter().filter(|codec| *codec != "mpeg4");
-        self.transcode_preview(&asset.path, &proxy, codecs, preferred_preview_decoders(), |command, codec| {
+        self.transcode_preview(&asset.path, &proxy, codecs, preferred_preview_decoders(), None, |command, codec| {
             command.args(["-map", "0:v:0", "-map", "0:a?", "-vf", &filter,
                 "-pix_fmt", "yuv420p", "-g", "15", "-c:v", codec, "-b:v", "1600k"]);
             set_codec_options(command, codec, "fast");
@@ -1970,6 +2030,7 @@ pub struct DeliveryExtras {
     pub keywords: String,
     pub embedded_subtitles: bool,
     pub broadcast_captions: bool,
+    pub broadcast708: bool,
 }
 
 #[derive(Clone, Copy, Default, Deserialize, Serialize, PartialEq)]
@@ -2210,6 +2271,9 @@ pub fn check_export_destination(tools: &Ffmpeg, output: &Path, seconds: f64,
     let format = options.format;
     if options.extras.embedded_subtitles && options.extras.broadcast_captions && format.extension() != "mov" {
         return Err("Choose a MOV format for CEA-608 closed captions.".into());
+    }
+    if options.extras.embedded_subtitles && options.extras.broadcast708 && format != ExportFormat::H264 {
+        return Err("Choose MP4 (H.264) for CEA-708 closed captions.".into());
     }
     if tools.available_encoders(format.encoders(options.legacy_fallback))?.is_empty() {
         return Err(format!("The installed FFmpeg has no encoder for {}. Choose another export format.", format.label()));
@@ -3355,6 +3419,9 @@ fn export_with_candidates(
     if options.extras.embedded_subtitles && options.extras.broadcast_captions && format.extension() != "mov" {
         return Err("Choose a MOV format for CEA-608 closed captions.".into());
     }
+    if options.extras.embedded_subtitles && options.extras.broadcast708 && format != ExportFormat::H264 {
+        return Err("Choose MP4 (H.264) for CEA-708 closed captions.".into());
+    }
     let folder = output.parent().ok_or("Choose an output directory.")?;
     check_export_space(output, range.map_or_else(|| project.duration(), |range| range.end - range.start), quality, &options)?;
     if project.assets.iter().any(|a| {
@@ -3366,12 +3433,19 @@ fn export_with_candidates(
     }) {
         return Err("Choose a different file name to preserve your source media.".into());
     }
-    let encoders = match candidates.as_ref() {
+    let captions708 = if options.extras.embedded_subtitles && options.extras.broadcast708 {
+        cea708::Captions::new(caption_render_intervals(project, range), project.fps)?
+    } else { None };
+    let mut encoders = match candidates.as_ref() {
         Some(override_list) => override_list.clone(),
         None => tools.available_encoders(format.encoders(options.legacy_fallback))?,
     };
+    if captions708.is_some() {
+        // The caption clock follows display order with no inter-frame reordering.
+        encoders.retain(|codec| matches!(*codec, "libx264" | "libopenh264"));
+    }
     if encoders.is_empty() {
-        return Err(format!("The installed FFmpeg has no available encoder for {}.", format.label()));
+        return Err(format!("The installed FFmpeg has no available encoder for {} with these settings.", format.label()));
     }
     let work = tempfile::tempdir().map_err(str_error)?;
     check_disk_space(work.path(), 1_048_576)?;
@@ -3382,7 +3456,7 @@ fn export_with_candidates(
     let metadata = format.video() && metadata_file(project, range, &options.extras, &work.path().join("output.ffmetadata"))?;
     let broadcast = options.extras.broadcast_captions;
     let (subtitle_format, subtitle_file) = if broadcast { ("scc", "subtitles.scc") } else { ("srt", "subtitles.srt") };
-    let subtitles = options.extras.embedded_subtitles && format.video() &&
+    let subtitles = options.extras.embedded_subtitles && !options.extras.broadcast708 && format.video() &&
         write_subtitle_track(project, range, &work.path().join(subtitle_file), broadcast)?;
     fs::write(work.path().join("timeline.ffgraph"), &graph.filters).map_err(str_error)?;
     let frames = if format.sequence() {
@@ -3398,6 +3472,8 @@ fn export_with_candidates(
         (_, Some(file)) => file.to_path_buf(),
         _ => unreachable!(),
     };
+    let uncaptioned = work.path().join("video-without-caption-data.mp4");
+    let render_path = if captions708.is_some() { &uncaptioned } else { &output_path };
     let mut errors = Vec::new();
     let mut size_error = None;
     let mut published_progress = 0.0_f64;
@@ -3436,6 +3512,10 @@ fn export_with_candidates(
                 "-threads", "4",
             ]);
             format.configure(&mut command, codec, quality, bitrate, surround);
+            if captions708.is_some() {
+                command.args(["-bf", "0"]);
+                if codec == "libx264" { command.args(["-a53cc", "0"]); }
+            }
             if format.tags_rec709(project) {
                 input_color::tag_rec709(&mut command, codec, matches!(format.extension(), "mp4" | "mov"));
             }
@@ -3445,7 +3525,7 @@ fn export_with_candidates(
                 command.args(["-gpu", "2147483647"]);
             }
             command.args(["-progress", "pipe:1", "-nostats"])
-                .arg(&output_path)
+                .arg(render_path)
                 .stdout(Stdio::piped())
                 .stderr(stderr);
             let mut child = command
@@ -3483,11 +3563,15 @@ fn export_with_candidates(
             };
             let _ = reader.join();
             let first_frame = frames.as_ref().map(|dir| dir.path().join("frame-00000001.png"));
-            let written = fs::metadata(first_frame.as_ref().unwrap_or(&output_path)).map(|m| m.len()).unwrap_or(0);
+            let written = fs::metadata(first_frame.as_ref().unwrap_or(render_path)).map(|m| m.len()).unwrap_or(0);
             if result?.success() && written > 0 {
                 if stop.load(Ordering::Relaxed) {
                     return Err("Canceled".into());
                 }
+                let written = if let Some(captions) = &captions708 {
+                    captions.mux(tools, &uncaptioned, &output_path, work.path(), project.fps, stop)?;
+                    fs::metadata(&output_path).map_err(str_error)?.len()
+                } else { written };
                 if let (Some(limit), Some(rate)) = (limit, bitrate) {
                     if written > limit {
                         size_error = Some(format!("Could not fit the complete video under {:.2} MB. Try a smaller resolution or a higher size limit.", limit as f64 / 1_000_000.0));

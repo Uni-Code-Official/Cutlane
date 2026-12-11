@@ -710,6 +710,18 @@ fn tagged_hdr_sources_make_rec709_proxies_and_exports() {
             .arg(&input).status().unwrap().success());
         let asset = tools.probe(&input, name.into(), work.path()).unwrap();
         assert_eq!(serde_json::to_value(&asset).unwrap()["inputColor"]["signal"], name);
+        let hdr_export = work.path().join(format!("{name}-hdr.mp4"));
+        tools.export_hdr_source(&asset, 0.125, 0.75, &hdr_export).unwrap();
+        let native_hdr = tools.probe(&hdr_export, "hdr-output".into(), work.path()).unwrap();
+        let native_tags = serde_json::to_value(&native_hdr).unwrap();
+        assert_eq!(native_tags["inputColor"]["signal"], name);
+        assert_eq!(native_tags["inputColor"]["primaries"], "bt2020");
+        assert_eq!(native_tags["inputColor"]["matrix"], "bt2020nc");
+        assert_eq!(native_tags["videoCodec"], "av1");
+        assert!((native_hdr.duration - 0.75).abs() < 0.05);
+        let stream = media::quiet_cmd(&tools.ffprobe).args(["-v", "error", "-select_streams", "v:0",
+            "-show_entries", "stream=pix_fmt", "-of", "default=nk=1:nw=1"]).arg(&hdr_export).output().unwrap();
+        assert_eq!(String::from_utf8_lossy(&stream.stdout).trim(), "yuv420p10le");
         let proxy = tools.proxy(&asset, work.path()).unwrap();
         let project: Project = serde_json::from_value(json!({"version":1,"name":"HDR source","width":320,"height":240,"fps":24,
             "assets":[asset],"tracks":[track("picture","video")],"clips":[clip("picture","picture",name,0.0,1.0)]})).unwrap();
@@ -2133,10 +2145,59 @@ fn stabilization_preserves_a_trimmed_clip_and_audio_with_edge_crop() {
     assert!(generated.status.success(), "{}", media::error_tail(&generated.stderr));
     let asset = tools.probe(&path, "camera".into(), workspace.path()).unwrap();
     let output = workspace.path().join("stabilized.mp4");
-    let result = tools.stabilize_range(&asset, 0.3, 1.2, 16, 4, -2.0, &output, workspace.path()).unwrap();
+    let result = tools.stabilize_range(&asset, 0.3, 1.2, 16, 4, -2.0, true, &output, workspace.path()).unwrap();
     assert!((result.duration - 1.2).abs() < 0.05, "{}", result.duration);
     assert!(result.audio);
     let metadata = serde_json::to_value(result).unwrap();
     assert_eq!(metadata["width"], 306);
     assert_eq!(metadata["height"], 230);
+}
+
+#[test]
+fn mp4_embeds_cea708_as_a53_video_data() {
+    use media::{export_with_options, DeliveryExtras, ExportRange, ExportOptions};
+    let work = tempfile::tempdir().unwrap();
+    let tools = Ffmpeg::locate(None);
+    let audio = work.path().join("sound.wav");
+    assert!(media::quiet_cmd(&tools.ffmpeg).args(["-v", "error", "-f", "lavfi", "-i", "sine=frequency=440:duration=3"])
+        .arg(&audio).status().unwrap().success());
+    let asset = tools.probe(&audio, "tone".into(), work.path()).unwrap();
+    let mut caption = clip("title", "captions", "", 1.0, 1.1);
+    caption["assetId"] = Value::Null;
+    caption["caption"] = json!(true);
+    caption["text"] = json!("Cutlane 708\nSecond row");
+    let project: Project = serde_json::from_value(json!({
+        "version": 1, "name": "708 delivery", "width": 320, "height": 240, "fps": 30, "assets": [asset],
+        "tracks": [track("sound","audio"), track("captions","text")], "clips": [clip("a","sound","tone",0.0,3.0),caption],
+        "markers": [{"id":"chapter","at":1.25,"name":"Chapter one","color":"#ffffff"}]
+    })).unwrap();
+    let options = ExportOptions { extras: DeliveryExtras {
+        embedded_subtitles: true, broadcast708: true, chapters: true, ..Default::default()
+    }, ..Default::default() };
+    let output = work.path().join("broadcast708.mp4");
+    export_with_options(&tools, &project, &output, "fast", Some(ExportRange { start: 0.5, end: 2.75 }),
+        &Default::default(), &AtomicBool::new(false), false, options, |_| {}).unwrap();
+    let probe = media::quiet_cmd(&tools.ffprobe).args(["-v", "error", "-show_frames", "-show_chapters", "-show_streams", "-of", "json"])
+        .arg(&output).output().unwrap();
+    assert!(probe.status.success());
+    let value: Value = serde_json::from_slice(&probe.stdout).unwrap();
+    let streams = value["streams"].as_array().unwrap();
+    assert_eq!(streams[0]["codec_name"], "h264");
+    assert_eq!(streams[1]["codec_name"], "aac");
+    assert!(value["chapters"].as_array().unwrap().iter().any(|chapter| chapter["tags"]["title"] == "Chapter one"));
+    assert!(value["frames"].as_array().unwrap().iter().flat_map(|f| f["side_data_list"].as_array().into_iter().flatten())
+        .any(|data| data["side_data_type"].as_str().is_some_and(|kind| kind.contains("Closed Captions"))), "{}", value["streams"]);
+    if let Some(extractor) = std::env::var_os("CUTLANE_TEST_CCEXTRACTOR") {
+        let transport = work.path().join("transport.ts");
+        assert!(media::quiet_cmd(&tools.ffmpeg).args(["-v","error","-i"]).arg(&output)
+            .args(["-map","0:v","-map","0:a","-c","copy","-f","mpegts"]).arg(&transport).status().unwrap().success());
+        let subtitles = work.path().join("recovered.srt");
+        let decode = std::process::Command::new(extractor).arg(&transport)
+            .args(["--service", "1", "-out=srt", "-o"]).arg(&subtitles).output().unwrap();
+        assert!(decode.status.success(), "{}", media::error_tail(&decode.stderr));
+        let content = std::fs::read_dir(work.path()).unwrap().filter_map(|path| path.ok())
+            .filter(|file| file.path().extension().is_some_and(|name| name == "srt"))
+            .filter_map(|file| std::fs::read_to_string(file.path()).ok()).collect::<Vec<_>>().join("\n");
+        assert!(content.contains("Cutlane 708") && content.contains("Second row"), "{content}\n{}", String::from_utf8_lossy(&decode.stdout));
+    }
 }

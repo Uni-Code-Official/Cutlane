@@ -76,10 +76,11 @@ export const plainDelivery: DeliveryExtras = {
   review: { timecode: false, safeAreas: false, watermark: "" }, chapters: false, author: "", description: "",
 };
 
-export function ReviewExport({ extras, metadata, broadcast, change }: {
+export function ReviewExport({ extras, metadata, broadcast, broadcast708, change }: {
   extras: DeliveryExtras;
   metadata: boolean;
   broadcast: boolean;
+  broadcast708: boolean;
   change: (extras: DeliveryExtras) => void;
 }) {
   const review = extras.review;
@@ -105,15 +106,19 @@ export function ReviewExport({ extras, metadata, broadcast, change }: {
         <label className="field"><span>Keywords</span><input maxLength={500} value={extras.keywords ?? ""}
           onChange={(event) => change({ ...extras, keywords: event.target.value })} /></label>
         <label className="field-check"><input type="checkbox" checked={!!extras.embeddedSubtitles}
-          onChange={(event) => change({ ...extras, embeddedSubtitles: event.target.checked })} /> Embed selectable subtitles</label>
-        {broadcast && extras.embeddedSubtitles && <label className="field"><span>Caption track format</span>
-          <Select aria-label="Caption track format" value={extras.broadcastCaptions ? "608" : "text"}
-            onChange={(value) => change({ ...extras, broadcastCaptions: value === "608" })}>
-            <option value="text">Selectable text</option><option value="608">CEA-608 closed captions</option>
+          onChange={(event) => change({ ...extras, embeddedSubtitles: event.target.checked })} /> Embed captions</label>
+        {(broadcast || broadcast708) && extras.embeddedSubtitles && <label className="field"><span>Caption format</span>
+          <Select aria-label="Caption track format" value={broadcast && extras.broadcastCaptions ? "608" : broadcast708 && extras.broadcast708 ? "708" : "text"}
+            onChange={(value) => change({ ...extras, broadcastCaptions: value === "608", broadcast708: value === "708" })}>
+            <option value="text">Selectable text</option>
+            {broadcast && <option value="608">CEA-608 closed captions</option>}
+            {broadcast708 && <option value="708">CEA-708 digital closed captions</option>}
           </Select>
         </label>}
         {broadcast && extras.embeddedSubtitles && extras.broadcastCaptions &&
           <p className="minor-copy">Use two lines of up to 32 basic Latin characters per caption.</p>}
+        {broadcast708 && extras.embeddedSubtitles && extras.broadcast708 &&
+          <p className="minor-copy">CEA-708 uses service 1 of the video stream. Use 24, 25, 30, 50 or 60 fps and up to four 32-character lines per caption.</p>}
       </>}
     </div>
   </details>;

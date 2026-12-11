@@ -84,7 +84,7 @@ type Props = {
   scrub: (time: number) => void;
   select: (id: string | null, extend?: boolean) => void;
   selectMany: (ids: string[]) => void;
-  context: (id: string, x: number, y: number) => void;
+  context: (id: string, x: number, y: number, keyboardOrigin?: HTMLElement) => void;
   change: (old: Clip, next: Clip, before?: string, moving?: boolean) => void;
   toggleTrack: (id: string, key: "muted" | "locked" | "hidden" | "solo") => void;
   reorderTrack: (id: string, direction: number) => void;
@@ -452,8 +452,9 @@ export function Timeline({
             (event.shiftKey && event.key === "F10")
           ) {
             event.preventDefault();
+            event.stopPropagation();
             const bounds = event.currentTarget.getBoundingClientRect();
-            context(clip.id, bounds.left + 12, bounds.bottom);
+            context(clip.id, bounds.left + 12, bounds.bottom, event.currentTarget);
           }
         }}
         onDoubleClick={() => {

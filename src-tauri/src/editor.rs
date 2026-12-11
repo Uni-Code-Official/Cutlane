@@ -24,6 +24,7 @@ pub struct EditorJobs(
     Mutex<HashMap<String, Arc<AtomicBool>>>,
     Mutex<VecDeque<(String, PathBuf)>>,
     Mutex<HashMap<String, (PathBuf, ExportFormat)>>,
+    Mutex<()>,
 );
 
 fn remember_output(app: &AppHandle, id: &str, path: &Path) {
@@ -69,6 +70,27 @@ pub async fn preview_export_output(app: AppHandle, id: String) -> Result<Asset> 
         if tools.export_needs_preview_proxy(&asset) { asset.proxy = Some(tools.proxy(&asset, &media_cache)?); }
         allow_asset(&app, &asset);
         Ok(asset)
+    }).await
+}
+
+#[tauri::command]
+pub async fn publish_youtube(
+    app: AppHandle, id: String, options: crate::youtube_publish::Options,
+) -> Result<Option<crate::youtube_publish::PublishedVideo>> {
+    let path = completed_file(&app, &id)?;
+    worker(move || {
+        let jobs = app.state::<EditorJobs>();
+        let _publishing = jobs.3.try_lock().map_err(|_| "A YouTube upload is already in progress.")?;
+        let allow_network = || {
+            if offline_flag(&app)?.is_file() { return Err("Turn off local-only mode to upload to YouTube.".into()); }
+            Ok(())
+        };
+        allow_network()?;
+        let Some(client) = FileDialog::new().add_filter("Google Desktop OAuth client", &["json"]).pick_file() else { return Ok(None); };
+        crate::youtube_publish::publish(&path, &client, &options, |url| {
+            quiet_cmd(Path::new("explorer.exe")).arg(url.as_str()).spawn().map_err(str_error)?;
+            Ok(())
+        }, allow_network).map(Some)
     }).await
 }
 
@@ -495,10 +517,30 @@ pub async fn freeze_source_frame(app: AppHandle, asset: Asset, time: f64) -> Res
 }
 
 #[tauri::command]
-pub async fn stabilize_clip_range(app: AppHandle, asset: Asset, start: f64, seconds: f64, radius: u8, crop: u8, skew: Option<f64>) -> Result<Asset> {
+pub async fn export_hdr_source(app: AppHandle, asset: Asset, start: f64, seconds: f64) -> Result<Option<PathBuf>> {
+    worker(move || {
+        let name = Path::new(&asset.name).file_stem().and_then(|name| name.to_str()).unwrap_or("Clip");
+        let Some(path) = FileDialog::new().add_filter("HDR AV1 video", &["mp4"])
+            .set_file_name(format!("{}-HDR.mp4", safe_name(name))).save_file() else { return Ok(None); };
+        if !path.extension().and_then(|ext| ext.to_str()).is_some_and(|ext| ext.eq_ignore_ascii_case("mp4")) {
+            return Err("Choose an output filename ending in .mp4.".into());
+        }
+        if path.canonicalize().ok().is_some_and(|path| asset.path.canonicalize().ok().as_ref() == Some(&path)) {
+            return Err("Choose a different file to preserve the HDR source.".into());
+        }
+        let work = tempfile::tempdir_in(cache(&app)?).map_err(str_error)?;
+        let tools = ffmpeg(&app);
+        let source = tools.probe(&asset.path, uuid::Uuid::new_v4().to_string(), work.path())?;
+        tools.export_hdr_source(&source, start, seconds, &path)?;
+        Ok(Some(path))
+    }).await
+}
+
+#[tauri::command]
+pub async fn stabilize_clip_range(app: AppHandle, asset: Asset, start: f64, seconds: f64, radius: u8, crop: u8, skew: Option<f64>, auto_skew: Option<bool>) -> Result<Asset> {
     worker(move || {
         let path = generated_media(&app, &format!("{}-stabilized.mp4", uuid::Uuid::new_v4()))?;
-        let media = ffmpeg(&app).stabilize_range(&asset, start, seconds, radius, crop, skew.unwrap_or(0.0), &path, &cache(&app)?)?;
+        let media = ffmpeg(&app).stabilize_range(&asset, start, seconds, radius, crop, skew.unwrap_or(0.0), auto_skew.unwrap_or(false), &path, &cache(&app)?)?;
         allow_asset(&app, &media);
         Ok(media)
     }).await
@@ -556,6 +598,29 @@ pub async fn save_recording(app: AppHandle, request: tauri::ipc::Request<'_>) ->
         })();
         if take.is_err() { let _ = fs::remove_file(&recording); }
         take
+    }).await
+}
+
+#[tauri::command]
+pub async fn import_ograf(app: AppHandle, options: crate::ograf::GraphicOptions) -> Result<Option<Asset>> {
+    worker(move || {
+        let Some(manifest) = FileDialog::new().add_filter("OGraf manifest", &["json"]).pick_file() else { return Ok(None); };
+        let browser = crate::ograf::installed_browser()?;
+        let id = uuid::Uuid::new_v4().to_string();
+        let path = generated_media(&app, &format!("ograf-{id}.webm"))?;
+        let tools = ffmpeg(&app);
+        let outcome = (|| {
+            let name = crate::ograf::render(&tools, &browser, &manifest, &path, options, true)?;
+            let mut asset = tools.probe(&path, id, &cache(&app)?)?;
+            if !asset.alpha_video || asset.duration <= 0.0 {
+                return Err("The rendered graphic did not contain a readable transparent video stream.".into());
+            }
+            asset.name = name;
+            allow_asset(&app, &asset);
+            Ok(Some(asset))
+        })();
+        if outcome.is_err() { let _ = fs::remove_file(&path); }
+        outcome
     }).await
 }
 

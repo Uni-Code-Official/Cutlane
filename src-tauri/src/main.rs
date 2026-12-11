@@ -9,6 +9,10 @@ mod review_share;
 #[cfg(target_os = "windows")]
 mod phone_import;
 #[cfg(target_os = "windows")]
+mod ograf;
+#[cfg(target_os = "windows")]
+mod youtube_publish;
+#[cfg(target_os = "windows")]
 mod silence;
 #[cfg(target_os = "windows")]
 mod cutout;
@@ -191,10 +195,12 @@ mod windows {
                 crate::editor::save_subtitles,
                 crate::editor::freeze_source_frame,
                 crate::editor::stabilize_clip_range,
+                crate::editor::export_hdr_source,
                 crate::editor::reverse_media_range,
                 crate::editor::save_recording,
                 crate::editor::save_stock_audio,
                 crate::editor::import_bundled_gif,
+                crate::editor::import_ograf,
                 crate::editor::load_recipe_sound,
                 crate::editor::import_paths,
                 crate::editor::relink_asset,
@@ -214,6 +220,7 @@ mod windows {
                 crate::editor::copy_export_for_sharing,
                 crate::editor::start_review_share,
                 crate::editor::review_share_notes,
+                crate::editor::publish_youtube,
                 crate::editor::stop_review_share,
                 crate::editor::preview_export_output,
                 crate::editor::start_batch_export,

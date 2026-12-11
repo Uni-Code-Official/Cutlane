@@ -34,6 +34,21 @@ try {
   assert.equal(emphasized.clips[1], practice.clips[1]);
   assert.throws(() => emphasizeCaptions(captionProject, new Set([practice.clips[1].id]), "Classic"), /unlocked caption/);
 
+  const { cameraLogCube, cameraProfiles, detectedCameraProfile } = await vite.ssrLoadModule("/src/camera-log.ts");
+  assert.equal(cameraProfiles.length, 11);
+  assert.equal(detectedCameraProfile({ cameraLog: "Sony S-Log3", cameraGamut: "S-Gamut3" }), "sony-slog3");
+  assert.equal(detectedCameraProfile({ cameraLog: "Apple Log 2" }), undefined);
+  for (const { id } of cameraProfiles) {
+    const cube = cameraLogCube(id, "full");
+    assert.equal(cube.data.length, cube.size ** 3 * 3);
+    assert.ok(cube.data.every((n) => Number.isFinite(n) && n >= 0 && n <= 1));
+    assert.ok(cube.data[0] < .02 && cube.data.at(-1) > .95);
+    const midpoint = 3 * (8 + 8 * cube.size + 8 * cube.size ** 2);
+    const grey = cube.data.slice(midpoint, midpoint + 3);
+    assert.ok(Math.max(...grey) - Math.min(...grey) < .001);
+    assert.notDeepEqual(grey, cameraLogCube(id, "limited").data.slice(midpoint, midpoint + 3));
+  }
+
   const { colorLevels, matchColorLevels } = await vite.ssrLoadModule("/src/color-reference.ts");
   const flat = (red, green, blue) => new Uint8ClampedArray([red, green, blue, 255, 255, 255, 255, 0]);
   const originalLevels = colorLevels(flat(35, 75, 105));
@@ -579,6 +594,14 @@ try {
   assert.equal(thumbnails.length, 3);
   assert.ok(thumbnails.every((snapshot) => snapshot.width === 1280 && snapshot.fps === 30 &&
     snapshot.clips.some((clip) => clip.label === "Arrow")));
+  const { presetCurveValue, validPresetCurve } = await vite.ssrLoadModule("/src/preset-curve.ts");
+  const strengthKeys = [{ at: 0, value: 0, ease: "smooth" }, { at: .5, value: 1, ease: "hold" },
+    { at: 1, value: .3, ease: "linear" }];
+  assert.equal(presetCurveValue(strengthKeys, .5, 4), .15625);
+  assert.equal(presetCurveValue(strengthKeys, 3, 4), 1);
+  assert.equal(presetCurveValue(strengthKeys, 4, 4), .3);
+  assert.equal(presetCurveValue(undefined, 1, 4), 1);
+  assert.equal(validPresetCurve([...strengthKeys, strengthKeys[2]]), false);
   const { formatCube, looks3d, updateLut } = await vite.ssrLoadModule("/src/color-luts.tsx");
   const { readCube } = await vite.ssrLoadModule("/src/frame-effects.ts");
   const colorSource = { ...first, effects: ["glow"] };

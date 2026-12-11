@@ -1,3 +1,4 @@
+import { PresetCurveControls } from "./preset-curve-controls";
 import { clipMotionProfile, type ClipMotion } from "./clip-motion";
 import type { Asset } from "./model";
 import { Select } from "./select";
@@ -25,6 +26,7 @@ export function ClipMotionControls({motions,length,assets,snap,change}:{
             onChange={(event)=>apply({speed:event.currentTarget.valueAsNumber})} />
           <output>{settings.speed ?? 1}×</output>
         </label>
+        <PresetCurveControls value={settings.strengthKeys} length={length} change={(strengthKeys)=>apply({strengthKeys})} />
         <label className="field"><span>Delay (s)</span>
           <input type="number" min={0} max={length} step={.03} value={settings.delay ?? 0}
             onChange={(event)=>apply({delay:Number(event.currentTarget.value)})} />

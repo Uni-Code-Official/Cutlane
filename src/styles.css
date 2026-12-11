@@ -3759,3 +3759,7 @@ button.home-create:is(:hover, :focus-visible):not(:disabled) {
   transform: translate(-50%, -50%);
   pointer-events: none;
 }
+
+.youtube-fields { border: 0; min-inline-size: 0; margin: 0; padding: 0; }
+
+.preset-curve-key { min-inline-size: 0; border: 1px solid var(--line); margin: 0; padding: 8px; }

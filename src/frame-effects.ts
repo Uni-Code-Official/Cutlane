@@ -1,3 +1,4 @@
+import { paintGpuFrameEffect } from "./frame-gpu";
 import { effectStyle, paintEffectStyle } from "./effect-styles";
 import type { ProgramAudio } from "./timeline-signal";
 import records from "./preset-effects.json";
@@ -189,6 +190,9 @@ export function paintFrameEffects(ctx: Context, effects: string[], inputs: Recor
     try {
     const settings=inputs?.[id] ?? {};
     const amount=unit(settings.amount ?? .7);
+    if (kind === "lut" && paintGpuFrameEffect(ctx, { kind: "lut", cube: settings.lut ?? builtIn, amount: settings.amount ?? .65 })) continue;
+    if (kind === "lumakey" && paintGpuFrameEffect(ctx, { kind: "luma", threshold: unit(settings.amount ?? .16),
+      softness: Math.max(.002, unit(Number(settings.options?.softness ?? .08))), white: settings.mode === "white" })) continue;
     const sampleCube = kind === "lut" ? cubeSampler(settings.lut ?? builtIn) : undefined;
     const current = ctx.getImageData(0,0,w,h);
     if(kind==="style") {

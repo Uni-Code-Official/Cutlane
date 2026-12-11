@@ -1,3 +1,4 @@
+import { titleStrength } from "./title-motion";
 import { paintFittedTitle } from "./fitted-title";
 import { paintAnimatedBackground } from "./animated-background";
 import { opacityAt, poseAt, type Clip } from "./model";
@@ -121,7 +122,7 @@ export function paintAdvancedTitle(ctx: CanvasContext, clip: Clip, time: number,
   const width = ctx.canvas.width, height = ctx.canvas.height;
   const px = height / 1080;
   const pose = poseAt(clip, time);
-  const strength = settings.strength ?? 1;
+  const strength = titleStrength(settings, time, length);
   const speed = settings.speed ?? 1;
   const delay = settings.delay ?? 0;
   const seed = settings.seed ?? 5;

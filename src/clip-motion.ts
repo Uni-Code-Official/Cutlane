@@ -1,10 +1,11 @@
+import { presetCurveValue, type PresetKey } from "./preset-curve";
 import definitions from "./clip-motion-styles.json";
 import type { Mask } from "./mask";
 
 export type MotionPhase = "enter" | "exit" | "loop" | "camera" | "hit";
 type MotionOption = { key:string; label:string; default:number|string; min?:number; max?:number; step?:number; choices?:string[]; color?:boolean };
 type MotionProfile = { name:string; duration:number; phase:MotionPhase; ease:string; options:MotionOption[]; depth?:boolean };
-export type ClipMotion = { id:string; asset?:string; strength?:number; speed?:number; delay?:number; ease?:string; seed?:number; options?:Record<string,number|string> };
+export type ClipMotion = { id:string; asset?:string; strength?:number; strengthKeys?:PresetKey[]; speed?:number; delay?:number; ease?:string; seed?:number; options?:Record<string,number|string> };
 type Surface = CanvasRenderingContext2D | OffscreenCanvasRenderingContext2D;
 type Picture = HTMLCanvasElement | OffscreenCanvas | HTMLImageElement;
 const profiles = definitions as Record<string,MotionProfile>;
@@ -25,7 +26,7 @@ function configuration(settings:ClipMotion,time:number,length:number,fps:number)
   const profile=clipMotionProfile(settings.id);
   if(!profile) return;
   const id=Number(settings.id.slice(1));
-  const strength=number(settings.strength,100,0,175)/100;
+  const strength=number(settings.strength,100,0,175)/100*presetCurveValue(settings.strengthKeys,time,length);
   const speed=number(settings.speed,1,.15,5);
   const delay=number(settings.delay,0,0,length);
   const duration=Math.max(1/fps,[39,41].includes(id)?length/speed:Math.min(length,profile.duration/speed));

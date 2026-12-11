@@ -27,6 +27,9 @@ export const systemFontFamilies = () => invoke<string[]>("system_font_families")
 export const downloadGoogleFont = (id: string) => invoke<ArrayBuffer>("google_font", { id });
 export const localMedia = () => invoke<Asset[]>("import_media");
 export const localMediaFolder = () => invoke<Asset[]>("import_media_folder");
+export const importOgraf = (options: {
+  width: number; height: number; fps: number; seconds: number; data?: unknown; schedule?: unknown;
+}) => invoke<Asset | null>("import_ograf", { options });
 export const importBundledGif = (id: string) => invoke<Asset>("import_bundled_gif", { id });
 export const loadRecipeSound = () => invoke<Asset>("load_recipe_sound");
 export const copyVerifiedMedia = () => invoke<Asset[]>("copy_verified_media");
@@ -47,8 +50,11 @@ export const collectProject = (project: Project, history?: SavedHistory) =>
   invoke<string | null>("collect_project", { project, history });
 export const freezeSourceFrame = (asset: Asset, time: number) =>
   invoke<Asset>("freeze_source_frame", { asset, time });
-export const stabilizeClip = (asset: Asset, start: number, seconds: number, radius: number, crop: number, skew: number) =>
-  invoke<Asset>("stabilize_clip_range", { asset, start, seconds, radius, crop, skew });
+export const exportHdrSource = (asset: Asset, start: number, seconds: number) =>
+  invoke<string | null>("export_hdr_source", { asset, start, seconds });
+
+export const stabilizeClip = (asset: Asset, start: number, seconds: number, radius: number, crop: number, skew: number, autoSkew: boolean) =>
+  invoke<Asset>("stabilize_clip_range", { asset, start, seconds, radius, crop, skew, autoSkew });
 export const reverseMediaRange = (asset: Asset, start: number, seconds: number) =>
   invoke<Asset>("reverse_media_range", { asset, start, seconds });
 export const saveRecording = async (recording: Blob, kind: NonNullable<Asset["recordingKind"]>) =>
@@ -179,3 +185,9 @@ export const measureMixLoudness = (project: Project, range?: EditRange) =>
 
 export const scanAudioEdges = (id: string, assets: Asset[], targets: AudioEdgeTarget[], threshold: number, minimum: number) =>
   invoke<AudioEdge[]>("scan_audio_edges", { id, assets, targets, threshold, minimum });
+
+
+export type PublishedVideo = { id: string; url: string; visibility: string; publishAt?: string };
+export const publishYouTube = (
+  id: string, options: { title: string; description: string; visibility: string; publishAt?: string; madeForKids: boolean },
+) => invoke<PublishedVideo | null>("publish_youtube", { id, options });

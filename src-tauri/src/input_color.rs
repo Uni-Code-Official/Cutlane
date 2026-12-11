@@ -25,7 +25,9 @@ pub enum ColorSignal { Rec709, Rec2020, Srgb, Hlg, Pq }
 pub struct InputColor {
     pub signal: Option<ColorSignal>,
     pub camera_log: Option<String>,
+    pub camera_gamut: Option<String>,
     pub matrix: Option<String>,
+    pub primaries: Option<String>,
     pub full_range: bool,
 }
 
@@ -39,20 +41,36 @@ pub fn inspect(stream: &Value, format: &Value) -> Option<InputColor> {
         ("bt709", "bt709") => Some(ColorSignal::Rec709),
         _ => None,
     };
-    let camera_log = [stream, format].into_iter().filter_map(|item| item["tags"].as_object()).flatten()
+    let tag_names = ["gamma", "log", "transfer", "profile", "picture style", "gamut", "colorspace", "color_space"];
+    let tags: Vec<String> = [stream, format].into_iter().filter_map(|item| item["tags"].as_object()).flatten()
         .filter(|(key, _)| {
             let key = key.to_ascii_lowercase();
-            ["gamma", "log", "transfer", "profile", "picture style"].iter().any(|word| key.contains(word))
-        }).filter_map(|(_, value)| value.as_str()).find_map(|value| {
-            let value: String = value.to_ascii_lowercase().chars().filter(|ch| ch.is_ascii_alphanumeric()).collect();
-            [("slog3", "Sony S-Log3"), ("slog2", "Sony S-Log2"), ("vlog", "Panasonic V-Log"),
-             ("clog3", "Canon C-Log3"), ("clog2", "Canon C-Log2"), ("clog", "Canon C-Log"), ("logc4", "ARRI LogC4"),
-             ("logc3", "ARRI LogC3"), ("logc", "ARRI LogC"), ("dlogm", "DJI D-Log M"), ("dlog", "DJI D-Log"),
-             ("applelog", "Apple Log")].into_iter().find(|(tag, _)| value.contains(tag)).map(|(_, label)| label.to_owned())
-        });
+            tag_names.iter().any(|word| key.contains(word))
+        }).filter_map(|(_, value)| value.as_str()).map(|value| {
+            value.to_ascii_lowercase().chars().filter(char::is_ascii_alphanumeric).collect()
+        }).collect();
+    let find = |profiles: &[(&str, &str)]| -> Option<String> {
+        profiles.iter().find(|(tag, _)| tags.iter().any(|value| value.contains(tag)))
+            .map(|(_, label)| (*label).to_owned())
+    };
+    let camera_log = find(&[
+        ("slog3", "Sony S-Log3"), ("slog2", "Sony S-Log2"), ("vlog", "Panasonic V-Log"),
+        ("clog3", "Canon C-Log3"), ("canonlog3", "Canon C-Log3"), ("clog2", "Canon C-Log2"), ("canonlog2", "Canon C-Log2"),
+        ("clog", "Canon C-Log"), ("canonlog", "Canon C-Log"),
+        ("logc4", "ARRI LogC4"), ("logc3", "ARRI LogC3"), ("logc", "ARRI LogC"),
+        ("dlogm", "DJI D-Log M"), ("dlog", "DJI D-Log"), ("applelog2", "Apple Log 2"), ("applelog", "Apple Log"),
+    ]);
+    let camera_gamut = find(&[
+        ("sgamut3cine", "S-Gamut3.Cine"), ("sgamut3", "S-Gamut3"), ("sgamut", "S-Gamut"),
+        ("vgamut", "V-Gamut"), ("cinemagamut", "Cinema Gamut"), ("arriwidegamut4", "ARRI Wide Gamut 4"),
+        ("arriwidegamut3", "ARRI Wide Gamut 3"), ("dgamut", "DJI D-Gamut"),
+    ]);
     if signal.is_none() && camera_log.is_none() { return None; }
     let matrix = text("color_space");
-    Some(InputColor { signal, camera_log, full_range: text("color_range") == "pc" || matrix == "gbr",
+    let primaries = text("color_primaries");
+    Some(InputColor { signal, camera_log, camera_gamut,
+        primaries: (!primaries.is_empty() && primaries != "unknown").then(|| primaries.to_owned()),
+        full_range: text("color_range") == "pc" || matrix == "gbr",
         matrix: (!matrix.is_empty() && matrix != "unknown").then(|| matrix.to_owned()) })
 }
 

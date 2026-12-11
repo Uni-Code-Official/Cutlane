@@ -1,3 +1,5 @@
+import { paintGpuFrameEffect } from "./frame-gpu";
+
 export type ChromaKey = { color: string; tolerance: number; feather: number };
 
 export const defaultChroma: ChromaKey = { color: "#00ff00", tolerance: 10, feather: 8 };
@@ -23,7 +25,6 @@ export function paintChroma(
   if (!ctx) return;
   ctx.clearRect(0, 0, w, h);
   ctx.drawImage(media, 0, 0, w, h);
-  const frame = ctx.getImageData(0, 0, w, h);
   const rgb = Number.parseInt(key.color.slice(1), 16);
   const red = rgb >> 16;
   const green = (rgb >> 8) & 255;
@@ -31,6 +32,9 @@ export function paintChroma(
   const maximum = 255 * Math.sqrt(3);
   const threshold = Math.min(100, Math.max(1, key.tolerance)) * maximum / 100;
   const feather = Math.min(100, Math.max(0, key.feather)) * maximum / 100;
+  if (paintGpuFrameEffect(ctx, { kind: "chroma", color: [red / 255, green / 255, blue / 255],
+    threshold: threshold / 255, softness: feather / 255 })) return;
+  const frame = ctx.getImageData(0, 0, w, h);
   const thresholdSq = threshold * threshold;
   const featherSq = (threshold + feather) ** 2;
   const { data } = frame;

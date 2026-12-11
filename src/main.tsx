@@ -1,3 +1,5 @@
+import { YouTubePublish } from "./youtube-publish";
+import { CameraLogTools } from "./camera-log-tools";
 import { compatibilityPreview, mayNeedPreviewCopy } from "./preview-compatibility";
 import { backgroundModes } from "./animated-background";
 import { addBrandTitle, brandCaptions, brandTitleNames, defaultBrand, readReusableBrand, saveReusableBrand, type BrandTitle } from "./brand-titles";
@@ -20,7 +22,7 @@ import { ClipMotionControls } from "./clip-motion-controls";
 import { clipMotionProfile } from "./clip-motion";
 import { SceneCutControls } from "./scene-cut-controls";
 import { FrameControls } from "./frame-controls";
-import { frameType, readCube } from "./frame-effects";
+import { frameType } from "./frame-effects";
 import {
   Dashboard,
   projectCover,
@@ -30,7 +32,7 @@ import {
   type Recent,
 } from "./dashboard";
 import { ColorWorkspace, freshGrade } from "./grade";
-import { ColorLuts } from "./color-luts";
+import { ColorLuts, updateLut } from "./color-luts";
 import { GradeGallery } from "./grade-gallery";
 import { EditorRecovery } from "./recovery";
 import { VersionsPanel } from "./project-versions";
@@ -286,8 +288,10 @@ type Dialog =
   | "export"
   | "delivery-qc"
   | "stabilization"
+  | "hdr-source"
   | "svg-artwork"
   | "lottie-artwork"
+  | "ograf-artwork"
   | "rich-title"
   | "finishing-recipes"
   | "jobs"
@@ -308,6 +312,7 @@ type Dialog =
   | "caption-format"
   | "review-comments"
   | "review-share"
+  | "youtube-publish"
   | "shared-media"
   | "phone-import"
   | "export-playback"
@@ -371,6 +376,7 @@ const dialogNames: Record<Exclude<Dialog, null>, string> = {
   "caption-format": "Format captions",
   "review-comments": "Review comments",
   "review-share": "Review links",
+  "youtube-publish": "Upload to YouTube",
   "shared-media": "Shared media library",
   "phone-import": "Import from phone",
   "export-playback": "Export playback",
@@ -401,8 +407,10 @@ const dialogNames: Record<Exclude<Dialog, null>, string> = {
   "workspace-layout": "Workspace layout",
   "delivery-qc": "Delivery quality check",
   stabilization: "Stabilize video",
+  "hdr-source": "HDR source preview and export",
   "svg-artwork": "Import SVG artwork",
   "lottie-artwork": "Import Lottie animation",
+  "ograf-artwork": "Import OGraf graphic",
   "rich-title": "Rich title formatting",
   "finishing-recipes": "Finishing recipes",
   "voice-over": "Record media",
@@ -1018,7 +1026,7 @@ function Inspector({
                 <p className="quiet">Place the title over a distinct point on the first video frame.</p>
                 <button className="wide" type="button" onClick={onTrackPoint}>Track point from title position</button>
               </>}
-              <TitleMotionControls animation={clip.textVisual.animation}
+              <TitleMotionControls animation={clip.textVisual.animation} length={clip.length}
                 onChange={(animation) => patch({ textVisual: { ...clip.textVisual, animation } })} />
             </>}
             {clip.assetId && track?.kind === "video" &&
@@ -1261,7 +1269,9 @@ function App() {
     x: number;
     y: number;
     id: string;
+    keyboardOrigin?: HTMLElement;
   }>();
+  const clipMenu = useRef<HTMLDivElement>(null);
   const [textDraft, setTextDraft] = useState<{ id: string; value: string }>();
   const [maskPath, setMaskPath] = useState<MaskPoint[]>();
   const [maskVertices, setMaskVertices] = useState<MaskPoint[]>();
@@ -1396,6 +1406,7 @@ function App() {
   const cutoutRequests = useRef(new Map<string, { clip: string; asset: string; address: TimelineAddress; epoch: number }>());
   const projectEpoch = useRef(0);
   const [localOnly, setLocalOnly] = useState(localOnlyEnabled);
+  const [youtubeExport, setYouTubeExport] = useState("");
   const [changingLocalOnly, setChangingLocalOnly] = useState(false);
   const presets = usePresetDownloads(localOnly);
   const [favorites, setFavorites] = useState(loadFavorites);
@@ -2136,10 +2147,23 @@ function App() {
     });
   }
 
-  function showContext(id: string, x: number, y: number) {
+  function showContext(id: string, x: number, y: number, keyboardOrigin?: HTMLElement) {
     if (!selectedIds.has(id)) setClipSelection(id);
-    setContext({ x, y, id });
+    setContext({ x, y, id, keyboardOrigin });
   }
+
+  function closeContext(restoreFocus = false) {
+    const origin = context?.keyboardOrigin;
+    setContext(undefined);
+    if (restoreFocus && origin) {
+      if (origin.isConnected) origin.focus();
+      else document.querySelector<HTMLElement>(".timeline[data-editor-pane]")?.focus();
+    }
+  }
+
+  useEffect(() => {
+    if (context?.keyboardOrigin) clipMenu.current?.querySelector<HTMLElement>("button:enabled")?.focus();
+  }, [context]);
 
   useEffect(() => {
     if (!context) return;
@@ -2741,6 +2765,7 @@ function App() {
     magnet = false,
     sourceRange?: EditRange,
     artwork?: Asset,
+    artworkScale = 35,
   ) {
     const asset = artwork ?? project.assets.find((item) => item.id === id);
     if (!asset) return;
@@ -2797,7 +2822,7 @@ function App() {
       setNotice("This track is locked.");
       return;
     }
-    const item = { ...newClip(lane, at, asset), source: sourceStart, length, ...(artwork ? { scale: 35 } : {}) };
+    const item = { ...newClip(lane, at, asset), source: sourceStart, length, ...(artwork ? { scale: artworkScale } : {}) };
     commit((p) => ({ ...p, ...canvas, assets: p.assets.some((item) => item.id === asset.id) ? p.assets : [...p.assets, asset],
       tracks, clips: [...p.clips, item] }));
     setClipSelection(item.id);
@@ -2982,6 +3007,11 @@ function App() {
     setDialog("review-share");
   }
 
+  function publishCompletedExport(id: string) {
+    setYouTubeExport(id);
+    setDialog("youtube-publish");
+  }
+
   function searchEntries(commands: boolean): SearchEntry[] {
     const entries: SearchEntry[] = [];
     const add = (id: string, label: string, category: string, run: () => void, detail?: string, keywords?: string, timeline?: string) => {
@@ -3015,16 +3045,30 @@ function App() {
       for (const track of project.tracks) {
         action(`track-properties/${track.id}`, `Edit track · ${track.name}`, () => openTrackProperties(track.id),
           undefined, `${track.kind} track properties name lock solo role mixer`);
+        if (!track.locked) action(`delete-track/${track.id}`, `Delete track · ${track.name}`, () => {
+          setEditTrackId(track.id);
+          setDialog("delete-track");
+        }, undefined, "remove timeline lane and clips");
       }
       for (const marker of project.markers ?? []) {
         action(`edit-marker/${marker.id}`, `Edit marker · ${marker.name}`, () => openMarker(marker),
           undefined, "rename change color timecode comment");
       }
-      for (const job of jobs.filter((job) => job.deliverable === "file")) {
+      for (const job of jobs.filter((job) => job.deliverable)) {
+        action(`export-folder/${job.id}`, `Open export folder · ${job.name}`,
+          () => void io.openExportOutput(job.id, true).catch((error) => setNotice(errorMessage(error))),
+          undefined, "show rendered output location");
+        if (job.deliverable !== "file") continue;
+        action(`export-file/${job.id}`, `Open export file · ${job.name}`,
+          () => void io.openExportOutput(job.id, false).catch((error) => setNotice(errorMessage(error))),
+          undefined, "open finished output");
+
         action(`preview-export/${job.id}`, `Preview export · ${job.name}`, () => openCompletedExport(job.id),
           undefined, "finished export play file");
         action(`review-export/${job.id}`, `Share a review · ${job.name}`, () => reviewCompletedExport(job.id),
           undefined, "client low resolution review link editor viewer");
+        if (io.desktop && /\.mp4$/i.test(job.name)) action(`youtube-export/${job.id}`, `Upload to YouTube · ${job.name}`,
+          () => publishCompletedExport(job.id), undefined, "direct publish schedule video");
       }
 
       action("plugins", "Manage plugins", () => setDialog("plugins"), undefined, "extensions install enable remove");
@@ -3034,10 +3078,14 @@ function App() {
       if (clip) for (const panel of ["Video", "Color", "Motion", "Audio", "Speed", "Mask", "Cutout"] as const)
         action(`inspector/${panel}`, `Open ${panel.toLowerCase()} properties`, () => setInspectorPanel(panel));
       action("compound-browser", "Browse compound clips", () => setDialog("compound"), undefined, "nested edit");
+      if (clip && pluginAsset && !isLocked) action("original-filter", "Restore original filter", () =>
+        choosePreset("filter", "none", () => addEffect("none", true)), undefined, "remove filter look color");
       action("canvas", "Change canvas aspect ratio", () => setDialog("canvas"), undefined, "resolution portrait landscape square");
       action("overlay-library", "Browse stickers, emoji and GIFs", () => { setMode("Edit"); setQuery(""); setTab("Stickers"); });
       action("svg-artwork", "Import SVG artwork", () => { setNotice(""); setDialog("svg-artwork"); }, undefined, "vector logos artwork");
       action("lottie-artwork", "Import Lottie animation", () => { setNotice(""); setDialog("lottie-artwork"); }, undefined, "transparent graphics animation JSON overlay");
+      if (io.desktop) action("ograf-artwork", "Import OGraf graphic", () => { setNotice(""); setDialog("ograf-artwork"); },
+        undefined, "EBU HTML graphics animated transparent overlay");
       action("index", "Open timeline index", () => setDialog("timeline-index"), "timelineIndex");
       action("captions", "Import or export caption files", () => { setNotice(""); setDialog("captions"); }, undefined, "srt webvtt subtitles");
       action("timecode", "Go to timecode", () => setDialog("timecode"), "goToTimecode");
@@ -3095,6 +3143,9 @@ function App() {
       if (io.desktop && selectedAsset?.kind === "video" && !selectedAsset.alphaVideo)
         action("optimize-media", "Create optimized media", optimizeMedia, undefined, "transcode full resolution editing copy");
       if (io.desktop && selectedAsset) action("relink-media", "Relink selected media", relink);
+      if (selectedAsset) action("open-source-viewer", "Open source viewer", () => showSource(selectedAsset),
+        undefined, "source monitor in out point");
+
       if (clip?.chromaKey && !isLocked) action("color-pick", "Pick a chroma key color from the viewer", () => {
         setPanel("Cutout");
         if (time < clip.start || time >= endOf(clip)) seek(clip.start);
@@ -3259,11 +3310,22 @@ function App() {
           undefined, "frequency noise hum band remove");
       if (canReduceRoom) action("room-reduction", "Reduce room reverb", openRoomReduction, undefined,
         "dereverb echo reflections audio restoration dialogue");
+      if (clip && pluginAsset?.kind === "video" && ["hlg", "pq"].includes(pluginAsset.inputColor?.signal ?? ""))
+        action("hdr-source", "HDR source preview and export", () => { setPlaying(false); setNotice(""); setDialog("hdr-source"); },
+          undefined, "high dynamic range HLG PQ HDR10 original 10 bit");
       if (io.desktop && clip && !isLocked && project.tracks.some((track) => track.id === clip.trackId && track.kind === "video") &&
           pluginAsset?.kind === "video" && !pluginAsset.alphaVideo)
         action("stabilization", "Stabilize selected video", () => { setPlaying(false); setNotice(""); setDialog("stabilization"); },
           undefined, "deshake handheld motion remove shake crop edges");
       for (const [id, label, terms] of [
+        ["project-name", "Project name", "rename title"],
+        ["project-canvas", "Project canvas", "resolution aspect ratio landscape portrait"],
+        ["project-frame-rate", "Project frame rate", "fps frames per second"],
+        ["project-reduce-text", "Reduce text motion", "accessibility animation motion"],
+        ["editor-activity-name", "Activity log name", "editor author activity history"],
+        ["editor-local-only", "Local-only mode", "privacy disable online connections"],
+        ["editor-auto-tracks", "Remove vacant tracks after moving clips", "cleanup empty tracks"],
+        ["editor-reduce-motion", "Reduce clip animation motion", "accessibility animation motion"],
         ["editor-language", "Interface language", "English Hindi Arabic localization भाषा हिंदी العربية"],
         ["editor-contrast", "High contrast", "accessibility color contrast"],
         ["editor-scale", "Interface scale", "zoom text accessibility"],
@@ -3271,10 +3333,13 @@ function App() {
         ["editor-still-duration", "Default still duration", "images photo clip"],
         ["editor-title-duration", "Default title duration", "text overlay title"],
         ["editor-proxy", "Create preview proxies", "high resolution low performance compatibility"],
-        ...(io.desktop ? [["editor-cache", "Media cache location", "disk storage scratch drive folder"]] : []),
+        ...(io.desktop ? [
+          ["editor-cache", "Media cache location", "disk storage scratch drive folder"],
+          ["editor-cache-reset", "Reset media cache location", "default disk storage scratch drive folder"],
+        ] : []),
       ]) {
         action(id, label, () => {
-          setDialog("preferences");
+          setDialog(id.startsWith("project-") ? "settings" : "preferences");
           window.requestAnimationFrame(() => document.getElementById(id)?.focus());
         }, undefined, terms);
       }
@@ -3572,6 +3637,34 @@ function App() {
       placeOverlay("text", roundTime(position.current, project.fps), { label, text: label, y: 0, textVisual: { svg } });
       setDialog(null);
       setPanel("Motion");
+    });
+  }
+
+  async function importOgrafArtwork(form: FormData) {
+    const epoch = projectEpoch.current;
+    const at = position.current;
+    const root = rootProject;
+    await withBusy("Rendering transparent OGraf frames", async () => {
+      const parse = (name: string) => {
+        const input = String(form.get(name) ?? "").trim();
+        if (input.length > 32_768) throw new Error("Use JSON under 32 KB.");
+        return input ? JSON.parse(input) : undefined;
+      };
+      const scale = Math.min(1, 1920 / Math.max(project.width, project.height), Math.sqrt(2073600 / (project.width * project.height)));
+      const asset = await io.importOgraf({
+        width: Math.max(16, Math.floor(project.width * scale / 2) * 2),
+        height: Math.max(16, Math.floor(project.height * scale / 2) * 2),
+        fps: clamp(project.fps, 12, 60), seconds: Number(form.get("duration")),
+        data: parse("data"), schedule: parse("schedule"),
+      });
+      if (!asset || epoch !== projectEpoch.current) return;
+      if (latestProject.current === root) {
+        const top = project.tracks.find((track) => track.kind === "video")?.id ?? "bottom";
+        addAsset(asset.id, undefined, at, top, false, undefined, asset, 100);
+      } else {
+        addAssets([asset]);
+      }
+      setDialog(null);
     });
   }
 
@@ -3972,12 +4065,12 @@ function App() {
     });
   }
 
-  async function stabilizeSelected(item: Clip, asset: Asset, radius: number, crop: number, skew: number) {
+  async function stabilizeSelected(item: Clip, asset: Asset, radius: number, crop: number, skew: number, autoSkew: boolean) {
     if (busy || activeJob) return;
     const epoch = projectEpoch.current;
     const span = Math.min(item.length * item.rate, asset.duration - item.source);
     await withBusy("Stabilizing selected video", async () => {
-      const derived = await io.stabilizeClip(asset, item.source, span, radius, crop, skew);
+      const derived = await io.stabilizeClip(asset, item.source, span, radius, crop, skew, autoSkew);
       if (projectEpoch.current !== epoch) return;
       commitRoot((root) => changeTimeline(root, activeAddress, (current) => {
         if (!current.clips.some((clip) => clip.id === item.id && clip.assetId === item.assetId && clip.source === item.source &&
@@ -5363,7 +5456,7 @@ function App() {
     await withBusy("Starting export", async () => {
       if (invalidBitrate || invalidExportSize || invalidSizeLimit) return;
       const extras = { ...exportExtras, maxSizeBytes, broadcastCaptions: exportExtras.broadcastCaptions &&
-        ["prores", "prores4444", "dnxhr"].includes(exportFormat) };
+        ["prores", "prores4444", "dnxhr"].includes(exportFormat), broadcast708: exportExtras.broadcast708 && exportFormat === "h264" };
       if (exportMode === "timelines") {
         const snapshots: Project[] = [];
         for (const target of batchTimelines) {
@@ -5556,7 +5649,7 @@ function App() {
         return;
       }
       if (context && event.key === "Escape") {
-        setContext(undefined);
+        closeContext(true);
         return;
       }
       if (
@@ -5722,7 +5815,7 @@ function App() {
     }));
   }
   function contextAction(action: () => void) {
-    setContext(undefined);
+    closeContext(true);
     action();
   }
 
@@ -7044,9 +7137,26 @@ function App() {
         menuItem &&
         createPortal(
           <div
+            ref={clipMenu}
             className="clip-menu menu"
             role="group"
-            aria-label="Clip actions"
+            aria-label={t("Clip actions")}
+            onKeyDown={(event) => {
+              const options = [...event.currentTarget.querySelectorAll<HTMLButtonElement>("button:enabled")];
+              if (!options.length) return;
+              const current = options.indexOf(document.activeElement as HTMLButtonElement);
+              const index = event.key === "Home" ? 0 : event.key === "End" ? options.length - 1
+                : event.key === "ArrowDown" ? (current + 1) % options.length
+                : event.key === "ArrowUp" ? (current - 1 + options.length) % options.length : -1;
+              if (index < 0) return;
+              event.preventDefault();
+              event.stopPropagation();
+              options[index].focus();
+            }}
+            onBlur={(event) => {
+              if (context.keyboardOrigin && event.relatedTarget && !event.currentTarget.contains(event.relatedTarget)
+                && event.relatedTarget !== context.keyboardOrigin) closeContext();
+            }}
             style={{
               position: "fixed",
               left: clamp(context.x, 8, Math.max(8, window.innerWidth - 210)),
@@ -7054,7 +7164,6 @@ function App() {
             }}
           >
             <button
-              autoFocus
               title={shortcuts.compound}
               onClick={() => contextAction(makeCompound)}
               disabled={!canCompound}
@@ -7186,6 +7295,8 @@ function App() {
                   setPluginPanel(opened);
                   setDialog(null);
                 }} />
+              ) : dialog === "youtube-publish" ? (
+                <YouTubePublish key={youtubeExport} id={youtubeExport} projectTitle={project.name} offline={localOnly} />
               ) : dialog === "new-project" ? (
                 <ProjectStart dirty={dirty} busy={!!busy} create={confirmNew} />
               ) : dialog === "commands" || dialog === "timeline-index" ? (
@@ -7554,10 +7665,10 @@ function App() {
                       <option value="ar" lang="ar" dir="rtl">العربية</option>
                     </Select>
                   </label>
-                  <label className="field"><span>Activity log name</span>
+                  <label className="field"><span>{t("Activity log name")}</span>
                     <input id="editor-activity-name" maxLength={80} placeholder="Local editor" value={editorName}
                       onChange={(event) => { setEditorName(event.currentTarget.value); localStorage.setItem("cutlane.editor-name", event.currentTarget.value); }} /></label>
-                  <label className="field-check"><input type="checkbox" checked={localOnly} disabled={changingLocalOnly}
+                  <label className="field-check"><input id="editor-local-only" type="checkbox" checked={localOnly} disabled={changingLocalOnly}
                     onChange={async (event) => {
                       const enabled = event.currentTarget.checked;
                       setChangingLocalOnly(true);
@@ -7572,7 +7683,7 @@ function App() {
                         setNotice(errorMessage(error));
                       } finally { setChangingLocalOnly(false); }
                     }} /> {t("Local-only mode")}</label>
-                  <small className="minor-copy">Block online downloads. Cached presets and installed local AI remain available.</small>
+                  <small className="minor-copy">{t("Block online downloads. Cached presets and installed local AI remain available.")}</small>
 
                   <label className="field"><span>{t("Interface scale")}</span>
                     <Select id="editor-scale" aria-label="Interface scale" value={String(interfaceScale)} onChange={(value) => setInterfaceScale(Number(value))}>
@@ -7585,21 +7696,21 @@ function App() {
                     setAutoProxy(event.target.checked);
                     localStorage.setItem("cutlane.auto-proxy", String(event.target.checked));
                   }} /> Create preview proxies for high-resolution or high-frame-rate footage</label>
-                  <label className="field"><span>Default still duration (seconds)</span>
+                  <label className="field"><span>{t("Default still duration (seconds)")}</span>
                     <input id="editor-still-duration" key={stillLength} type="number" min={1} max={60} defaultValue={stillLength} onBlur={(event) => {
                       const value = clamp(Number(event.target.value) || stillLength, 1, 60);
                       setStillLength(value);
                       localStorage.setItem("cutlane.still-length", String(value));
                     }} />
                   </label>
-                  <label className="field"><span>Default title duration (seconds)</span>
+                  <label className="field"><span>{t("Default title duration (seconds)")}</span>
                     <input id="editor-title-duration" key={titleLength} type="number" min={1} max={60} defaultValue={titleLength} onBlur={(event) => {
                       const value = clamp(Number(event.target.value) || titleLength, 1, 60);
                       setTitleLength(value);
                       localStorage.setItem("cutlane.title-length", String(value));
                     }} />
                   </label>
-                  <label className="field"><span>Autosave after idle</span>
+                  <label className="field"><span>{t("Autosave after idle")}</span>
                     <Select id="editor-autosave" aria-label="Autosave delay" value={backupDelay} onChange={(value) => {
                       setBackupDelay(Number(value));
                       localStorage.setItem("cutlane.backup-delay", value);
@@ -7612,18 +7723,19 @@ function App() {
                     </Select>
                   </label>
                   {io.desktop && <div className="field">
-                    <span>Media cache location</span>
+                    <span>{t("Media cache location")}</span>
                     {mediaCacheFolder && <small className="minor-copy" title={mediaCacheFolder}>{mediaCacheFolder}</small>}
                     <div className="property-tools">
                       <button id="editor-cache" type="button" disabled={!!busy} onClick={() => void withBusy("Choosing media cache", async () =>
-                        setMediaCacheFolder(await io.mediaCacheLocation("choose")))}>Choose folder</button>
-                      <button type="button" disabled={!!busy} onClick={() => void withBusy("Resetting media cache", async () =>
-                        setMediaCacheFolder(await io.mediaCacheLocation("reset")))}>Use default</button>
+                        setMediaCacheFolder(await io.mediaCacheLocation("choose")))}>{t("Choose folder")}</button>
+                      <button id="editor-cache-reset" type="button" disabled={!!busy} onClick={() => void withBusy("Resetting media cache", async () =>
+                        setMediaCacheFolder(await io.mediaCacheLocation("reset")))}>{t("Use default")}</button>
                     </div>
                   </div>}
                   <label>
                     <input
                       type="checkbox"
+                      id="editor-auto-tracks"
                       checked={autoTracks}
                       onChange={(e) => {
                         setAutoTracks(e.target.checked);
@@ -7633,17 +7745,17 @@ function App() {
                         );
                       }}
                     />{" "}
-                    Remove vacant tracks after moving clips
+                    {t("Remove vacant tracks after moving clips")}
                   </label>
                   <button
                     className="wide"
                     onClick={() => setDialog("shortcuts")}
                   >
-                    <Keyboard size={15} /> Keyboard shortcuts
+                    <Keyboard size={15} /> {t("Keyboard shortcuts")}
                   </button>
                   <label className="field">
-                    <span>Reduce clip animation motion</span>
-                    <input type="checkbox" checked={!!project.reduceClipMotion}
+                    <span>{t("Reduce clip animation motion")}</span>
+                    <input id="editor-reduce-motion" type="checkbox" checked={!!project.reduceClipMotion}
                       onChange={(event) => {
                         const reduceClipMotion = event.currentTarget.checked;
                         commit((p) => ({ ...p, reduceClipMotion }));
@@ -7653,7 +7765,7 @@ function App() {
                     className="primary wide"
                     onClick={() => setDialog(null)}
                   >
-                    Done
+                    {t("Done")}
                   </button>
                 </div>
               ) : dialog === "delete-track" && editingTrack ? (
@@ -7922,8 +8034,9 @@ function App() {
               ) : dialog === "settings" ? (
                 <>
                   <label className="field">
-                    <span>Project name</span>
+                    <span>{t("Project name")}</span>
                     <input
+                      id="project-name"
                       defaultValue={project.name}
                       onChange={(event) => {
                         const name = event.currentTarget.value;
@@ -7932,8 +8045,9 @@ function App() {
                     />
                   </label>
                   <label className="field">
-                    <span>Canvas</span>
+                    <span>{t("Canvas")}</span>
                     <Select
+                      id="project-canvas"
                       value={`${project.width}x${project.height}`}
                       onChange={(value) => {
                         const [width, height] = value.split("x").map(Number);
@@ -7956,8 +8070,9 @@ function App() {
                     </Select>
                   </label>
                   <label className="field">
-                    <span>Frame rate</span>
+                    <span>{t("Frame rate")}</span>
                     <Select
+                      id="project-frame-rate"
                       value={project.fps}
                       onChange={(value) => {
                         const fps = +value;
@@ -7970,8 +8085,8 @@ function App() {
                     </Select>
                   </label>
                   <label className="field">
-                    <span>Reduce text motion</span>
-                    <input type="checkbox" checked={!!project.reduceTextMotion}
+                    <span>{t("Reduce text motion")}</span>
+                    <input id="project-reduce-text" type="checkbox" checked={!!project.reduceTextMotion}
                       onChange={(event) => {
                         const reduceTextMotion = event.currentTarget.checked;
                         commit((p) => ({ ...p, reduceTextMotion }));
@@ -7981,7 +8096,7 @@ function App() {
                     className="primary wide"
                     onClick={() => setDialog(null)}
                   >
-                    Done
+                    {t("Done")}
                   </button>
                 </>
               ) : dialog === "versions" && projectPath ? (
@@ -8110,22 +8225,10 @@ function App() {
                   {notice && <p role="alert">{notice}</p>}
                 </>
               ) : dialog === "camera-lut" && clip && !isLocked ? (
-                <div className="editor-form">
-                  {pluginAsset?.inputColor?.cameraLog && <strong>{pluginAsset.inputColor.cameraLog}</strong>}
-                  <label className="field"><span>Camera log to Rec.709 LUT (.cube)</span><input type="file" accept=".cube"
-                    onChange={async (event) => {
-                      const file = event.currentTarget.files?.[0];
-                      if (!file) return;
-                      if (file.size > 8 * 1024 * 1024) { setNotice("Choose a .cube file of up to 8 MB."); return; }
-                      try {
-                        const lut = readCube(await file.text());
-                        patchClip(clip.id, { effects: [...new Set(["input-lut", ...clip.effects])],
-                          frameInputs: { ...clip.frameInputs, "input-lut": { lut, amount: 1 } } }, false);
-                        setDialog(null);
-                      } catch (error) { setNotice(errorMessage(error)); }
-                    }} /></label>
-                  {notice && <p role="alert">{notice}</p>}
-                </div>
+                <CameraLogTools key={clip.id} asset={pluginAsset} apply={(input) => {
+                  patchClip(clip.id, updateLut(clip, "input-lut", input), false);
+                  setDialog(null);
+                }} />
               ) : dialog === "project-merge" ? (
                 <div className="editor-form">
                   <p className="minor-copy">Compare your edits with the saved revision. Cutlane merges independent changes and lists edits that overlap.</p>
@@ -8152,6 +8255,22 @@ function App() {
                   patchClip(clip.id, patch, false);
                   setDialog(null);
                 }} />
+              ) : dialog === "ograf-artwork" ? (
+                <form className="editor-form" onSubmit={(event) => {
+                  event.preventDefault();
+                  void importOgrafArtwork(new FormData(event.currentTarget));
+                }}>
+                  <p className="minor-copy">Choose an .ograf.json manifest with its local assets. Cutlane renders the package into a transparent clip.</p>
+                  <label className="field"><span>Duration (seconds)</span>
+                    <input name="duration" type="number" min={0.25} max={60} step={0.25} defaultValue={5} required />
+                  </label>
+                  <details><summary>Graphic data and actions</summary>
+                    <label className="field"><span>Initial data (JSON)</span><textarea name="data" maxLength={32768} rows={3} /></label>
+                    <label className="field"><span>Action schedule (JSON)</span><textarea name="schedule" maxLength={32768} rows={3} /></label>
+                  </details>
+                  <button type="submit" className="primary" disabled={!!busy}>{busy || "Choose OGraf package"}</button>
+                  {notice && <p role="alert">{notice}</p>}
+                </form>
               ) : dialog === "lottie-artwork" ? (
                 <div className="editor-form">
                   <label className="field"><span>Lottie JSON file</span><input type="file" accept=".json,application/json" disabled={!!busy}
@@ -8170,11 +8289,24 @@ function App() {
                   {busy && <p role="status">{busy}</p>}
                   {!!notice && <p className="error" role="alert">{notice}</p>}
                 </div>
+              ) : dialog === "hdr-source" && clip && pluginAsset ? (
+                <div className="editor-form">
+                  <p>Original {pluginAsset.inputColor?.signal === "pq" ? "PQ" : "HLG"} footage. Playback uses this display and its HDR settings.</p>
+                  <video className="delivery-player" controls playsInline preload="metadata" aria-label="Original HDR source"
+                    src={io.mediaUrl(pluginAsset.path)} onLoadedMetadata={(event) => { event.currentTarget.currentTime = clip.source; }}
+                    onError={() => setNotice("This player could not decode the original HDR source. The editor uses its Rec.709 preview copy.")} />
+                  {io.desktop && <><p>Save the selected source range and its audio as a 10-bit HDR AV1 MP4.</p>
+                    <button type="button" className="primary" disabled={!!busy} onClick={() => void withBusy("Exporting HDR source range", async () => {
+                      const output = await io.exportHdrSource(pluginAsset, clip.source, Math.min(clip.length * clip.rate, pluginAsset.duration - clip.source));
+                      if (output) setNotice(`HDR export saved to ${output}`);
+                    })}>{busy || "Export HDR source range"}</button></>}
+                  {notice && <p role="status">{notice}</p>}
+                </div>
               ) : dialog === "stabilization" && clip && pluginAsset ? (
                 <form className="editor-form" onSubmit={(event) => {
                   event.preventDefault();
                   const options = new FormData(event.currentTarget);
-                  void stabilizeSelected(clip, pluginAsset, Number(options.get("strength")), Number(options.get("crop")), Number(options.get("skew")));
+                  void stabilizeSelected(clip, pluginAsset, Number(options.get("strength")), Number(options.get("crop")), Number(options.get("skew")), options.has("auto-skew"));
                 }}>
                   <label className="field"><span>Motion search</span><select name="strength" defaultValue="16">
                     <option value="8">Small movement</option><option value="16">Medium movement</option><option value="32">Large movement</option>
@@ -8183,7 +8315,8 @@ function App() {
                     <option value="0">0%</option><option value="4">4%</option><option value="8">8%</option>
                     <option value="12">12%</option><option value="16">16%</option>
                   </select></label>
-                  <label className="field"><span>Rolling-shutter skew correction (°)</span>
+                  <label className="field-check"><input type="checkbox" name="auto-skew" /> Analyze rolling-shutter skew across the clip</label>
+                  <label className="field"><span>Manual skew correction (°)</span>
                     <input type="number" name="skew" defaultValue={0} min={-15} max={15} step={0.5} required /></label>
                   <button className="primary" type="submit" disabled={!!busy || activeJob || isLocked}>{busy || "Stabilize clip"}</button>
                   {!!notice && <p className="error" role="alert">{notice}</p>}
@@ -8372,7 +8505,7 @@ function App() {
                       setExportSizeMb(item.maxSizeMb ?? "");
                     }} />}
                   {exportKind !== "audio" && <ReviewExport extras={exportExtras} metadata={exportKind === "video"}
-                    broadcast={["prores", "prores4444", "dnxhr"].includes(exportFormat)} change={setExportExtras} />}
+                    broadcast={["prores", "prores4444", "dnxhr"].includes(exportFormat)} broadcast708={exportFormat === "h264"} change={setExportExtras} />}
                   {exportMode !== "stems" && (exportKind === "audio" || exportKind === "video") && <label className="field">
                     <span>Audio loudness target</span>
                     <Select aria-label="Audio loudness target" value={String(exportExtras.loudnessLufs ?? "")} onChange={(value) =>
@@ -8493,6 +8626,8 @@ function App() {
                           .catch((error) => setNotice(errorMessage(error)))}>{t("Open file")}</button>}
                         {job.deliverable === "file" && <button type="button" disabled={!!busy} onClick={() => openCompletedExport(job.id)}>{t("Preview file")}</button>}
                         {job.deliverable === "file" && <button type="button" onClick={() => reviewCompletedExport(job.id)}>{t("Review links")}</button>}
+                        {io.desktop && job.deliverable === "file" && /\.mp4$/i.test(job.name) &&
+                          <button type="button" onClick={() => publishCompletedExport(job.id)}>{t("Upload to YouTube")}</button>}
                         {job.deliverable === "file" && <button onClick={() => void io.copyExportForSharing(job.id)
                           .then(() => setNotice("Export copied. Paste the file into a chat or email."))
                           .catch((error) => setNotice(errorMessage(error)))}>{t("Copy file to share")}</button>}

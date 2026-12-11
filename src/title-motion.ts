@@ -1,3 +1,4 @@
+import { presetCurveValue, validPresetCurve, type PresetKey } from "./preset-curve";
 import type { CSSProperties } from "react";
 import records from "./text-animations.json";
 
@@ -16,6 +17,7 @@ export type MotionOption = {
 export type TitleAnimation = {
   id: string;
   strength?: number;
+  strengthKeys?: PresetKey[];
   speed?: number;
   stagger?: number;
   delay?: number;
@@ -74,7 +76,7 @@ export function validTitleAnimation(value: unknown): value is TitleAnimation {
       if (option.type === "select") return option.values?.includes(value) === true;
       return value.length <= 200;
     }));
-  return validParameters && range(motion.strength, 0, 2) && range(motion.speed, .25, 4)
+  return validParameters && validPresetCurve(motion.strengthKeys) && range(motion.strength, 0, 2) && range(motion.speed, .25, 4)
     && range(motion.stagger, 0, 2) && range(motion.delay, 0, 10)
     && (motion.order === undefined || ["forward", "reverse", "center", "random"].includes(motion.order))
     && range(motion.seed, 0, 65535) && (motion.seed === undefined || Number.isInteger(motion.seed))
@@ -94,8 +96,12 @@ export function typingUnits(text: string, mode: NonNullable<Profile["typing"]>) 
     joining.test(word) ? [word] : [...segmenter!.segment(word)].map(({ segment }) => segment));
 }
 
+export function titleStrength(settings: TitleAnimation, time: number, length: number) {
+  return (settings.strength ?? 1) * presetCurveValue(settings.strengthKeys, time, length);
+}
+
 export function typedTitle(text: string, settings: TitleAnimation, profile: Profile, time: number, length: number) {
-  if (!profile.typing || !(settings.strength ?? 1)) return text;
+  if (!profile.typing || !titleStrength(settings, time, length)) return text;
   const units = typingUnits(text, profile.typing);
   if (!units.length) return text;
   const seconds = profile.seconds / (settings.speed ?? 1);
@@ -153,7 +159,7 @@ export function titleMotionPose(settings: TitleAnimation, profile: Profile, time
     ? (age >= 0 && time < hold ? (age % seconds) / seconds : 0)
     : fit > 0 ? clamp(age / (seconds * fit)) : (profile.phase === "exit" ? 0 : 1);
   const phase = easeTitle(progress, profile.ease);
-  const effective = settings.strength ?? 1;
+  const effective = titleStrength(settings, time, length);
   const adjust = profile.adjust;
   const amount = settings.amount ?? adjust?.default;
   const axis = (name: Axis, rest = 0) => {
@@ -189,7 +195,7 @@ export function titleMotionStyle(settings: TitleAnimation, profile: Profile, tim
     const glow = `color-mix(in srgb,${color} ${clamp(pose.glow)*100}%,transparent)`;
     shadows.push(`0 0 ${.11 * halo}em ${glow}`, `0 0 ${.28 * halo}em ${glow}`);
   }
-  const strength = settings.strength ?? 1;
+  const strength = titleStrength(settings, time, length);
   const tilted = profile.direction === "hinge" && settings.reverse ? "top" : "bottom";
   const transform = `translate(calc(${pose.x / 10.8}cqh + ${pose.travel * 100}cqw),calc(${pose.y / 10.8}cqh + ${pose.rise * 100}%)) ${tilt} scale(${pose.scale * pose.width},${pose.scale})`;
   const effect: CSSProperties = {
@@ -211,7 +217,7 @@ export function titleMotionStyle(settings: TitleAnimation, profile: Profile, tim
 
 export function titleMotionMask(settings: TitleAnimation, profile: Profile, time: number, length: number,
   x: number, y: number, font: number): CSSProperties | undefined {
-  if (!(settings.strength ?? 1)) return undefined;
+  if (!titleStrength(settings, time, length)) return undefined;
   const { phase } = titleMotionPose(settings, profile, time, length);
   if (profile.shape === "baseline" && phase < 1) {
     const edge = font * .575 * (settings.amount ?? 100) / 100;

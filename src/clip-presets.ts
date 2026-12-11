@@ -1,3 +1,4 @@
+import { validPresetCurve } from "./preset-curve";
 import type { Grade } from "./grade";
 import { clipMotionProfile, type ClipMotion } from "./clip-motion";
 import type { FrameInput } from "./frame-effects";
@@ -114,7 +115,7 @@ export function parseClipPreset(value: unknown): ClipPreset {
       !optional(style.frameInputs, (inputs) => isRecord(inputs) && Object.keys(inputs).length <= 200 &&
         Object.entries(inputs).every(([key, input]) => id(key) && key !== "constructor" && validFrameInput(input))) ||
       !optional(style.motions, (motions) => array(motions, 200, (motion) => isRecord(motion) && id(motion.id) &&
-        /^a\d{3}$/.test(motion.id) && !!clipMotionProfile(motion.id) && motion.asset === undefined &&
+        /^a\d{3}$/.test(motion.id) && !!clipMotionProfile(motion.id) && motion.asset === undefined && validPresetCurve(motion.strengthKeys) &&
         ["strength", "speed", "delay", "seed"].every((key) => optional(motion[key], (input) => number(input, 0, 100000))) &&
         optional(motion.ease, (ease) => ["Default", "Linear", "In", "Out", "Smooth", "Bounce"].includes(String(ease))) &&
         optional(motion.options, scalars)))) throw new Error("The clip preset contains unsupported styling data.");

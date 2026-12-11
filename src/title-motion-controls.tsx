@@ -1,8 +1,10 @@
+import { PresetCurveControls } from "./preset-curve-controls";
 import { Select } from "./select";
 import { titleAnimation, type MotionOrder, type TitleAnimation } from "./title-motion";
 
-export function TitleMotionControls({ animation, onChange }: {
+export function TitleMotionControls({ animation, length, onChange }: {
   animation: TitleAnimation;
+  length: number;
   onChange: (next: TitleAnimation | undefined) => void;
 }) {
   const profile = titleAnimation(animation.id);
@@ -27,6 +29,7 @@ export function TitleMotionControls({ animation, onChange }: {
     <div className="section-label">{profile.name}</div>
     {slider("Strength", "strength", animation.strength ?? 1, 0, 2, .05)}
     {slider("Speed", "speed", animation.speed ?? 1, .25, 4, .05)}
+    <PresetCurveControls value={animation.strengthKeys} length={length} change={(strengthKeys) => edit({ strengthKeys })} />
     {slider("Delay (s)", "delay", animation.delay ?? 0, 0, 10, .01)}
     {profile.unit !== "block" && <>
       {slider("Stagger (s)", "stagger", animation.stagger ?? profile.stagger, 0, 2, .01)}

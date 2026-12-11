@@ -48,7 +48,7 @@ export type Asset = {
   fps?: number;
   videoCodec?: string;
   libraryDigest?: string;
-  inputColor?: { signal?: "rec709" | "rec2020" | "srgb" | "hlg" | "pq"; cameraLog?: string; matrix?: string; fullRange: boolean };
+  inputColor?: { signal?: "rec709" | "rec2020" | "srgb" | "hlg" | "pq"; cameraLog?: string; cameraGamut?: string; matrix?: string; fullRange: boolean };
   audioCodec?: string;
   sourceTimecode?: string;
   channels?: number;
