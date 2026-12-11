@@ -1,10 +1,10 @@
 # Cutlane editing feature audit and implementation order
 
-Current release status is tracked in the [feature matrix](editor-feature-matrix.md).
+Use the [407-feature blueprint coverage](master-blueprint-coverage.md) for current development and release status. The [204-item matrix](editor-feature-matrix.md) uses the IDs in this earlier editor audit.
 
 The screenshots establish the current panel problem and the requested ratio-menu placement. CapCut's public documentation and current editor manuals establish comparable workflows. This is a Cutlane backlog, with features grouped in build order. A checklist entry represents a distinct behavior or acceptance criterion. The status is updated against the implementation.
 
-## Cutlane 0.3 implementation status
+## Cutlane 0.3 implementation snapshot
 
 - **Media and timeline.** Pointer-based media drops preserve Explorer imports. The timeline accepts video, stills and audio, creates tracks at insertion guides or on occupied visual lanes, and uses the highest visual track as foreground. Project validation has no fixed counts for media, clips, tracks or keys. The browser renders clips near the visible horizontal range. Large renders are still subject to the operating system's command-line, process, disk and memory limits.
 - **Properties and canvas.** Clip selection switches the right panel to clip properties. The panel includes position, scale, rotation, opacity, fit/fill, flips, crop, speed, gain/fades, basic color and the applied effect stack. The viewer's ratio menu sets project aspect and resolution. Original uses the selected source where available. Custom accepts even dimensions from 240 to 3840 pixels.
