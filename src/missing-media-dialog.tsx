@@ -9,7 +9,7 @@ export type PendingProjectOpen = {
   history: unknown;
   revision?: string;
   draftSlotId?: string;
-  missingPaths: string[];
+  missingAssetIds: string[];
 };
 
 /** Pre-open project missing-media table dialog allowing per-asset Replace, Relink Folder, or Open Anyway. */
@@ -30,8 +30,8 @@ export function MissingMediaOpenDialog({
   onOpenAnyway: () => void;
   onCancel: () => void;
 }) {
-  const missingSet = new Set(pending.missingPaths);
-  const missingAssets = pending.project.assets.filter((asset) => missingSet.has(asset.path));
+  const missingIdSet = new Set(pending.missingAssetIds);
+  const missingAssets = pending.project.assets.filter((asset) => missingIdSet.has(asset.id));
   const [replacingId, setReplacingId] = useState<string>();
   const fileInputRef = useRef<HTMLInputElement>(null);
   const pickerTargetRef = useRef<Asset | null>(null);
@@ -98,10 +98,10 @@ export function MissingMediaOpenDialog({
           </thead>
           <tbody>
             {pending.project.assets
-              .filter((asset) => missingSet.has(asset.path) || replacingId === asset.id)
+              .filter((asset) => missingIdSet.has(asset.id) || replacingId === asset.id)
               .map((asset) => {
                 const clipCount = pending.project.clips.filter((c) => c.assetId === asset.id).length;
-                const stillMissing = missingSet.has(asset.path);
+                const stillMissing = missingIdSet.has(asset.id);
                 return (
                   <tr key={asset.id}>
                     <td>

@@ -16,6 +16,7 @@ export function AudioBalanceMeter({
   onChangeMasterGain,
   onChangeChannel,
   hasActiveTarget,
+  locked,
 }: {
   meterDb: [number, number];
   pan: number;
@@ -25,9 +26,11 @@ export function AudioBalanceMeter({
   onChangeMasterGain: (nextGain: number) => void;
   onChangeChannel?: (nextChannel?: AudioStrip["channel"]) => void;
   hasActiveTarget?: boolean;
+  locked?: boolean;
 }) {
   const [open, setOpen] = useState(false);
   const hostRef = useRef<HTMLDivElement>(null);
+  const controlsDisabled = Boolean(hasActiveTarget && locked);
   const [leftDb, rightDb] = meterDb;
   const effectiveLeftDb = Number(limit(leftDb - Math.max(0, pan) * 0.24, -60, 0).toFixed(1));
   const effectiveRightDb = Number(limit(rightDb + Math.min(0, pan) * 0.24, -60, 0).toFixed(1));
@@ -46,6 +49,7 @@ export function AudioBalanceMeter({
   }, [open]);
 
   function autoBalanceChannels() {
+    if (controlsDisabled) return;
     if (Math.abs(delta) < 0.2) {
       onChangePan(0);
       return;
@@ -77,13 +81,15 @@ export function AudioBalanceMeter({
       {open && (
         <div className="lr-balance-popover" role="dialog" aria-label="Left and right channel balance">
           <div className="lr-balance-head">
-            <strong><Volume2 size={13} /> Stereo L / R dB Balance</strong>
+            <strong><Volume2 size={13} /> {hasActiveTarget ? "Clip" : "Master"} L / R dB Balance</strong>
             <span className="lr-balance-badge">
-              {Math.abs(delta) <= 0.3
-                ? "Balanced"
-                : delta > 0
-                  ? `R +${delta.toFixed(1)} dB`
-                  : `L +${Math.abs(delta).toFixed(1)} dB`}
+              {controlsDisabled
+                ? "Locked track"
+                : Math.abs(delta) <= 0.3
+                  ? "Balanced"
+                  : delta > 0
+                    ? `R +${delta.toFixed(1)} dB`
+                    : `L +${Math.abs(delta).toFixed(1)} dB`}
             </span>
           </div>
           <div className="lr-channel-bars">
@@ -112,6 +118,7 @@ export function AudioBalanceMeter({
                 min={-100}
                 max={100}
                 step={1}
+                disabled={controlsDisabled}
                 value={pan}
                 onChange={(e) => onChangePan(e.currentTarget.valueAsNumber)}
               />
@@ -119,7 +126,7 @@ export function AudioBalanceMeter({
             </div>
           </label>
           <label className="field lr-slider-field">
-            <span>Master dB</span>
+            <span>{hasActiveTarget ? "Clip dB" : "Master dB"}</span>
             <div className="slider-control-pack">
               <input
                 aria-label="Master gain dB"
@@ -127,6 +134,7 @@ export function AudioBalanceMeter({
                 min={-30}
                 max={6}
                 step={0.5}
+                disabled={controlsDisabled}
                 value={gainPercentToDb(masterGain)}
                 onChange={(e) => onChangeMasterGain(dbToGainPercent(e.currentTarget.valueAsNumber))}
               />
@@ -140,6 +148,7 @@ export function AudioBalanceMeter({
                 <button
                   key={ch}
                   type="button"
+                  disabled={controlsDisabled}
                   aria-pressed={(monitorChannel ?? "stereo") === ch}
                   onClick={() => onChangeChannel(ch === "stereo" ? undefined : ch)}
                 >
@@ -150,10 +159,10 @@ export function AudioBalanceMeter({
           )}
 
           <div className="lr-balance-actions">
-            <button type="button" onClick={autoBalanceChannels}>
+            <button type="button" disabled={controlsDisabled} onClick={autoBalanceChannels}>
               <Equal size={13} /> Equalize L/R dB
             </button>
-            <button type="button" onClick={() => onChangePan(0)}>
+            <button type="button" disabled={controlsDisabled} onClick={() => onChangePan(0)}>
               Center (0)
             </button>
           </div>

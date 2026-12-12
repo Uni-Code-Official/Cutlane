@@ -573,14 +573,13 @@ export function Timeline({
             key={audioEnvelope}
             channel={audioEnvelope}
             points={clip.audioAutomation?.[audioEnvelope]}
-            baseValue={audioEnvelope === "gain" ? clip.volume : 0}
+            baseValue={audioEnvelope === "gain" ? (clip.audioAutomation?.gain?.length ? 100 : clip.volume) : 0}
             current={current - clip.start}
             length={clip.length}
             fps={project.fps}
             onChange={(points) =>
               change(clip, {
                 ...clip,
-                ...(audioEnvelope === "gain" ? { volume: 100 } : {}),
                 audioAutomation: { ...clip.audioAutomation, [audioEnvelope]: points },
               })
             }

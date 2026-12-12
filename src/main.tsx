@@ -905,8 +905,9 @@ function Inspector({
   const trackRole = project.tracks.find(({ id }) => id === clip.trackId)?.audioRole;
   const role = clip.audioRole ?? trackRole;
   const standard = role && roleTools[role];
-  const activeAudioGain = clip.audioAutomation?.gain?.length
-    ? readEnvelope(clip.audioAutomation.gain, clamp(relative, 0, clip.length), clip.volume)
+  const hasGainPoints = Boolean(clip.audioAutomation?.gain?.length);
+  const activeAudioGain = hasGainPoints
+    ? clamp((clip.volume / 100) * readEnvelope(clip.audioAutomation!.gain, clamp(relative, 0, clip.length), 100), 0, 200)
     : clip.volume;
   const activeAudioDb = gainPercentToDb(activeAudioGain);
   const updateClipAudioLevel = (nextPercentRaw: number) => {
@@ -914,12 +915,32 @@ function Inspector({
     const points = clip.audioAutomation?.gain;
     if (points?.length) {
       const at = roundTime(clamp(relative, 0, clip.length), project.fps);
+      const isTargetFrame = (pointAt: number) => Math.abs(roundTime(pointAt, project.fps) - at) < 0.0001;
+      const existingPoint = points.find((point) => isTargetFrame(point.at));
+      const baseVolume = clip.volume;
+      let nextVolume = baseVolume;
+      let nextPointValue: number;
+      let untouchedPoints = points.filter((point) => !isTargetFrame(point.at));
+      if (baseVolume > 0 && (nextPercent * 100) / baseVolume <= 200) {
+        nextPointValue = clamp(Math.round((nextPercent * 100) / baseVolume), 0, 200);
+      } else {
+        nextVolume = Math.max(100, Math.ceil(nextPercent / 2));
+        if (baseVolume === 0) {
+          untouchedPoints = untouchedPoints.map((pt) => ({ ...pt, value: 0 }));
+        } else {
+          untouchedPoints = untouchedPoints.map((pt) => ({
+            ...pt,
+            value: clamp(Math.round((pt.value * baseVolume) / nextVolume), 0, 200),
+          }));
+        }
+        nextPointValue = clamp(Math.round((nextPercent * 100) / nextVolume), 0, 200);
+      }
       const nextPoints = [
-        ...points.filter((point) => Math.abs(point.at - at) >= 0.04),
-        { at, value: nextPercent },
+        ...untouchedPoints,
+        { ...(existingPoint ?? {}), at, value: nextPointValue },
       ].sort((a, b) => a.at - b.at);
       patch({
-        volume: 100,
+        ...(nextVolume !== baseVolume ? { volume: nextVolume } : {}),
         audioAutomation: { ...clip.audioAutomation, gain: nextPoints },
       });
     } else {
@@ -934,9 +955,11 @@ function Inspector({
     const points = clip.audioAutomation?.pan;
     if (points?.length) {
       const at = roundTime(clamp(relative, 0, clip.length), project.fps);
+      const isTargetFrame = (pointAt: number) => Math.abs(roundTime(pointAt, project.fps) - at) < 0.0001;
+      const existingPoint = points.find((point) => isTargetFrame(point.at));
       const nextPoints = [
-        ...points.filter((point) => Math.abs(point.at - at) >= 0.04),
-        { at, value: nextPan },
+        ...points.filter((point) => !isTargetFrame(point.at)),
+        { ...(existingPoint ?? {}), at, value: nextPan },
       ].sort((a, b) => a.at - b.at);
       patch({
         audioStrip: { ...clip.audioStrip, pan: nextPan },
@@ -3292,6 +3315,8 @@ function App() {
   ) {
     const missingPaths = await findMissingAssetPaths(p);
     if (missingPaths.length > 0) {
+      const missingSet = new Set(missingPaths);
+      const missingAssetIds = p.assets.filter((asset) => missingSet.has(asset.path)).map((asset) => asset.id);
       setPendingOpenProject({
         project: synchronizeSequenceInstances(p),
         path,
@@ -3299,7 +3324,7 @@ function App() {
         history: edits ?? null,
         revision,
         draftSlotId,
-        missingPaths,
+        missingAssetIds,
       });
       setDialog("missing-media-open");
       return;
@@ -8055,35 +8080,36 @@ function App() {
                       masterGain={clip ? clip.volume : (rootProject.audioMix?.master?.gain ?? 100)}
                       monitorChannel={clip ? clip.audioStrip?.channel : rootProject.audioMix?.master?.channel}
                       hasActiveTarget={Boolean(clip)}
+                      locked={Boolean(clip && isLocked)}
                       onChangePan={(nextPan) => {
-                        if (clip && !isLocked) {
-                          patchClip(clip.id, { audioStrip: { ...clip.audioStrip, pan: nextPan } }, false);
-                        } else {
-                          commitRoot((p) => ({
-                            ...p,
-                            audioMix: { ...p.audioMix, master: { ...p.audioMix?.master, pan: nextPan } },
-                          }));
+                        if (clip) {
+                          if (!isLocked) patchClip(clip.id, { audioStrip: { ...clip.audioStrip, pan: nextPan } }, false);
+                          return;
                         }
+                        commitRoot((p) => ({
+                          ...p,
+                          audioMix: { ...p.audioMix, master: { ...p.audioMix?.master, pan: nextPan } },
+                        }));
                       }}
                       onChangeMasterGain={(nextGain) => {
-                        if (clip && !isLocked) {
-                          patchClip(clip.id, { volume: clamp(Math.round(nextGain), 0, 200) }, false);
-                        } else {
-                          commitRoot((p) => ({
-                            ...p,
-                            audioMix: { ...p.audioMix, master: { ...p.audioMix?.master, gain: clamp(Math.round(nextGain), 0, 200) } },
-                          }));
+                        if (clip) {
+                          if (!isLocked) patchClip(clip.id, { volume: clamp(Math.round(nextGain), 0, 200) }, false);
+                          return;
                         }
+                        commitRoot((p) => ({
+                          ...p,
+                          audioMix: { ...p.audioMix, master: { ...p.audioMix?.master, gain: clamp(Math.round(nextGain), 0, 200) } },
+                        }));
                       }}
                       onChangeChannel={(channel) => {
-                        if (clip && !isLocked) {
-                          patchClip(clip.id, { audioStrip: { ...clip.audioStrip, channel } }, false);
-                        } else {
-                          commitRoot((p) => ({
-                            ...p,
-                            audioMix: { ...p.audioMix, master: { ...p.audioMix?.master, channel } },
-                          }));
+                        if (clip) {
+                          if (!isLocked) patchClip(clip.id, { audioStrip: { ...clip.audioStrip, channel } }, false);
+                          return;
                         }
+                        commitRoot((p) => ({
+                          ...p,
+                          audioMix: { ...p.audioMix, master: { ...p.audioMix?.master, channel } },
+                        }));
                       }}
                     />
                     <button type="button" title={`Go to timecode (${shortcuts.goToTimecode})`}
@@ -9052,7 +9078,6 @@ function App() {
                   busy={!!busy}
                   desktop={io.desktop}
                   onReplaceAsset={async (asset, pickedFile) => {
-                    const oldPath = asset.path;
                     let replacement: Asset | null | undefined;
                     if (io.desktop) {
                       replacement = await io.relinkAsset(
@@ -9080,8 +9105,11 @@ function App() {
                         item.id === asset.id ? replacement! : item,
                       ),
                     };
-                    const stillMissing = pendingOpenProject.missingPaths.filter((p) => p !== oldPath);
-                    if (stillMissing.length === 0) {
+                    const unresolvedIds = pendingOpenProject.missingAssetIds.filter((id) => {
+                      if (id === asset.id) return false;
+                      return updatedProject.assets.some((item) => item.id === id);
+                    });
+                    if (unresolvedIds.length === 0) {
                       setPendingOpenProject(null);
                       load(
                         updatedProject,
@@ -9096,14 +9124,14 @@ function App() {
                       setPendingOpenProject({
                         ...pendingOpenProject,
                         project: updatedProject,
-                        missingPaths: stillMissing,
+                        missingAssetIds: unresolvedIds,
                       });
                     }
                   }}
                   onRelinkFolder={async () => {
                     if (!io.desktop) return;
-                    const missingSet = new Set(pendingOpenProject.missingPaths);
-                    const targets = pendingOpenProject.project.assets.filter((item) => missingSet.has(item.path));
+                    const missingIdSet = new Set(pendingOpenProject.missingAssetIds);
+                    const targets = pendingOpenProject.project.assets.filter((item) => missingIdSet.has(item.id));
                     if (!targets.length) return;
                     const linked = await io.relinkFolder(
                       targets.map((asset) => ({
@@ -9118,13 +9146,12 @@ function App() {
                     );
                     if (!linked.length) return;
                     const byId = new Map(linked.map((asset) => [asset.id, asset]));
-                    const linkedPaths = new Set(targets.filter((t) => byId.has(t.id)).map((t) => t.path));
                     const updatedProject: Project = {
                       ...pendingOpenProject.project,
                       assets: pendingOpenProject.project.assets.map((item) => byId.get(item.id) ?? item),
                     };
-                    const stillMissing = pendingOpenProject.missingPaths.filter((p) => !linkedPaths.has(p));
-                    if (stillMissing.length === 0) {
+                    const unresolvedIds = pendingOpenProject.missingAssetIds.filter((id) => !byId.has(id));
+                    if (unresolvedIds.length === 0) {
                       setPendingOpenProject(null);
                       load(
                         updatedProject,
@@ -9139,7 +9166,7 @@ function App() {
                       setPendingOpenProject({
                         ...pendingOpenProject,
                         project: updatedProject,
-                        missingPaths: stillMissing,
+                        missingAssetIds: unresolvedIds,
                       });
                     }
                   }}
