@@ -6204,14 +6204,23 @@ input[type="checkbox"].capcut-switch:checked::after {
 }
 .timeline-meter-readouts {
   display: grid;
-  grid-template-columns: 24px 1fr 1fr;
+  grid-template-columns: 24px minmax(0, 1fr) minmax(0, 1fr);
   gap: 5px;
   align-items: center;
   margin-bottom: 3px;
-  font-size: 10.5px;
+  font-size: 10px;
   font-variant-numeric: tabular-nums;
   color: #adb5c4;
   text-align: center;
+}
+.timeline-meter-source {
+  font-size: 8.5px;
+  font-weight: 600;
+  color: #7e889b;
+  letter-spacing: 0.02em;
+}
+.timeline-meter-source.is-estimated {
+  color: #e6b84d;
 }
 .timeline-meter-stage {
   position: relative;

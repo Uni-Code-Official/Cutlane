@@ -27,7 +27,7 @@ import {
 import { createPortal } from "react-dom";
 import { mediaUrl } from "./desktop";
 import { AudioEnvelopeCurve } from "./audio-envelope";
-import type { AudioEnvelope } from "./audio-mix";
+import type { AudioEnvelope, AudioPoint } from "./audio-mix";
 import { trimClipEdge } from "./editor-tools";
 import {
   clamp,
@@ -570,20 +570,24 @@ export function Timeline({
         {track.kind === "audio" && <Wave peaks={asset?.peaks} />}
         {audioEnvelope && (asset?.audio || track.kind === "audio") && !floating && !track.locked && (selected.has(clip.id) || clip.audioAutomation?.[audioEnvelope]?.length) && tileWidth >= 22 && (() => {
           const isGainEnvelope = audioEnvelope === "gain";
-          const baseScalar = isGainEnvelope ? clamp(clip.volume, 0, 200) / 100 : 1;
+          const rawGainPoints = clip.audioAutomation?.gain ?? [];
+          const baseVolume = clamp(clip.volume, 0, 200);
+          const baseScalar = isGainEnvelope ? baseVolume / 100 : 1;
           const displayPoints = isGainEnvelope
-            ? clip.audioAutomation?.gain?.map((point) => ({
+            ? rawGainPoints.map((point) => ({
                 ...point,
-                value: clamp(Math.round(point.value * baseScalar), 0, 200),
+                value: Math.max(0, point.value * baseScalar),
               }))
             : clip.audioAutomation?.[audioEnvelope];
-          const displayBaseValue = isGainEnvelope ? clamp(clip.volume, 0, 200) : 0;
+          const displayBaseValue = isGainEnvelope ? baseVolume : 0;
+          const displayMax = isGainEnvelope ? Math.max(200, Math.round(baseScalar * 200)) : undefined;
           return (
             <AudioEnvelopeCurve
               key={audioEnvelope}
               channel={audioEnvelope}
               points={displayPoints}
               baseValue={displayBaseValue}
+              displayMax={displayMax}
               current={current - clip.start}
               length={clip.length}
               fps={project.fps}
@@ -603,15 +607,30 @@ export function Timeline({
                   return;
                 }
                 const oldVolume = clip.volume;
-                const maxDisplay = Math.max(...nextDisplayPoints.map((pt) => pt.value));
+                const matchOriginalIndex = (pt: AudioPoint) => {
+                  const origIdx = rawGainPoints.findIndex((orig) => Math.abs(orig.at - pt.at) <= 1e-6);
+                  if (origIdx < 0) return -1;
+                  const origDisplay = displayPoints?.[origIdx];
+                  return origDisplay && Math.abs(origDisplay.value - pt.value) <= 1e-6 ? origIdx : -1;
+                };
+                const editedPoints = nextDisplayPoints.filter((pt) => matchOriginalIndex(pt) < 0);
+                const maxEditedDisplay = editedPoints.length
+                  ? Math.max(...editedPoints.map((pt) => pt.value))
+                  : 0;
                 let nextVolume = oldVolume;
-                if (!(oldVolume > 0 && (maxDisplay * 100) / oldVolume <= 200)) {
-                  nextVolume = Math.max(100, Math.ceil(maxDisplay / 2));
+                if (editedPoints.length && !(oldVolume > 0 && (maxEditedDisplay * 100) / oldVolume <= 200)) {
+                  nextVolume = Math.max(100, Math.ceil(maxEditedDisplay / 2));
                 }
-                const multiplierPoints = nextDisplayPoints.map((pt) => ({
-                  ...pt,
-                  value: clamp(Math.round((pt.value * 100) / Math.max(1, nextVolume)), 0, 200),
-                }));
+                const multiplierPoints = nextDisplayPoints.map((pt) => {
+                  const origIdx = matchOriginalIndex(pt);
+                  if (origIdx >= 0 && nextVolume === oldVolume) {
+                    return rawGainPoints[origIdx];
+                  }
+                  return {
+                    ...pt,
+                    value: clamp(Math.round((pt.value * 100) / Math.max(1, nextVolume)), 0, 200),
+                  };
+                });
                 change(clip, {
                   ...clip,
                   ...(nextVolume !== oldVolume ? { volume: nextVolume } : {}),

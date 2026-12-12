@@ -2,10 +2,11 @@ import { useRef, useState, type PointerEvent } from "react";
 import { envelopeBounds, readEnvelope, type AudioEnvelope, type AudioPoint } from "./audio-mix";
 import { clamp, roundTime } from "./model";
 
-export function AudioEnvelopeCurve({ channel, points = [], baseValue, current, length, fps, onChange }: {
+export function AudioEnvelopeCurve({ channel, points = [], baseValue, displayMax, current, length, fps, onChange }: {
   channel: AudioEnvelope;
   points?: AudioPoint[];
   baseValue?: number;
+  displayMax?: number;
   current: number;
   length: number;
   fps: number;
@@ -13,10 +14,14 @@ export function AudioEnvelopeCurve({ channel, points = [], baseValue, current, l
 }) {
   const [draft, setDraft] = useState<AudioPoint[]>();
   const drag = useRef<{ pointer: number; points: AudioPoint[] }>(null);
-  const { min, max, fallback, label } = envelopeBounds[channel];
+  const { min, max: defaultMax, fallback, label } = envelopeBounds[channel];
+  const max = displayMax ?? defaultMax;
   const nominal = baseValue ?? fallback;
+  const safeFps = Math.max(1, fps);
+  const frameStep = 1 / safeFps;
+  const frameEps = frameStep * 0.5;
   const selectedTime = clamp(roundTime(current, fps), 0, length);
-  const timeStep = Math.max(1 / fps, length / 60);
+  const timeStep = Math.max(frameStep, length / 60);
   const valueAt = (at: number) => readEnvelope(draft ?? points, at, nominal);
   const curve = [
     { at: 0, value: valueAt(0) },
@@ -26,9 +31,12 @@ export function AudioEnvelopeCurve({ channel, points = [], baseValue, current, l
   const y = (value: number) => 4 + 24 * (max - value) / (max - min);
   const line = curve.map(({ at, value }) => `${1000 * at / length},${y(value)}`).join(" ");
 
-  function insert(rows: AudioPoint[], at: number, value: number) {
+  function insertDrawn(rows: AudioPoint[], at: number, value: number) {
+    const exact = rows.find((point) => Math.abs(point.at - at) <= frameEps);
     const replaced = rows.filter((point) => Math.abs(point.at - at) > timeStep * .7);
-    return [...replaced, { at, value }].sort((a, b) => a.at - b.at).slice(0, 64);
+    return [...replaced, { ...(exact?.curve ? { curve: exact.curve } : {}), at: exact ? exact.at : at, value }]
+      .sort((a, b) => a.at - b.at)
+      .slice(0, 64);
   }
 
   function draw(event: PointerEvent<HTMLDivElement>) {
@@ -39,7 +47,7 @@ export function AudioEnvelopeCurve({ channel, points = [], baseValue, current, l
     const at = Math.min(length, Math.round(x * length / timeStep) * timeStep);
     const vertical = (event.clientY - bounds.top) / bounds.height;
     const fraction = clamp((32 * vertical - 4) / 24, 0, 1);
-    gesture.points = insert(gesture.points, at, Math.round(max - fraction * (max - min)));
+    gesture.points = insertDrawn(gesture.points, at, Math.round(max - fraction * (max - min)));
     setDraft(gesture.points);
   }
 
@@ -74,8 +82,18 @@ export function AudioEnvelopeCurve({ channel, points = [], baseValue, current, l
       if (!delta && event.key !== "Delete") return;
       event.preventDefault();
       event.stopPropagation();
-      onChange(delta ? insert(points, selectedTime, clamp(valueAt(selectedTime) + delta, min, max))
-        : points.filter((point) => Math.abs(point.at - selectedTime) > timeStep));
+      if (!delta) {
+        const nextPoints = points.filter((point) => Math.abs(point.at - selectedTime) > frameEps);
+        if (nextPoints.length !== points.length) onChange(nextPoints);
+        return;
+      }
+      const existingIdx = points.findIndex((point) => Math.abs(point.at - selectedTime) <= frameEps);
+      const baseCurrent = existingIdx >= 0 ? points[existingIdx].value : valueAt(selectedTime);
+      const nextValue = Math.round(clamp(baseCurrent + delta, min, max));
+      const nextPoints = existingIdx >= 0
+        ? points.map((point, index) => (index === existingIdx ? { ...point, value: nextValue } : point))
+        : [...points, { at: selectedTime, value: nextValue }].sort((a, b) => a.at - b.at).slice(0, 64);
+      onChange(nextPoints);
     }}>
     <svg viewBox="0 0 1000 32" preserveAspectRatio="none" aria-hidden="true">
       <polyline points={line} vectorEffect="non-scaling-stroke" />

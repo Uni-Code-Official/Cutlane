@@ -6,7 +6,7 @@ import { StockAudioPanel } from "./stock-audio-panel";
 import type { Sound } from "./stock-sounds";
 import type { Clip, Project, Track } from "./model";
 
-const METER_TICKS: { db: number; label: string; topPct: number }[] = [
+const BASE_METER_TICKS: { db: number; label: string; topPct: number }[] = [
   { db: 6, label: "6", topPct: 0 },
   { db: 0, label: "0", topPct: 16 },
   { db: -6, label: "-6", topPct: 31 },
@@ -17,12 +17,51 @@ const METER_TICKS: { db: number; label: string; topPct: number }[] = [
   { db: -60, label: "-∞", topPct: 100 },
 ];
 
-/** Map dB (-60..+6) onto CapCut vertical meter top percentage (0% at +6 dB .. 100% at -60 dB). */
-export function dbToMeterTopPercent(db: number): number {
-  const clamped = limit(db, -60, 6);
-  for (let i = 0; i < METER_TICKS.length - 1; i++) {
-    const hi = METER_TICKS[i];
-    const lo = METER_TICKS[i + 1];
+export type MeterSourceKind = "live" | "estimated" | "idle";
+
+/** Auto-scale meter ceiling (+6 dB default; expands dynamically with +2-3 dB headroom when peaks exceed +3.5 dB). */
+export function computeAutoMeterCeiling(peakDb: number): number {
+  if (!Number.isFinite(peakDb) || peakDb <= 3.5) return 6;
+  return Math.min(36, Math.max(6, Math.ceil(peakDb + 2.5)));
+}
+
+/** Build Y-axis ticks dynamically for either default +6 dB or auto-scaled ceiling (e.g. +10, +15 dB). */
+export function buildMeterTicks(topDb = 6): { db: number; label: string; topPct: number }[] {
+  const safeTop = Math.max(6, Math.round(topDb));
+  if (safeTop <= 6) return BASE_METER_TICKS;
+  const zeroTop = limit(Math.round(16 + (safeTop - 6) * 1.4), 16, 36);
+  const scaleNeg = (basePct: number) => Number((zeroTop + ((basePct - 16) / 84) * (100 - zeroTop)).toFixed(1));
+  const midPos = Math.round(safeTop / 2);
+  const ticks: { db: number; label: string; topPct: number }[] = [
+    { db: safeTop, label: `+${safeTop}`, topPct: 0 },
+  ];
+  if (safeTop >= 15 && midPos >= 4 && midPos <= safeTop - 3) {
+    ticks.push({
+      db: midPos,
+      label: `+${midPos}`,
+      topPct: Number((((safeTop - midPos) / safeTop) * zeroTop).toFixed(1)),
+    });
+  }
+  ticks.push(
+    { db: 0, label: "0", topPct: zeroTop },
+    { db: -6, label: "-6", topPct: scaleNeg(31) },
+    { db: -12, label: "-12", topPct: scaleNeg(45) },
+    { db: -20, label: "-20", topPct: scaleNeg(59) },
+    { db: -30, label: "-30", topPct: scaleNeg(73) },
+    { db: -50, label: "-50", topPct: scaleNeg(86) },
+    { db: -60, label: "-∞", topPct: 100 },
+  );
+  return ticks;
+}
+
+/** Map dB (-60..topDb) onto CapCut vertical meter top percentage (0% at topDb .. 100% at -60 dB). */
+export function dbToMeterTopPercent(db: number, topDb = 6): number {
+  const ticks = buildMeterTicks(topDb);
+  const safeTop = ticks[0].db;
+  const clamped = limit(db, -60, safeTop);
+  for (let i = 0; i < ticks.length - 1; i++) {
+    const hi = ticks[i];
+    const lo = ticks[i + 1];
     if (clamped >= lo.db) {
       const ratio = (hi.db - clamped) / Math.max(0.001, hi.db - lo.db);
       return Number((hi.topPct + ratio * (lo.topPct - hi.topPct)).toFixed(2));
@@ -36,25 +75,24 @@ const LED_THRESHOLDS_DB = [-36, -24, -18, -12, -6, -1];
 /** Transport bar vertical segmented LED stereo meter button matching CapCut's transport meter. */
 export function AudioBalanceMeter({
   meterDb,
-  pan,
-  masterGain,
+  meterSource = "live",
   dockOpen,
   onToggleDock,
   hasActiveTarget,
   locked,
 }: {
   meterDb: [number, number];
-  pan: number;
-  masterGain: number;
+  meterSource?: MeterSourceKind;
+  pan?: number;
+  masterGain?: number;
   dockOpen?: boolean;
   onToggleDock?: () => void;
   hasActiveTarget?: boolean;
   locked?: boolean;
 }) {
-  const [leftDb, rightDb] = meterDb;
-  const gainTrim = gainPercentToDb(masterGain);
-  const adjustedLeftDb = limit(leftDb <= -59.5 ? -60 : leftDb + gainTrim - Math.max(0, pan) * 0.24, -60, 6);
-  const adjustedRightDb = limit(rightDb <= -59.5 ? -60 : rightDb + gainTrim + Math.min(0, pan) * 0.24, -60, 6);
+  const [rawLeftDb, rawRightDb] = meterDb;
+  const leftDb = limit(rawLeftDb <= -59.5 ? -60 : rawLeftDb, -60, 36);
+  const rightDb = limit(rawRightDb <= -59.5 ? -60 : rawRightDb, -60, 36);
 
   const renderLedColumn = (channelDb: number) => (
     <span className="lr-led-col">
@@ -66,6 +104,7 @@ export function AudioBalanceMeter({
     </span>
   );
 
+  const sourceHint = meterSource === "estimated" ? " (Est. mono)" : "";
   return (
     <div className="lr-balance-anchor">
       <button
@@ -73,12 +112,12 @@ export function AudioBalanceMeter({
         className={`lr-meter-button${dockOpen ? " is-open" : ""}`}
         aria-expanded={Boolean(dockOpen)}
         aria-pressed={Boolean(dockOpen)}
-        aria-label={`Audio meter · L ${adjustedLeftDb <= -59.5 ? "-inf" : adjustedLeftDb.toFixed(0)} dB, R ${adjustedRightDb <= -59.5 ? "-inf" : adjustedRightDb.toFixed(0)} dB${hasActiveTarget && locked ? " (Locked)" : ""}`}
+        aria-label={`Audio meter · L ${leftDb <= -59.5 ? "-inf" : leftDb.toFixed(1)} dB, R ${rightDb <= -59.5 ? "-inf" : rightDb.toFixed(1)} dB${sourceHint}${hasActiveTarget && locked ? " (Locked)" : ""}`}
         title={dockOpen ? "Hide timeline L/R audio meter" : "Show timeline L/R audio meter"}
         onClick={() => onToggleDock?.()}
       >
-        {renderLedColumn(adjustedLeftDb)}
-        {renderLedColumn(adjustedRightDb)}
+        {renderLedColumn(leftDb)}
+        {renderLedColumn(rightDb)}
       </button>
     </div>
   );
@@ -87,6 +126,7 @@ export function AudioBalanceMeter({
 /** CapCut-style docked vertical Left/Right dB meter beside the timeline with peak hold and L/R balance. */
 export function TimelineAudioMeterDock({
   meterDb,
+  meterSource = "live",
   pan,
   masterGain,
   monitorChannel,
@@ -98,6 +138,7 @@ export function TimelineAudioMeterDock({
   onClose,
 }: {
   meterDb: [number, number];
+  meterSource?: MeterSourceKind;
   pan: number;
   masterGain: number;
   monitorChannel?: AudioStrip["channel"];
@@ -113,10 +154,10 @@ export function TimelineAudioMeterDock({
   const lastPeakAt = useRef<[number, number]>([0, 0]);
   const controlsDisabled = Boolean(hasActiveTarget && locked);
 
-  const [leftDb, rightDb] = meterDb;
-  const gainTrim = gainPercentToDb(masterGain);
-  const channelL = monitorChannel === "right" ? -60 : limit(leftDb <= -59.5 ? -60 : leftDb + gainTrim - Math.max(0, pan) * 0.24, -60, 6);
-  const channelR = monitorChannel === "left" ? -60 : limit(rightDb <= -59.5 ? -60 : rightDb + gainTrim + Math.min(0, pan) * 0.24, -60, 6);
+  // Display measured post-mix program L/R output directly without re-applying gain/pan
+  const [rawLeftDb, rawRightDb] = meterDb;
+  const channelL = limit(rawLeftDb <= -59.5 ? -60 : rawLeftDb, -60, 36);
+  const channelR = limit(rawRightDb <= -59.5 ? -60 : rawRightDb, -60, 36);
 
   useEffect(() => {
     const now = Date.now();
@@ -131,11 +172,17 @@ export function TimelineAudioMeterDock({
     });
   }, [channelL, channelR]);
 
-  const formatReadout = (db: number) => (db <= -59.5 ? "-∞" : `${Math.round(db)}`);
-  const leftFillTop = dbToMeterTopPercent(channelL);
-  const rightFillTop = dbToMeterTopPercent(channelR);
-  const leftHoldTop = dbToMeterTopPercent(peakHold[0]);
-  const rightHoldTop = dbToMeterTopPercent(peakHold[1]);
+  const meterTopDb = computeAutoMeterCeiling(Math.max(channelL, channelR, peakHold[0], peakHold[1]));
+  const meterTicks = buildMeterTicks(meterTopDb);
+  const formatReadout = (db: number) => {
+    if (db <= -59.5) return "-∞";
+    const rounded = Number(db.toFixed(1));
+    return rounded > 0 ? `+${rounded.toFixed(1)}` : rounded.toFixed(1);
+  };
+  const leftFillTop = dbToMeterTopPercent(channelL, meterTopDb);
+  const rightFillTop = dbToMeterTopPercent(channelR, meterTopDb);
+  const leftHoldTop = dbToMeterTopPercent(peakHold[0], meterTopDb);
+  const rightHoldTop = dbToMeterTopPercent(peakHold[1], meterTopDb);
   const delta = Number((channelR - channelL).toFixed(1));
 
   function equalizeChannels() {
@@ -152,6 +199,8 @@ export function TimelineAudioMeterDock({
     <aside
       className="timeline-meter-dock"
       aria-label="Left and right channel dB meter"
+      data-meter-source={meterSource}
+      data-meter-ceiling={meterTopDb}
     >
       <div className="timeline-meter-top">
         <span className="timeline-meter-target" title={controlsDisabled ? "Track locked" : hasActiveTarget ? "Selected clip L/R" : "Master L/R"}>
@@ -183,19 +232,28 @@ export function TimelineAudioMeterDock({
         </div>
       </div>
 
-      <div className="timeline-meter-readouts" aria-hidden="true">
-        <span className="timeline-meter-axis-spacer" />
-        <output>{formatReadout(peakHold[0])}</output>
-        <output>{formatReadout(peakHold[1])}</output>
+      <div className="timeline-meter-readouts">
+        <span
+          className={`timeline-meter-source${meterSource === "estimated" ? " is-estimated" : ""}`}
+          title={
+            meterSource === "estimated"
+              ? "Estimated post-mix mono level from clip waveform"
+              : "Measured post-mix program output (dBFS)"
+          }
+        >
+          {meterSource === "estimated" ? "Est." : "dBFS"}
+        </span>
+        <output aria-label="Left peak dBFS">{formatReadout(peakHold[0])}</output>
+        <output aria-label="Right peak dBFS">{formatReadout(peakHold[1])}</output>
       </div>
 
       <div
         className="timeline-meter-stage"
         onClick={() => setPeakHold([channelL, channelR])}
-        title="Click to reset peak hold"
+        title={`Program dBFS · auto range ${meterTopDb > 6 ? `up to +${meterTopDb} dB` : "to +6 dB"} · click to reset peak hold`}
       >
         <div className="timeline-meter-axis" aria-hidden="true">
-          {METER_TICKS.map((tick) => (
+          {meterTicks.map((tick) => (
             <span key={tick.label} style={{ top: `${tick.topPct}%` }}>
               {tick.label}
             </span>
@@ -211,10 +269,10 @@ export function TimelineAudioMeterDock({
             role="meter"
             aria-label={`${col.ch} channel level`}
             aria-valuemin={-60}
-            aria-valuemax={6}
+            aria-valuemax={meterTopDb}
             aria-valuenow={Math.round(col.db)}
           >
-            {METER_TICKS.map((tick) => (
+            {meterTicks.map((tick) => (
               <span key={tick.label} className="timeline-meter-gridline" style={{ top: `${tick.topPct}%` }} />
             ))}
             <div

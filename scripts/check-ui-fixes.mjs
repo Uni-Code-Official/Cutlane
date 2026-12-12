@@ -301,6 +301,20 @@ try {
   const restored = restoreFloatingPanel(floated, "viewer");
   assert.equal(restored.floating, undefined);
 
+  const {
+    computeAutoMeterCeiling,
+    buildMeterTicks,
+    dbToMeterTopPercent: dockDbTopPct,
+  } = await vite.ssrLoadModule("/src/audio-studio.tsx");
+  assert.equal(computeAutoMeterCeiling(-23.2), 6);
+  assert.equal(computeAutoMeterCeiling(7.2), 10);
+  assert.equal(computeAutoMeterCeiling(12.2), 15);
+  const ticks15 = buildMeterTicks(15);
+  assert.equal(ticks15[0].label, "+15");
+  assert.ok(ticks15.some((t) => t.db === 0) && ticks15.some((t) => t.db === -60));
+  assert.equal(dockDbTopPct(15, 15), 0);
+  assert.equal(dockDbTopPct(-60, 15), 100);
+
   console.log("Workspace, folder navigation, offline presets, keyframe drag safety, saved shots, multi-draft, audio dB, floating panels, and mode layout checks passed.");
 } finally {
   await vite.close();

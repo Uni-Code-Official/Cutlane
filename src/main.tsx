@@ -6975,7 +6975,10 @@ function App() {
   const peaks = listening ? previewPeaks() : undefined;
   const fallback = listening && !peaks ? audioAt(project, meterLayers, time) : undefined;
   const estimated = fallback?.available ? fallback.waveform.reduce((value, sample) => Math.max(value, Math.abs(sample)), 0) : 0;
-  const meterDb = (peaks ?? [estimated, estimated]).map((peak) => Math.min(0, 20 * Math.log10(Math.max(0.001, peak))));
+  const meterSource: "live" | "estimated" | "idle" = peaks ? "live" : fallback?.available ? "estimated" : "idle";
+  const meterDb = (peaks ?? [estimated, estimated]).map((peak) =>
+    peak <= 0.001 ? -60 : Math.min(36, 20 * Math.log10(peak)),
+  );
   const libraryKind: PresetKind =
     tab === "Text" ? "text" : tab === "Animations" ? "animation" :
     tab === "Effects" ? "effect" : tab === "Filters" ? "filter" : "transition";
@@ -8163,6 +8166,7 @@ function App() {
                   <div className="timecode">
                     <AudioBalanceMeter
                       meterDb={[meterDb[0] ?? -60, meterDb[1] ?? -60]}
+                      meterSource={meterSource}
                       pan={clip ? (clip.audioStrip?.pan ?? 0) : (rootProject.audioMix?.master?.pan ?? 0)}
                       masterGain={clip ? clip.volume : (rootProject.audioMix?.master?.gain ?? 100)}
                       dockOpen={showAudioMeterDock}
@@ -8965,6 +8969,7 @@ function App() {
             {showAudioMeterDock && (
               <TimelineAudioMeterDock
                 meterDb={[meterDb[0] ?? -60, meterDb[1] ?? -60]}
+                meterSource={meterSource}
                 pan={clip ? (clip.audioStrip?.pan ?? 0) : (rootProject.audioMix?.master?.pan ?? 0)}
                 masterGain={clip ? clip.volume : (rootProject.audioMix?.master?.gain ?? 100)}
                 monitorChannel={clip ? clip.audioStrip?.channel : rootProject.audioMix?.master?.channel}
