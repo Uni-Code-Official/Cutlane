@@ -568,22 +568,59 @@ export function Timeline({
           );
         })()}
         {track.kind === "audio" && <Wave peaks={asset?.peaks} />}
-        {audioEnvelope && (asset?.audio || track.kind === "audio") && !floating && !track.locked && (selected.has(clip.id) || clip.audioAutomation?.[audioEnvelope]?.length) && tileWidth >= 22 &&
-          <AudioEnvelopeCurve
-            key={audioEnvelope}
-            channel={audioEnvelope}
-            points={clip.audioAutomation?.[audioEnvelope]}
-            baseValue={audioEnvelope === "gain" ? (clip.audioAutomation?.gain?.length ? 100 : clip.volume) : 0}
-            current={current - clip.start}
-            length={clip.length}
-            fps={project.fps}
-            onChange={(points) =>
-              change(clip, {
-                ...clip,
-                audioAutomation: { ...clip.audioAutomation, [audioEnvelope]: points },
-              })
-            }
-          />}
+        {audioEnvelope && (asset?.audio || track.kind === "audio") && !floating && !track.locked && (selected.has(clip.id) || clip.audioAutomation?.[audioEnvelope]?.length) && tileWidth >= 22 && (() => {
+          const isGainEnvelope = audioEnvelope === "gain";
+          const baseScalar = isGainEnvelope ? clamp(clip.volume, 0, 200) / 100 : 1;
+          const displayPoints = isGainEnvelope
+            ? clip.audioAutomation?.gain?.map((point) => ({
+                ...point,
+                value: clamp(Math.round(point.value * baseScalar), 0, 200),
+              }))
+            : clip.audioAutomation?.[audioEnvelope];
+          const displayBaseValue = isGainEnvelope ? clamp(clip.volume, 0, 200) : 0;
+          return (
+            <AudioEnvelopeCurve
+              key={audioEnvelope}
+              channel={audioEnvelope}
+              points={displayPoints}
+              baseValue={displayBaseValue}
+              current={current - clip.start}
+              length={clip.length}
+              fps={project.fps}
+              onChange={(nextDisplayPoints) => {
+                if (!isGainEnvelope) {
+                  change(clip, {
+                    ...clip,
+                    audioAutomation: { ...clip.audioAutomation, [audioEnvelope]: nextDisplayPoints },
+                  });
+                  return;
+                }
+                if (!nextDisplayPoints.length) {
+                  change(clip, {
+                    ...clip,
+                    audioAutomation: { ...clip.audioAutomation, gain: [] },
+                  });
+                  return;
+                }
+                const oldVolume = clip.volume;
+                const maxDisplay = Math.max(...nextDisplayPoints.map((pt) => pt.value));
+                let nextVolume = oldVolume;
+                if (!(oldVolume > 0 && (maxDisplay * 100) / oldVolume <= 200)) {
+                  nextVolume = Math.max(100, Math.ceil(maxDisplay / 2));
+                }
+                const multiplierPoints = nextDisplayPoints.map((pt) => ({
+                  ...pt,
+                  value: clamp(Math.round((pt.value * 100) / Math.max(1, nextVolume)), 0, 200),
+                }));
+                change(clip, {
+                  ...clip,
+                  ...(nextVolume !== oldVolume ? { volume: nextVolume } : {}),
+                  audioAutomation: { ...clip.audioAutomation, gain: multiplierPoints },
+                });
+              }}
+            />
+          );
+        })()}
         {!floating &&
           clip.keys
             .filter((key) => key.at < clip.length)

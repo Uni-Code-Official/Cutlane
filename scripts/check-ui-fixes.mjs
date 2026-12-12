@@ -261,7 +261,7 @@ try {
   assert.deepEqual(reloadedModeLayouts.Color.hidden, ["inspector"]);
 
   // Bug 4, 7, 11: Bidirectional Volume % <-> Gain dB conversion and L/R dB balance math
-  const { channelDbReadout, dbToGainPercent, gainPercentToDb } = await vite.ssrLoadModule("/src/audio-mix.ts");
+  const { channelDbReadout, dbToGainPercent, gainPercentToDb, previewStrip } = await vite.ssrLoadModule("/src/audio-mix.ts");
   assert.equal(gainPercentToDb(100), 0);
   assert.equal(gainPercentToDb(0), -60);
   assert.ok(Math.abs(gainPercentToDb(200) - 6) < 0.2);
@@ -270,7 +270,38 @@ try {
   const imbalanced = channelDbReadout(0.8, 0.2);
   assert.ok(imbalanced.leftDb > imbalanced.rightDb && imbalanced.deltaDb < -10);
 
-  console.log("Workspace, folder navigation, offline presets, keyframe drag safety, saved shots, multi-draft, audio dB, and mode layout checks passed.");
+  // Pan keyframe isolation in previewStrip
+  const mockProject = { assets: [], tracks: [], clips: [] };
+  const mockTrack = { id: "a1", kind: "audio", name: "Audio 1", locked: false, muted: false, hidden: false };
+  const panClip = {
+    id: "c1", trackId: "a1", label: "pan", start: 0, source: 0, length: 6, rate: 1,
+    x: 0, y: 0, scale: 100, rotation: 0, opacity: 100, volume: 100, fit: "contain", look: "none",
+    effects: [], fadeIn: 0, fadeOut: 0, keys: [],
+    audioAutomation: { pan: [{ at: 1.0333, value: 50 }, { at: 4, value: 0 }] },
+  };
+  const atEdited = previewStrip(mockProject, panClip, mockTrack, undefined, undefined, 1.0333);
+  const atUntouched = previewStrip(mockProject, panClip, mockTrack, undefined, undefined, 4);
+  assert.ok(Math.abs(atEdited.left / atEdited.right - 0.5) < 0.02, "Edited +50 pan key yields 0.5 L/R ratio");
+  assert.ok(Math.abs(atUntouched.left / atUntouched.right - 1.0) < 0.02, "Untouched 0 pan key remains 1.0 L/R ratio");
+
+  // Detachable / Floating panel helpers + CapCut vertical dB meter scale
+  const {
+    floatWorkspacePanel,
+    minimizeFloatingPanel,
+    restoreFloatingPanel,
+    updateFloatingPanelBounds,
+  } = await vite.ssrLoadModule("/src/workspace-layout.tsx");
+  const floated = floatWorkspacePanel(defaultLayout, "viewer", { x: 240, y: 120, width: 520, height: 380 });
+  assert.ok(floated.floating?.viewer?.width === 520 && floated.floating?.viewer?.height === 380);
+  const resizedFloat = updateFloatingPanelBounds(floated, "viewer", { width: 640, fullscreen: true });
+  assert.equal(resizedFloat.floating?.viewer?.fullscreen, true);
+  const minFloat = minimizeFloatingPanel(resizedFloat, "viewer");
+  assert.equal(minFloat.floating, undefined);
+  assert.ok(minFloat.hidden?.includes("viewer"));
+  const restored = restoreFloatingPanel(floated, "viewer");
+  assert.equal(restored.floating, undefined);
+
+  console.log("Workspace, folder navigation, offline presets, keyframe drag safety, saved shots, multi-draft, audio dB, floating panels, and mode layout checks passed.");
 } finally {
   await vite.close();
 }

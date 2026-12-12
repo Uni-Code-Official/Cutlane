@@ -86,16 +86,23 @@ import { configureCacheBudget, PerformancePanel, ProjectCachePanel } from "./per
 import { interchangeFormats, linkInterchange, readInterchange, writeInterchange, type InterchangeFormat } from "./interchange";
 import {
   defaultModeLayouts,
+  FloatingPanelWindow,
+  floatWorkspacePanel,
+  minimizeFloatingPanel,
   modePanelTitles,
   moveWorkspacePanel,
   panelWidths,
   persistWorkspaceModeLayouts,
   readWorkspaceModeLayouts,
   resizeAdjacentPanels,
+  restoreFloatingPanel,
   swapWorkspacePanels,
   toggleWorkspacePanelHidden,
   toggleWorkspacePanelMaximized,
+  updateFloatingPanelBounds,
   WorkspaceLayouts,
+  type ExpandablePanel,
+  type FloatingPanelState,
   type Panel as WorkspacePanel,
   type WorkspaceLayout,
   type WorkspaceMode,
@@ -223,6 +230,7 @@ import {
   Palette,
   Pause,
   Pencil,
+  PictureInPicture2,
   Play,
   Plus,
   Puzzle,
@@ -319,7 +327,7 @@ import { usePresetDownloads, type Preset, type PresetKind, type PresetLibrary } 
 import { callToAction, callToActionTitles, emphasizeCaptions, readTitleCsv, tutorialProject } from "./title-workflows";
 import { WindowCaptionControls } from "./window-chrome";
 import { ColorScopesPanel } from "./color-scopes";
-import { AudioBalanceMeter, AudioStudioPanel } from "./audio-studio";
+import { AudioBalanceMeter, AudioStudioPanel, TimelineAudioMeterDock } from "./audio-studio";
 import { SettingsModal, type SettingsTab } from "./settings-panel";
 import { MissingMediaOpenDialog, type PendingProjectOpen } from "./missing-media-dialog";
 import "./styles.css";
@@ -948,7 +956,7 @@ function Inspector({
     }
   };
   const activeAudioPan = clip.audioAutomation?.pan?.length
-    ? readEnvelope(clip.audioAutomation.pan, clamp(relative, 0, clip.length), clip.audioStrip?.pan ?? 0)
+    ? readEnvelope(clip.audioAutomation.pan, clamp(relative, 0, clip.length), 0)
     : (clip.audioStrip?.pan ?? 0);
   const updateClipAudioPan = (nextPanRaw: number) => {
     const nextPan = clamp(Math.round(nextPanRaw), -100, 100);
@@ -962,7 +970,6 @@ function Inspector({
         { ...(existingPoint ?? {}), at, value: nextPan },
       ].sort((a, b) => a.at - b.at);
       patch({
-        audioStrip: { ...clip.audioStrip, pan: nextPan },
         audioAutomation: { ...clip.audioAutomation, pan: nextPoints },
       });
     } else {
@@ -1933,6 +1940,7 @@ function App() {
   const [variants, setVariants] = useState<ExportVariant[]>(["landscape", "portrait", "square"]);
   const batchProjects = useRef(new Map<string, Project>());
   const [settingsTab, setSettingsTab] = useState<SettingsTab>("general");
+  const [showAudioMeterDock, setShowAudioMeterDock] = useState(false);
   const [pendingOpenProject, setPendingOpenProject] = useState<PendingProjectOpen | null>(null);
   const activeWorkspaceMode: WorkspaceMode = mode === "Color" ? "Color" : mode === "Audio" ? "Audio" : "Edit";
   const [modeLayouts, setModeLayouts] = useState(readWorkspaceModeLayouts);
@@ -1948,8 +1956,24 @@ function App() {
     setDialog("preferences");
   };
   const workspaceRef = useRef<HTMLDivElement>(null);
-  const [draggedPanel, setDraggedPanel] = useState<WorkspacePanel | null>(null);
+  const [draggedPanel, setDraggedPanel] = useState<ExpandablePanel | null>(null);
   const [dragTargetPanel, setDragTargetPanel] = useState<WorkspacePanel | null>(null);
+  const [floatingOrder, setFloatingOrder] = useState<ExpandablePanel[]>(["library", "viewer", "inspector", "timeline"]);
+  const [panelDragPill, setPanelDragPill] = useState<{
+    label: string;
+    x: number;
+    y: number;
+    swapTarget: WorkspacePanel | null;
+  } | null>(null);
+  const bringFloatingToFront = (panelId: ExpandablePanel) =>
+    setFloatingOrder((prev) => [...prev.filter((id) => id !== panelId), panelId]);
+  const floatPanelAt = (panelId: ExpandablePanel, bounds?: Partial<FloatingPanelState>) => {
+    setModeLayouts((prev) => ({
+      ...prev,
+      [activeWorkspaceMode]: floatWorkspacePanel(prev[activeWorkspaceMode], panelId, bounds),
+    }));
+    bringFloatingToFront(panelId);
+  };
   const workspaceResizeDrag = useRef<{
     left: WorkspacePanel;
     right: WorkspacePanel;
@@ -1964,7 +1988,12 @@ function App() {
   const renderPaneControls = (panelId: WorkspacePanel) => {
     const index = workspaceLayout.order.indexOf(panelId);
     const maximized = workspaceLayout.maximized === panelId;
-    const canCollapse = workspaceLayout.order.filter((item) => !(workspaceLayout.hidden ?? []).includes(item)).length > 1;
+    const isFloating = Boolean(workspaceLayout.floating?.[panelId]);
+    const hiddenSet = new Set(workspaceLayout.hidden ?? []);
+    const floatingKeys = new Set(Object.keys(workspaceLayout.floating ?? {}));
+    const dockedOpenCount = workspaceLayout.order.filter((item) => !hiddenSet.has(item) && !floatingKeys.has(item)).length;
+    const canCollapse = dockedOpenCount > 1;
+    if (isFloating) return null;
     return (
       <div className="pane-chrome-actions">
         {!workspaceLayout.maximized && (
@@ -1994,6 +2023,16 @@ function App() {
         <button
           type="button"
           className="pane-chrome-btn"
+          title={t("Pop out floating panel")}
+          aria-label={`Float ${activePanelTitles[panelId]}`}
+          disabled={!canCollapse}
+          onClick={() => floatPanelAt(panelId)}
+        >
+          <PictureInPicture2 size={12} />
+        </button>
+        <button
+          type="button"
+          className="pane-chrome-btn"
           title={t("Remove panel from workspace")}
           aria-label={`Remove ${activePanelTitles[panelId]}`}
           disabled={!canCollapse}
@@ -2014,36 +2053,81 @@ function App() {
     );
   };
   const paneDropProps = (panelId: WorkspacePanel) => ({
-    onDragOver: (event: React.DragEvent) => {
-      if (!draggedPanel || draggedPanel === panelId) return;
-      event.preventDefault();
-      if (dragTargetPanel !== panelId) setDragTargetPanel(panelId);
-    },
-    onDragLeave: (event: React.DragEvent) => {
-      if (!event.currentTarget.contains(event.relatedTarget as Node | null) && dragTargetPanel === panelId) {
-        setDragTargetPanel(null);
-      }
-    },
-    onDrop: (event: React.DragEvent) => {
-      event.preventDefault();
-      const source = draggedPanel ?? (event.dataTransfer.getData("text/cutlane-panel") as WorkspacePanel);
-      if (source && source !== panelId) {
-        setWorkspaceLayout((layout) => swapWorkspacePanels(layout, source, panelId));
-      }
-      setDraggedPanel(null);
-      setDragTargetPanel(null);
-    },
+    "data-dock-slot": panelId,
   });
-  const paneDragHandleProps = (panelId: WorkspacePanel) => ({
-    draggable: true,
-    onDragStart: (event: React.DragEvent) => {
-      event.dataTransfer.setData("text/cutlane-panel", panelId);
-      event.dataTransfer.effectAllowed = "move";
-      setDraggedPanel(panelId);
-    },
-    onDragEnd: () => {
-      setDraggedPanel(null);
-      setDragTargetPanel(null);
+  const paneDragHandleProps = (panelId: ExpandablePanel) => ({
+    onPointerDown: (event: React.PointerEvent<HTMLElement>) => {
+      if (event.button !== 0 || workspaceLayout.floating?.[panelId]) return;
+      if (event.target instanceof Element && event.target.closest("button, input, select, a")) return;
+      event.preventDefault();
+      const startX = event.clientX;
+      const startY = event.clientY;
+      const title = panelId === "timeline" ? t("Timeline") : t(activePanelTitles[panelId]);
+      let started = false;
+      let activeSwap: WorkspacePanel | null = null;
+      const defaultDims = panelId === "timeline"
+        ? { w: 760, h: 270 }
+        : panelId === "viewer"
+          ? { w: 560, h: 390 }
+          : { w: 400, h: 460 };
+
+      const onMove = (e: PointerEvent) => {
+        const dist = Math.hypot(e.clientX - startX, e.clientY - startY);
+        if (!started && dist < 8) return;
+        if (!started) {
+          started = true;
+          setDraggedPanel(panelId);
+        }
+        let nextSwap: WorkspacePanel | null = null;
+        if (panelId !== "timeline") {
+          const hits = document.elementsFromPoint(e.clientX, e.clientY);
+          for (const node of hits) {
+            const slotEl = node instanceof HTMLElement ? node.closest<HTMLElement>("[data-dock-slot]") : null;
+            const slotId = slotEl?.dataset.dockSlot as WorkspacePanel | undefined;
+            if (slotEl && slotId && slotId !== panelId) {
+              const rect = slotEl.getBoundingClientRect();
+              if (e.clientY - rect.top <= 76) {
+                nextSwap = slotId;
+                break;
+              }
+            }
+          }
+        }
+        activeSwap = nextSwap;
+        setDragTargetPanel(nextSwap);
+        setPanelDragPill({
+          label: nextSwap
+            ? `Swap with ${t(activePanelTitles[nextSwap])}`
+            : dist >= 28
+              ? `Pop out ${title}`
+              : `Drag out to pop out ${title}`,
+          x: e.clientX,
+          y: e.clientY,
+          swapTarget: nextSwap,
+        });
+      };
+
+      const onUp = (e: PointerEvent) => {
+        window.removeEventListener("pointermove", onMove);
+        window.removeEventListener("pointerup", onUp);
+        window.removeEventListener("pointercancel", onUp);
+        setDraggedPanel(null);
+        setDragTargetPanel(null);
+        setPanelDragPill(null);
+        if (!started) return;
+        const dist = Math.hypot(e.clientX - startX, e.clientY - startY);
+        if (activeSwap && panelId !== "timeline") {
+          setWorkspaceLayout((layout) => swapWorkspacePanels(layout, panelId as WorkspacePanel, activeSwap!));
+        } else if (dist >= 28) {
+          const x = clamp(e.clientX - defaultDims.w / 2, 8, Math.max(8, window.innerWidth - defaultDims.w - 8));
+          const y = clamp(e.clientY - 20, 48, Math.max(48, window.innerHeight - defaultDims.h - 28));
+          floatPanelAt(panelId, { x, y, width: defaultDims.w, height: defaultDims.h });
+        }
+      };
+
+      window.addEventListener("pointermove", onMove);
+      window.addEventListener("pointerup", onUp);
+      window.addEventListener("pointercancel", onUp);
     },
   });
   const [fileMenu, setFileMenu] = useState(false);
@@ -6942,12 +7026,13 @@ function App() {
     mode === "Edit" && viewerGuide === "off" && viewerZoom === "fit" && shuttleRate > 0 && shuttleRate <= 4 &&
     time >= activeCache.range.start && time < activeCache.range.end - .001 ? activeCache : undefined;
 
-  const timelineMaximized = workspaceLayout.maximized === "timeline";
-  const timelineCollapsed = Boolean(workspaceLayout.timelineCollapsed) && !timelineMaximized;
+  const timelineFloated = Boolean(workspaceLayout.floating?.timeline);
+  const timelineMaximized = workspaceLayout.maximized === "timeline" && !timelineFloated;
+  const timelineCollapsed = Boolean(workspaceLayout.timelineCollapsed) && !timelineMaximized && !timelineFloated;
 
   return (
     <main
-      className={`app ${home ? "home-mode" : ""} ${mode === "Color" ? "grading-mode" : ""} ${mode === "Photo" && !home ? "photo-mode" : ""} ${timelineMaximized ? "timeline-maximized" : ""} ${timelineCollapsed ? "timeline-collapsed" : ""}`}
+      className={`app ${home ? "home-mode" : ""} ${mode === "Color" ? "grading-mode" : ""} ${mode === "Photo" && !home ? "photo-mode" : ""} ${timelineMaximized ? "timeline-maximized" : ""} ${timelineCollapsed ? "timeline-collapsed" : ""} ${timelineFloated ? "timeline-floated" : ""}`}
       onContextMenu={(event) => event.preventDefault()}
       style={
         { "--timeline-height": `${timelineHeight}vh` } as React.CSSProperties
@@ -7746,10 +7831,6 @@ function App() {
                       </div>
                     ) : (
                       <>
-                      {libraryKind === "text" && <button className="subtle wide" onClick={() => {
-                        setNotice("");
-                        setDialog("title-workflows");
-                      }}>Title &amp; caption tools</button>}
                       {favorites.length > 0 && <div className="favorite-presets" aria-label="Favorite presets">
                         {favorites.map((entry, index) => <button key={presetKey(entry)} type="button" onClick={() => activateFavorite(entry)}
                           title={presets.find(entry.kind, entry.id)?.name ?? entry.id}>
@@ -7757,6 +7838,12 @@ function App() {
                         </button>)}
                       </div>}
                       <Presets key={tab} kind={libraryKind} query={query} library={presets}
+                        sidebarTop={libraryKind === "text" ? (
+                          <button type="button" className="panel-nav-pill is-primary-tool" onClick={() => {
+                            setNotice("");
+                            setDialog("title-workflows");
+                          }}>Title &amp; caption tools</button>
+                        ) : undefined}
                         favorites={favorites} usage={presetUsage} toggleFavorite={changeFavorite}
                         selected={chosenEffect} targeted={!!transitionSelected}
                         resetFilter={() => addEffect("none", true)}
@@ -8078,38 +8165,17 @@ function App() {
                       meterDb={[meterDb[0] ?? -60, meterDb[1] ?? -60]}
                       pan={clip ? (clip.audioStrip?.pan ?? 0) : (rootProject.audioMix?.master?.pan ?? 0)}
                       masterGain={clip ? clip.volume : (rootProject.audioMix?.master?.gain ?? 100)}
-                      monitorChannel={clip ? clip.audioStrip?.channel : rootProject.audioMix?.master?.channel}
+                      dockOpen={showAudioMeterDock}
                       hasActiveTarget={Boolean(clip)}
                       locked={Boolean(clip && isLocked)}
-                      onChangePan={(nextPan) => {
-                        if (clip) {
-                          if (!isLocked) patchClip(clip.id, { audioStrip: { ...clip.audioStrip, pan: nextPan } }, false);
-                          return;
-                        }
-                        commitRoot((p) => ({
-                          ...p,
-                          audioMix: { ...p.audioMix, master: { ...p.audioMix?.master, pan: nextPan } },
-                        }));
-                      }}
-                      onChangeMasterGain={(nextGain) => {
-                        if (clip) {
-                          if (!isLocked) patchClip(clip.id, { volume: clamp(Math.round(nextGain), 0, 200) }, false);
-                          return;
-                        }
-                        commitRoot((p) => ({
-                          ...p,
-                          audioMix: { ...p.audioMix, master: { ...p.audioMix?.master, gain: clamp(Math.round(nextGain), 0, 200) } },
-                        }));
-                      }}
-                      onChangeChannel={(channel) => {
-                        if (clip) {
-                          if (!isLocked) patchClip(clip.id, { audioStrip: { ...clip.audioStrip, channel } }, false);
-                          return;
-                        }
-                        commitRoot((p) => ({
-                          ...p,
-                          audioMix: { ...p.audioMix, master: { ...p.audioMix?.master, channel } },
-                        }));
+                      onToggleDock={() => {
+                        setShowAudioMeterDock((open) => {
+                          const next = !open;
+                          if (next && timelineCollapsed) {
+                            setWorkspaceLayout((layout) => ({ ...layout, timelineCollapsed: false }));
+                          }
+                          return next;
+                        });
                       }}
                     />
                     <button type="button" title={`Go to timecode (${shortcuts.goToTimecode})`}
@@ -8364,6 +8430,7 @@ function App() {
             </aside>
               ),
             };
+            const floatingPanels = workspaceLayout.floating ?? {};
             const hiddenPanels = new Set(workspaceLayout.hidden ?? []);
             const maxPanel = workspaceLayout.maximized && workspaceLayout.maximized !== "timeline" ? workspaceLayout.maximized : null;
             const gridTracks: string[] = [];
@@ -8378,6 +8445,7 @@ function App() {
             } else {
               let lastExpanded: WorkspacePanel | null = null;
               for (const panelId of workspaceLayout.order) {
+                if (floatingPanels[panelId]) continue;
                 if (hiddenPanels.has(panelId)) {
                   gridTracks.push("28px");
                   gridChildren.push(
@@ -8451,16 +8519,42 @@ function App() {
                 gridChildren.push(panes[panelId]);
               }
             }
+            const floatingUpper = floatingOrder
+              .filter((id): id is WorkspacePanel => id !== "timeline" && Boolean(floatingPanels[id]));
             return (
-              <div
-                ref={workspaceRef}
-                className={`workspace${pluginPanel?.panel.slot === "toolbar" ? " with-plugin-toolbar" : ""}`}
-                style={{ gridTemplateColumns: gridTracks.join(" ") }}
-              >
-                {gridChildren}
-              </div>
+              <>
+                <div
+                  ref={workspaceRef}
+                  className={`workspace${pluginPanel?.panel.slot === "toolbar" ? " with-plugin-toolbar" : ""}${draggedPanel ? " is-dragging-panel" : ""}`}
+                  style={{ gridTemplateColumns: gridTracks.join(" ") }}
+                >
+                  {gridChildren}
+                </div>
+                {floatingUpper.map((panelId, orderIdx) => (
+                  <FloatingPanelWindow
+                    key={`float-${panelId}`}
+                    panelId={panelId}
+                    title={t(activePanelTitles[panelId])}
+                    bounds={floatingPanels[panelId]!}
+                    zIndex={35 + orderIdx}
+                    onFocus={() => bringFloatingToFront(panelId)}
+                    onMoveOrResize={(patch) =>
+                      setWorkspaceLayout((layout) => updateFloatingPanelBounds(layout, panelId, patch))
+                    }
+                    onRestore={() =>
+                      setWorkspaceLayout((layout) => restoreFloatingPanel(layout, panelId))
+                    }
+                    onMinimize={() =>
+                      setWorkspaceLayout((layout) => minimizeFloatingPanel(layout, panelId))
+                    }
+                  >
+                    {panes[panelId]}
+                  </FloatingPanelWindow>
+                ))}
+              </>
             );
           })()}
+          {!timelineFloated && (
           <div
             className="timeline-resize"
             title={t("Drag to resize timeline and panels · Double-click to reset")}
@@ -8498,8 +8592,15 @@ function App() {
                 );
             }}
           />
+          )}
+          {(() => {
+            const timelineSection = (
           <section id="editor-timeline-pane" className="timeline pane" aria-label={t("Timeline")} tabIndex={-1} data-editor-pane>
-            <div className="sequence-tabs" aria-label="Timeline tabs">
+            <div
+              className="sequence-tabs"
+              aria-label="Timeline tabs"
+              {...(!timelineFloated ? paneDragHandleProps("timeline") : {})}
+            >
               {openTimelines.map((item) => {
                 const key = timelineKey(item);
                 return (
@@ -8551,6 +8652,17 @@ function App() {
                     <Plus size={12} /> Add {t(activePanelTitles[panelId])}
                   </button>
                 ))}
+                {!timelineFloated && (
+                  <button
+                    type="button"
+                    className="pane-chrome-btn"
+                    title={t("Pop out floating timeline")}
+                    aria-label="Float timeline"
+                    onClick={() => floatPanelAt("timeline")}
+                  >
+                    <PictureInPicture2 size={12} />
+                  </button>
+                )}
                 {timelineCollapsed ? (
                   <button
                     type="button"
@@ -8595,6 +8707,8 @@ function App() {
                 </button>
               </div>
             </div>
+            <div className="timeline-workspace-row">
+            <div className="timeline-main-col">
             <div className="timeline-tools">
               <div className="track-add" ref={trackMenuRef}>
                 <IconButton
@@ -8847,7 +8961,85 @@ function App() {
                 }))
               }
             />
+            </div>
+            {showAudioMeterDock && (
+              <TimelineAudioMeterDock
+                meterDb={[meterDb[0] ?? -60, meterDb[1] ?? -60]}
+                pan={clip ? (clip.audioStrip?.pan ?? 0) : (rootProject.audioMix?.master?.pan ?? 0)}
+                masterGain={clip ? clip.volume : (rootProject.audioMix?.master?.gain ?? 100)}
+                monitorChannel={clip ? clip.audioStrip?.channel : rootProject.audioMix?.master?.channel}
+                hasActiveTarget={Boolean(clip)}
+                locked={Boolean(clip && isLocked)}
+                onClose={() => setShowAudioMeterDock(false)}
+                onChangePan={(nextPan) => {
+                  if (clip) {
+                    if (!isLocked) patchClip(clip.id, { audioStrip: { ...clip.audioStrip, pan: nextPan } }, false);
+                    return;
+                  }
+                  commitRoot((p) => ({
+                    ...p,
+                    audioMix: { ...p.audioMix, master: { ...p.audioMix?.master, pan: nextPan } },
+                  }));
+                }}
+                onChangeMasterGain={(nextGain) => {
+                  if (clip) {
+                    if (!isLocked) patchClip(clip.id, { volume: clamp(Math.round(nextGain), 0, 200) }, false);
+                    return;
+                  }
+                  commitRoot((p) => ({
+                    ...p,
+                    audioMix: { ...p.audioMix, master: { ...p.audioMix?.master, gain: clamp(Math.round(nextGain), 0, 200) } },
+                  }));
+                }}
+                onChangeChannel={(channel) => {
+                  if (clip) {
+                    if (!isLocked) patchClip(clip.id, { audioStrip: { ...clip.audioStrip, channel } }, false);
+                    return;
+                  }
+                  commitRoot((p) => ({
+                    ...p,
+                    audioMix: { ...p.audioMix, master: { ...p.audioMix?.master, channel } },
+                  }));
+                }}
+              />
+            )}
+            </div>
           </section>
+            );
+            if (timelineFloated && workspaceLayout.floating?.timeline) {
+              const floatIdx = Math.max(0, floatingOrder.indexOf("timeline"));
+              return (
+                <FloatingPanelWindow
+                  panelId="timeline"
+                  title={t("Timeline")}
+                  bounds={workspaceLayout.floating.timeline}
+                  zIndex={35 + floatIdx}
+                  onFocus={() => bringFloatingToFront("timeline")}
+                  onMoveOrResize={(patch) =>
+                    setWorkspaceLayout((layout) => updateFloatingPanelBounds(layout, "timeline", patch))
+                  }
+                  onRestore={() =>
+                    setWorkspaceLayout((layout) => restoreFloatingPanel(layout, "timeline"))
+                  }
+                  onMinimize={() =>
+                    setWorkspaceLayout((layout) => minimizeFloatingPanel(layout, "timeline"))
+                  }
+                >
+                  {timelineSection}
+                </FloatingPanelWindow>
+              );
+            }
+            return timelineSection;
+          })()}
+          {panelDragPill && (
+            <div
+              className={`panel-drag-ghost${panelDragPill.swapTarget ? " is-swap" : " is-float"}`}
+              style={{ left: panelDragPill.x + 14, top: panelDragPill.y + 14 }}
+              aria-hidden="true"
+            >
+              {panelDragPill.label}
+            </div>
+          )}
 
           {tutorialStep !== undefined && rootProject.name === "Learn Cutlane" && <aside className="tutorial-steps" aria-label="Cutlane practice guide">
             <strong>Practice editing</strong>

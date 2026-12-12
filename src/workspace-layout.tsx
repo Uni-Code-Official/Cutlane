@@ -1,9 +1,16 @@
-import { ArrowLeft, ArrowRight, Eye, EyeOff, Maximize2, Minimize2, RotateCcw, Save, Trash2 } from "lucide-react";
-import { useState } from "react";
+import { ArrowLeft, ArrowRight, Eye, EyeOff, Maximize2, Minimize2, MoreHorizontal, PanelBottomClose, PictureInPicture2, RotateCcw, Save, Trash2 } from "lucide-react";
+import { useState, type ReactNode } from "react";
 
 export type Panel = "library" | "viewer" | "inspector";
 export type ExpandablePanel = Panel | "timeline";
 export type WorkspaceMode = "Edit" | "Color" | "Audio";
+export type FloatingPanelState = {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+  fullscreen?: boolean;
+};
 export type WorkspaceLayout = {
   order: Panel[];
   sizes: Record<Panel, number>;
@@ -12,6 +19,7 @@ export type WorkspaceLayout = {
   maximized?: ExpandablePanel | null;
   sourceSplit?: number;
   timelineCollapsed?: boolean;
+  floating?: Partial<Record<ExpandablePanel, FloatingPanelState>>;
 };
 
 type SavedLayout = { name: string; layout: WorkspaceLayout };
@@ -124,6 +132,24 @@ function layoutFrom(value: unknown): WorkspaceLayout {
       ? item.maximized
       : null;
   const sourceSplit = Number(item?.sourceSplit);
+  const allExpandable: ExpandablePanel[] = [...panels, "timeline"];
+  const rawFloating = item?.floating;
+  const floating: Partial<Record<ExpandablePanel, FloatingPanelState>> = {};
+  if (rawFloating && typeof rawFloating === "object") {
+    for (const key of allExpandable) {
+      const entry = rawFloating[key];
+      if (!entry || typeof entry !== "object") continue;
+      const w = clampNumber(Number(entry.width) || 520, 280, 1800);
+      const h = clampNumber(Number(entry.height) || 380, 200, 1200);
+      floating[key] = {
+        x: clampNumber(Number(entry.x) || 120, 0, 2400),
+        y: clampNumber(Number(entry.y) || 72, 44, 1600),
+        width: w,
+        height: h,
+        fullscreen: Boolean(entry.fullscreen),
+      };
+    }
+  }
   return {
     order: nextOrder,
     sizes: { library: size("library"), viewer: size("viewer"), inspector: size("inspector") },
@@ -132,6 +158,7 @@ function layoutFrom(value: unknown): WorkspaceLayout {
     maximized,
     sourceSplit: Number.isFinite(sourceSplit) ? clampNumber(sourceSplit, 22, 74) : 42,
     timelineCollapsed: Boolean(item?.timelineCollapsed),
+    floating: Object.keys(floating).length ? floating : undefined,
   };
 }
 
@@ -202,15 +229,104 @@ export function moveWorkspacePanel(layout: WorkspaceLayout, panel: Panel, direct
 
 export function toggleWorkspacePanelHidden(layout: WorkspaceLayout, panel: Panel): WorkspaceLayout {
   const current = new Set(layout.hidden ?? []);
+  const floatingKeys = new Set(Object.keys(layout.floating ?? {}));
   if (current.has(panel)) {
     current.delete(panel);
   } else {
-    const visibleCount = panels.filter((item) => !current.has(item)).length;
-    if (visibleCount <= 1) return layout;
+    const visibleCount = panels.filter((item) => !current.has(item) && !floatingKeys.has(item)).length;
+    if (visibleCount <= 1 && !floatingKeys.has(panel)) return layout;
     current.add(panel);
   }
   const maximized = layout.maximized === panel && current.has(panel) ? null : layout.maximized;
-  return { ...layout, hidden: Array.from(current), maximized };
+  const nextFloating = layout.floating ? { ...layout.floating } : undefined;
+  if (nextFloating && current.has(panel)) delete nextFloating[panel];
+  return {
+    ...layout,
+    hidden: Array.from(current),
+    maximized,
+    floating: nextFloating && Object.keys(nextFloating).length ? nextFloating : undefined,
+  };
+}
+
+export function floatWorkspacePanel(
+  layout: WorkspaceLayout,
+  target: ExpandablePanel,
+  bounds?: Partial<FloatingPanelState>,
+): WorkspaceLayout {
+  const hiddenSet = new Set(layout.hidden ?? []);
+  const floatingSet = new Set(Object.keys(layout.floating ?? {}));
+  if (target !== "timeline") {
+    const dockedVisible = panels.filter((p) => p !== target && !hiddenSet.has(p) && !floatingSet.has(p)).length;
+    if (dockedVisible < 1) return layout;
+  }
+  const defaults = target === "timeline"
+    ? { x: 80, y: 260, width: 780, height: 280 }
+    : target === "viewer"
+      ? { x: 220, y: 110, width: 560, height: 390 }
+      : { x: 140, y: 96, width: 380, height: 460 };
+  const width = clampNumber(bounds?.width ?? defaults.width, 280, 1600);
+  const height = clampNumber(bounds?.height ?? defaults.height, 200, 1100);
+  const x = clampNumber(bounds?.x ?? defaults.x, 8, 2200);
+  const y = clampNumber(bounds?.y ?? defaults.y, 46, 1400);
+  const nextHidden = (layout.hidden ?? []).filter((p) => p !== target);
+  const nextFloating = {
+    ...(layout.floating ?? {}),
+    [target]: { x, y, width, height, fullscreen: Boolean(bounds?.fullscreen) },
+  };
+  return {
+    ...layout,
+    hidden: nextHidden,
+    maximized: layout.maximized === target ? null : layout.maximized,
+    timelineCollapsed: target === "timeline" ? false : layout.timelineCollapsed,
+    floating: nextFloating,
+  };
+}
+
+export function restoreFloatingPanel(layout: WorkspaceLayout, target: ExpandablePanel): WorkspaceLayout {
+  const nextFloating = { ...(layout.floating ?? {}) };
+  delete nextFloating[target];
+  return {
+    ...layout,
+    hidden: (layout.hidden ?? []).filter((p) => p !== target),
+    timelineCollapsed: target === "timeline" ? false : layout.timelineCollapsed,
+    floating: Object.keys(nextFloating).length ? nextFloating : undefined,
+  };
+}
+
+export function updateFloatingPanelBounds(
+  layout: WorkspaceLayout,
+  target: ExpandablePanel,
+  patch: Partial<FloatingPanelState>,
+): WorkspaceLayout {
+  const current = layout.floating?.[target];
+  if (!current) return layout;
+  const next: FloatingPanelState = {
+    x: patch.x !== undefined ? clampNumber(patch.x, 4, 2400) : current.x,
+    y: patch.y !== undefined ? clampNumber(patch.y, 44, 1600) : current.y,
+    width: patch.width !== undefined ? clampNumber(patch.width, 280, 1800) : current.width,
+    height: patch.height !== undefined ? clampNumber(patch.height, 200, 1200) : current.height,
+    fullscreen: patch.fullscreen !== undefined ? patch.fullscreen : current.fullscreen,
+  };
+  return {
+    ...layout,
+    floating: {
+      ...layout.floating,
+      [target]: next,
+    },
+  };
+}
+
+export function minimizeFloatingPanel(layout: WorkspaceLayout, target: ExpandablePanel): WorkspaceLayout {
+  const nextFloating = { ...(layout.floating ?? {}) };
+  delete nextFloating[target];
+  const hiddenSet = new Set(layout.hidden ?? []);
+  if (target !== "timeline") hiddenSet.add(target);
+  return {
+    ...layout,
+    hidden: Array.from(hiddenSet),
+    timelineCollapsed: target === "timeline" ? true : layout.timelineCollapsed,
+    floating: Object.keys(nextFloating).length ? nextFloating : undefined,
+  };
 }
 
 export function toggleWorkspacePanelMaximized(layout: WorkspaceLayout, target: ExpandablePanel): WorkspaceLayout {
@@ -432,5 +548,169 @@ export function WorkspaceLayouts({
         </div>
       )}
     </div>
+  );
+}
+
+/** CapCut-style floating detached panel window with top-center `...` hover toolbar (Restore | Full screen | Minimize). */
+export function FloatingPanelWindow({
+  panelId,
+  title,
+  bounds,
+  zIndex,
+  onFocus,
+  onMoveOrResize,
+  onRestore,
+  onMinimize,
+  children,
+}: {
+  panelId: ExpandablePanel;
+  title: string;
+  bounds: FloatingPanelState;
+  zIndex: number;
+  onFocus: () => void;
+  onMoveOrResize: (patch: Partial<FloatingPanelState>) => void;
+  onRestore: () => void;
+  onMinimize: () => void;
+  children: ReactNode;
+}) {
+  const [hoveredPill, setHoveredPill] = useState(false);
+
+  function startMove(event: React.PointerEvent<HTMLElement>) {
+    if (event.button !== 0 || bounds.fullscreen) return;
+    event.preventDefault();
+    onFocus();
+    const startX = event.clientX;
+    const startY = event.clientY;
+    const origX = bounds.x;
+    const origY = bounds.y;
+    const onMove = (e: PointerEvent) => {
+      const maxX = Math.max(20, window.innerWidth - Math.min(bounds.width, window.innerWidth - 20));
+      const maxY = Math.max(46, window.innerHeight - 64);
+      onMoveOrResize({
+        x: clampNumber(origX + (e.clientX - startX), 4, maxX),
+        y: clampNumber(origY + (e.clientY - startY), 46, maxY),
+      });
+    };
+    const onUp = () => {
+      window.removeEventListener("pointermove", onMove);
+      window.removeEventListener("pointerup", onUp);
+      window.removeEventListener("pointercancel", onUp);
+    };
+    window.addEventListener("pointermove", onMove);
+    window.addEventListener("pointerup", onUp);
+    window.addEventListener("pointercancel", onUp);
+  }
+
+  function startResize(event: React.PointerEvent<HTMLElement>, axis: "e" | "s" | "se") {
+    if (event.button !== 0 || bounds.fullscreen) return;
+    event.preventDefault();
+    event.stopPropagation();
+    onFocus();
+    const startX = event.clientX;
+    const startY = event.clientY;
+    const origW = bounds.width;
+    const origH = bounds.height;
+    const onMove = (e: PointerEvent) => {
+      const patch: Partial<FloatingPanelState> = {};
+      if (axis === "e" || axis === "se") {
+        patch.width = clampNumber(origW + (e.clientX - startX), 280, window.innerWidth - 16);
+      }
+      if (axis === "s" || axis === "se") {
+        patch.height = clampNumber(origH + (e.clientY - startY), 200, window.innerHeight - 68);
+      }
+      onMoveOrResize(patch);
+    };
+    const onUp = () => {
+      window.removeEventListener("pointermove", onMove);
+      window.removeEventListener("pointerup", onUp);
+      window.removeEventListener("pointercancel", onUp);
+    };
+    window.addEventListener("pointermove", onMove);
+    window.addEventListener("pointerup", onUp);
+    window.addEventListener("pointercancel", onUp);
+  }
+
+  const style: React.CSSProperties = bounds.fullscreen
+    ? { left: 6, top: 48, width: "calc(100vw - 12px)", height: "calc(100vh - 76px)", zIndex }
+    : {
+        left: clampNumber(bounds.x, 4, Math.max(12, typeof window !== "undefined" ? window.innerWidth - 280 : 1200)),
+        top: clampNumber(bounds.y, 46, Math.max(46, typeof window !== "undefined" ? window.innerHeight - 120 : 800)),
+        width: bounds.width,
+        height: bounds.height,
+        zIndex,
+      };
+
+  return (
+    <section
+      className={`floating-panel-window${bounds.fullscreen ? " is-fullscreen" : ""}`}
+      data-floating-panel={panelId}
+      aria-label={`${title} floating panel`}
+      style={style}
+      onPointerDown={onFocus}
+    >
+      <div
+        className="floating-panel-chrome"
+        title={bounds.fullscreen ? title : `Drag to move ${title} · Double-click to restore`}
+        onPointerDown={startMove}
+        onDoubleClick={onRestore}
+      >
+        <div
+          className={`floating-chrome-pill${hoveredPill ? " is-expanded" : ""}`}
+          role="toolbar"
+          aria-label={`${title} window actions`}
+          onMouseEnter={() => setHoveredPill(true)}
+          onMouseLeave={() => setHoveredPill(false)}
+          onFocus={() => setHoveredPill(true)}
+          onBlur={(e) => {
+            if (!e.currentTarget.contains(e.relatedTarget as Node | null)) setHoveredPill(false);
+          }}
+          onPointerDown={(e) => e.stopPropagation()}
+        >
+          {!hoveredPill ? (
+            <button
+              type="button"
+              className="floating-dots-trigger"
+              aria-label={`${title} panel menu`}
+              onClick={() => setHoveredPill(true)}
+            >
+              <MoreHorizontal size={15} />
+            </button>
+          ) : (
+            <div className="floating-pill-actions">
+              <button type="button" onClick={onRestore}>
+                <PictureInPicture2 size={12} /> <span>Restore</span>
+              </button>
+              <i className="floating-pill-sep" aria-hidden="true" />
+              <button
+                type="button"
+                aria-pressed={Boolean(bounds.fullscreen)}
+                onClick={() => onMoveOrResize({ fullscreen: !bounds.fullscreen })}
+              >
+                {bounds.fullscreen ? <Minimize2 size={12} /> : <Maximize2 size={12} />}
+                <span>{bounds.fullscreen ? "Exit full screen" : "Full screen"}</span>
+              </button>
+              <i className="floating-pill-sep" aria-hidden="true" />
+              <button type="button" onClick={onMinimize}>
+                <PanelBottomClose size={12} /> <span>Minimize</span>
+              </button>
+            </div>
+          )}
+        </div>
+      </div>
+
+      <div className="floating-panel-body">{children}</div>
+
+      {!bounds.fullscreen && (
+        <>
+          <div className="floating-resize-e" aria-hidden="true" onPointerDown={(e) => startResize(e, "e")} />
+          <div className="floating-resize-s" aria-hidden="true" onPointerDown={(e) => startResize(e, "s")} />
+          <div
+            className="floating-resize-se"
+            aria-label={`Resize ${title}`}
+            onPointerDown={(e) => startResize(e, "se")}
+          />
+        </>
+      )}
+    </section>
   );
 }
