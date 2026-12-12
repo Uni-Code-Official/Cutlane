@@ -44,7 +44,6 @@ import { recordEdit, redoEdit, restoreHistory, saveHistory, undoEdit,
   type HistoryState, type SavedHistory } from "./project-history";
 import { appendProjectActivity, describeProjectEdit, mergeProjectRevisions, readEditorName } from "./project-collaboration";
 import {
-  ShortcutEditor,
   readKeys,
   shortcutFor,
   shortcutIds,
@@ -86,18 +85,20 @@ import { audioSampleEdit, SampleAudioTools } from "./audio-samples";
 import { configureCacheBudget, PerformancePanel, ProjectCachePanel } from "./performance-panel";
 import { interchangeFormats, linkInterchange, readInterchange, writeInterchange, type InterchangeFormat } from "./interchange";
 import {
-  defaultLayout,
+  defaultModeLayouts,
+  modePanelTitles,
   moveWorkspacePanel,
-  panelTitles,
   panelWidths,
-  persistWorkspaceLayout,
-  readWorkspaceLayout,
+  persistWorkspaceModeLayouts,
+  readWorkspaceModeLayouts,
   resizeAdjacentPanels,
   swapWorkspacePanels,
   toggleWorkspacePanelHidden,
   toggleWorkspacePanelMaximized,
   WorkspaceLayouts,
   type Panel as WorkspacePanel,
+  type WorkspaceLayout,
+  type WorkspaceMode,
 } from "./workspace-layout";
 import { StockAudioPanel } from "./stock-audio-panel";
 import { stockSounds, type Sound } from "./stock-sounds";
@@ -112,7 +113,7 @@ import { splitDetectedShots, VisualAnalysis, type ScanMode, type VisualDraft } f
 import { fillTemplateSlot } from "./project-templates";
 import { AudioMixer, StripControls } from "./audio-controls";
 import { BatchSilence } from "./batch-silence";
-import { previewPeaks, resumePreviewAudio, roleTools, suggestedAudioRole, type AudioEnvelope, type LoudnessReport } from "./audio-mix";
+import { dbToGainPercent, gainPercentToDb, previewPeaks, readEnvelope, resumePreviewAudio, roleTools, suggestedAudioRole, type AudioEnvelope, type AudioMix, type AudioStrip, type LoudnessReport } from "./audio-mix";
 import { applyClipPreset, loadClipPresets, storeClipPresets, type ClipPreset, type Macro, type StyleKind } from "./clip-presets";
 import { KeyframeCleanup } from "./keyframe-cleanup";
 import { KeyframeGraph } from "./keyframe-graph";
@@ -316,6 +317,11 @@ import { PluginManager, PluginPanel, loadPlugins, savePlugins, type OpenPluginPa
 import type { Caption, PluginAction } from "./plugin-schema";
 import { usePresetDownloads, type Preset, type PresetKind, type PresetLibrary } from "./preset-downloads";
 import { callToAction, callToActionTitles, emphasizeCaptions, readTitleCsv, tutorialProject } from "./title-workflows";
+import { WindowCaptionControls } from "./window-chrome";
+import { ColorScopesPanel } from "./color-scopes";
+import { AudioBalanceMeter, AudioStudioPanel } from "./audio-studio";
+import { SettingsModal, type SettingsTab } from "./settings-panel";
+import { MissingMediaOpenDialog, type PendingProjectOpen } from "./missing-media-dialog";
 import "./styles.css";
 
 const tabs = [
@@ -425,9 +431,11 @@ type Dialog =
   | "grade-gallery"
   | "audio-mixer"
   | "batch-silence"
+  | "missing-media-open"
   | null;
 
 const dialogNames: Record<Exclude<Dialog, null>, string> = {
+  "missing-media-open": "Missing media files",
   settings: "Project settings",
   preferences: "Settings",
   export: "Export",
@@ -897,6 +905,47 @@ function Inspector({
   const trackRole = project.tracks.find(({ id }) => id === clip.trackId)?.audioRole;
   const role = clip.audioRole ?? trackRole;
   const standard = role && roleTools[role];
+  const activeAudioGain = clip.audioAutomation?.gain?.length
+    ? readEnvelope(clip.audioAutomation.gain, clamp(relative, 0, clip.length), clip.volume)
+    : clip.volume;
+  const activeAudioDb = gainPercentToDb(activeAudioGain);
+  const updateClipAudioLevel = (nextPercentRaw: number) => {
+    const nextPercent = clamp(Math.round(nextPercentRaw), 0, 200);
+    const points = clip.audioAutomation?.gain;
+    if (points?.length) {
+      const at = roundTime(clamp(relative, 0, clip.length), project.fps);
+      const nextPoints = [
+        ...points.filter((point) => Math.abs(point.at - at) >= 0.04),
+        { at, value: nextPercent },
+      ].sort((a, b) => a.at - b.at);
+      patch({
+        volume: 100,
+        audioAutomation: { ...clip.audioAutomation, gain: nextPoints },
+      });
+    } else {
+      patch({ volume: nextPercent });
+    }
+  };
+  const activeAudioPan = clip.audioAutomation?.pan?.length
+    ? readEnvelope(clip.audioAutomation.pan, clamp(relative, 0, clip.length), clip.audioStrip?.pan ?? 0)
+    : (clip.audioStrip?.pan ?? 0);
+  const updateClipAudioPan = (nextPanRaw: number) => {
+    const nextPan = clamp(Math.round(nextPanRaw), -100, 100);
+    const points = clip.audioAutomation?.pan;
+    if (points?.length) {
+      const at = roundTime(clamp(relative, 0, clip.length), project.fps);
+      const nextPoints = [
+        ...points.filter((point) => Math.abs(point.at - at) >= 0.04),
+        { at, value: nextPan },
+      ].sort((a, b) => a.at - b.at);
+      patch({
+        audioStrip: { ...clip.audioStrip, pan: nextPan },
+        audioAutomation: { ...clip.audioAutomation, pan: nextPoints },
+      });
+    } else {
+      patch({ audioStrip: { ...clip.audioStrip, pan: nextPan } });
+    }
+  };
   const proposed = !role && suggestedAudioRole(project.assets.find(({ id }) => id === clip.assetId), clip.label);
   const isText = track?.kind === "text";
   const sections: Panel[] =
@@ -1390,9 +1439,113 @@ function Inspector({
                 <SlidersHorizontal size={13} /> Mixer
               </button>
             </div>
-            {sliderRow("Volume", "volume", 0, 100, 1, "%")}
-            {sliderRow("Fade in", "fadeIn", 0, Math.max(0.1, clip.length), 0.1, "s")}
-            {sliderRow("Fade out", "fadeOut", 0, Math.max(0.1, clip.length), 0.1, "s")}
+            <div className="field slider-field" key="gain-db-slider">
+              <span>Gain (dB)</span>
+              <div className="slider-control-pack">
+                <input
+                  type="range"
+                  aria-label="Gain (dB) slider"
+                  min={-60}
+                  max={6}
+                  step={0.5}
+                  value={clamp(activeAudioDb, -60, 6)}
+                  onChange={(event) => updateClipAudioLevel(dbToGainPercent(event.currentTarget.valueAsNumber))}
+                />
+                <input
+                  type="number"
+                  aria-label="Gain (dB)"
+                  min={-60}
+                  max={6}
+                  step={0.5}
+                  defaultValue={Number(activeAudioDb.toFixed(1))}
+                  key={`${clip.id}-db-${activeAudioDb.toFixed(1)}`}
+                  onBlur={(event) => {
+                    const nextDb = clamp(event.currentTarget.valueAsNumber || 0, -60, 6);
+                    updateClipAudioLevel(dbToGainPercent(nextDb));
+                  }}
+                  onKeyDown={(event) => {
+                    if (event.key === "Enter") event.currentTarget.blur();
+                  }}
+                />
+                <small className="field-unit">dB</small>
+              </div>
+            </div>
+            <div className="field slider-field" key="volume-pct-slider">
+              <span>Volume</span>
+              <div className="slider-control-pack">
+                <input
+                  type="range"
+                  aria-label="Volume slider"
+                  min={0}
+                  max={200}
+                  step={1}
+                  value={clamp(activeAudioGain, 0, 200)}
+                  onChange={(event) => updateClipAudioLevel(event.currentTarget.valueAsNumber)}
+                />
+                <input
+                  type="number"
+                  aria-label="Volume"
+                  min={0}
+                  max={200}
+                  step={1}
+                  defaultValue={Math.round(activeAudioGain)}
+                  key={`${clip.id}-vol-${Math.round(activeAudioGain)}`}
+                  onBlur={(event) => {
+                    const raw = event.currentTarget.valueAsNumber;
+                    if (Number.isFinite(raw)) updateClipAudioLevel(raw);
+                  }}
+                  onKeyDown={(event) => {
+                    if (event.key === "Enter") event.currentTarget.blur();
+                  }}
+                />
+                <small className="field-unit">%</small>
+              </div>
+            </div>
+            <div className="field slider-field" key="pan-lr-slider">
+              <span>L / R Balance</span>
+              <div className="slider-control-pack">
+                <input
+                  type="range"
+                  aria-label="L / R Balance slider"
+                  min={-100}
+                  max={100}
+                  step={1}
+                  value={clamp(activeAudioPan, -100, 100)}
+                  onChange={(event) => updateClipAudioPan(event.currentTarget.valueAsNumber)}
+                />
+                <input
+                  type="number"
+                  aria-label="L / R Balance"
+                  min={-100}
+                  max={100}
+                  step={1}
+                  defaultValue={Math.round(activeAudioPan)}
+                  key={`${clip.id}-pan-${Math.round(activeAudioPan)}`}
+                  onBlur={(event) => {
+                    const raw = event.currentTarget.valueAsNumber;
+                    if (Number.isFinite(raw)) updateClipAudioPan(raw);
+                  }}
+                  onKeyDown={(event) => {
+                    if (event.key === "Enter") event.currentTarget.blur();
+                  }}
+                />
+                <small className="field-unit">%</small>
+              </div>
+            </div>
+            <label className="field"><span>Channel mode</span>
+              <Select
+                aria-label="Clip channel mode"
+                value={clip.audioStrip?.channel ?? ""}
+                onChange={(value) => patch({ audioStrip: { ...clip.audioStrip, channel: (value || undefined) as AudioStrip["channel"] } })}
+              >
+                <option value="">Stereo (L + R)</option>
+                <option value="mono">Dual mono</option>
+                <option value="left">Left channel</option>
+                <option value="right">Right channel</option>
+              </Select>
+            </label>
+            {sliderRow("Fade in", "fadeIn", 0, Math.max(0.1, clip.length), 0.05, "s")}
+            {sliderRow("Fade out", "fadeOut", 0, Math.max(0.1, clip.length), 0.05, "s")}
             <label className="field"><span>Audio role</span>
               <Select aria-label="Clip audio role" value={clip.audioRole ?? ""} onChange={(value) => patch({ audioRole: value as AudioRole || undefined })}>
                 <option value="">Inherit track</option>
@@ -1756,7 +1909,21 @@ function App() {
   const invalidExportSize = customSize && (!validSize(Number(exportWidth)) || !validSize(Number(exportHeight)));
   const [variants, setVariants] = useState<ExportVariant[]>(["landscape", "portrait", "square"]);
   const batchProjects = useRef(new Map<string, Project>());
-  const [workspaceLayout, setWorkspaceLayout] = useState(readWorkspaceLayout);
+  const [settingsTab, setSettingsTab] = useState<SettingsTab>("general");
+  const [pendingOpenProject, setPendingOpenProject] = useState<PendingProjectOpen | null>(null);
+  const activeWorkspaceMode: WorkspaceMode = mode === "Color" ? "Color" : mode === "Audio" ? "Audio" : "Edit";
+  const [modeLayouts, setModeLayouts] = useState(readWorkspaceModeLayouts);
+  const workspaceLayout = modeLayouts[activeWorkspaceMode];
+  const setWorkspaceLayout = (updater: React.SetStateAction<WorkspaceLayout>) =>
+    setModeLayouts((prev) => ({
+      ...prev,
+      [activeWorkspaceMode]: typeof updater === "function" ? updater(prev[activeWorkspaceMode]) : updater,
+    }));
+  const activePanelTitles = modePanelTitles[activeWorkspaceMode];
+  const openSettingsModal = (tabName: SettingsTab = "general") => {
+    setSettingsTab(tabName);
+    setDialog("preferences");
+  };
   const workspaceRef = useRef<HTMLDivElement>(null);
   const [draggedPanel, setDraggedPanel] = useState<WorkspacePanel | null>(null);
   const [dragTargetPanel, setDragTargetPanel] = useState<WorkspacePanel | null>(null);
@@ -1770,7 +1937,7 @@ function App() {
   const timelineHeight = workspaceLayout.timeline;
   const setTimelineHeight = (value: number) =>
     setWorkspaceLayout((layout) => ({ ...layout, timeline: value, timelineCollapsed: false }));
-  useEffect(() => { persistWorkspaceLayout(workspaceLayout); }, [workspaceLayout]);
+  useEffect(() => { persistWorkspaceModeLayouts(modeLayouts); }, [modeLayouts]);
   const renderPaneControls = (panelId: WorkspacePanel) => {
     const index = workspaceLayout.order.indexOf(panelId);
     const maximized = workspaceLayout.maximized === panelId;
@@ -1783,7 +1950,7 @@ function App() {
               type="button"
               className="pane-chrome-btn"
               title={t("Move panel left")}
-              aria-label={`Move ${panelTitles[panelId]} left`}
+              aria-label={`Move ${activePanelTitles[panelId]} left`}
               disabled={index <= 0}
               onClick={() => setWorkspaceLayout((layout) => moveWorkspacePanel(layout, panelId, -1))}
             >
@@ -1793,7 +1960,7 @@ function App() {
               type="button"
               className="pane-chrome-btn"
               title={t("Move panel right")}
-              aria-label={`Move ${panelTitles[panelId]} right`}
+              aria-label={`Move ${activePanelTitles[panelId]} right`}
               disabled={index < 0 || index >= workspaceLayout.order.length - 1}
               onClick={() => setWorkspaceLayout((layout) => moveWorkspacePanel(layout, panelId, 1))}
             >
@@ -1804,8 +1971,8 @@ function App() {
         <button
           type="button"
           className="pane-chrome-btn"
-          title={t("Collapse panel")}
-          aria-label={`Collapse ${panelTitles[panelId]}`}
+          title={t("Remove panel from workspace")}
+          aria-label={`Remove ${activePanelTitles[panelId]}`}
           disabled={!canCollapse}
           onClick={() => setWorkspaceLayout((layout) => toggleWorkspacePanelHidden(layout, panelId))}
         >
@@ -1815,7 +1982,7 @@ function App() {
           type="button"
           className="pane-chrome-btn"
           title={maximized ? t("Restore panels") : t("Maximize panel")}
-          aria-label={maximized ? `Restore ${panelTitles[panelId]}` : `Maximize ${panelTitles[panelId]}`}
+          aria-label={maximized ? `Restore ${activePanelTitles[panelId]}` : `Maximize ${activePanelTitles[panelId]}`}
           onClick={() => setWorkspaceLayout((layout) => toggleWorkspacePanelMaximized(layout, panelId))}
         >
           {maximized ? <Minimize2 size={12} /> : <Maximize2 size={12} />}
@@ -3086,11 +3253,64 @@ function App() {
     load(recover.current, null, false);
     setHistory(recover);
   }
+  async function findMissingAssetPaths(p: Project): Promise<string[]> {
+    if (!p.assets.length) return [];
+    const offlinePaths = p.assets
+      .filter((asset) => !asset.path || asset.path.startsWith("offline-interchange:") || asset.path.startsWith("missing:"))
+      .map((asset) => asset.path);
+    if (!io.desktop) {
+      const checked = await Promise.all(
+        p.assets
+          .filter((asset) => asset.path && !asset.path.startsWith("offline-interchange:") && !asset.path.startsWith("missing:") && !asset.path.startsWith("blob:") && !asset.path.startsWith("data:"))
+          .map(async (asset) => {
+            if (/^[A-Za-z]:[\\/]/.test(asset.path)) return asset.path;
+            const mediaTarget = io.mediaUrl(asset.path);
+            if (!mediaTarget) return asset.path;
+            try {
+              const res = await fetch(mediaTarget, { method: "HEAD", signal: AbortSignal.timeout(1200) });
+              return res.ok ? null : asset.path;
+            } catch {
+              return asset.path;
+            }
+          }),
+      );
+      return [...new Set([...offlinePaths, ...checked.filter((item): item is string => Boolean(item))])];
+    }
+    const diskPaths = p.assets
+      .filter((asset) => asset.path && !asset.path.startsWith("offline-interchange:") && !asset.path.startsWith("missing:"))
+      .map((asset) => asset.path);
+    const missing = diskPaths.length ? await io.missingMedia(diskPaths) : [];
+    return [...new Set([...offlinePaths, ...missing])];
+  }
+  async function openWithMediaVerification(
+    p: Project,
+    path: string | null,
+    didSave: boolean,
+    edits?: SavedHistory | null,
+    revision?: string,
+    draftSlotId?: string,
+  ) {
+    const missingPaths = await findMissingAssetPaths(p);
+    if (missingPaths.length > 0) {
+      setPendingOpenProject({
+        project: synchronizeSequenceInstances(p),
+        path,
+        didSave,
+        history: edits ?? null,
+        revision,
+        draftSlotId,
+        missingPaths,
+      });
+      setDialog("missing-media-open");
+      return;
+    }
+    load(p, path, didSave, edits, revision, draftSlotId);
+  }
   function openSavedDraft(id: string) {
     if (!io.desktop) {
       const restored = openBrowserDraft(id);
       if (!restored) return;
-      load(restored.current, null, false, saveHistory(restored), undefined, id);
+      void openWithMediaVerification(restored.current, null, false, saveHistory(restored), undefined, id);
       return;
     }
     void withBusy("Opening draft", async () => {
@@ -3101,7 +3321,7 @@ function App() {
         await refreshDrafts();
         return;
       }
-      load(doc.project, null, false, doc.history, undefined, id === "latest" ? undefined : id);
+      await openWithMediaVerification(doc.project, null, false, doc.history, undefined, id === "latest" ? undefined : id);
     });
   }
   async function renameSavedDraft(id: string, nextName: string) {
@@ -3204,7 +3424,7 @@ function App() {
     void withBusy("Opening project", async () => {
       if (dirty) await queueBackup(history);
       const result = await io.openProject(path);
-      if (result) load(result.project, result.path, true, result.history, result.revision);
+      if (result) await openWithMediaVerification(result.project, result.path, true, result.history, result.revision);
     });
   }
   function save(as = false, copy = false) {
@@ -6760,8 +6980,8 @@ function App() {
             if (mode === "Photo") setMode("Edit");
             setHome(false);
           }}
-          settings={() => setDialog("preferences")}
-          shortcuts={() => setDialog("shortcuts")}
+          settings={() => openSettingsModal("general")}
+          shortcuts={() => openSettingsModal("shortcuts")}
           tool={launchTool}
         />
       ) : mode === "Photo" ? (
@@ -6828,8 +7048,19 @@ function App() {
                       <History /> Restore recent draft
                     </button>
                   )}
-                  <button onClick={() => { setFileMenu(false); setDialog("preferences"); }}>
+                  <button onClick={() => { setFileMenu(false); openSettingsModal("general"); }}>
                     <Settings2 /> Settings
+                  </button>
+                  {io.desktop && duration > 0 && (
+                    <button disabled={!!busy || cacheState === "queued"} onClick={() => { setFileMenu(false); void renderPreviewRange(); }}>
+                      <MonitorPlay /> Render preview cache
+                    </button>
+                  )}
+                  <button onClick={() => { setFileMenu(false); openSettingsModal("jobs"); }}>
+                    <Layers /> Background jobs
+                  </button>
+                  <button onClick={() => { setFileMenu(false); openSettingsModal("shortcuts"); }}>
+                    <Keyboard /> Keyboard shortcuts
                   </button>
                   <button onClick={returnHome}>
                     <House /> Back to home page
@@ -6884,6 +7115,7 @@ function App() {
                     setMode("Audio");
                     setPanel("Audio");
                     setTab("Audio");
+                    setAudioEnvelope((cur) => cur ?? "gain");
                     setQuery("");
                   }}
                 >
@@ -6892,7 +7124,7 @@ function App() {
                 <button
                   type="button"
                   className={dialog === "workspace-layout" ? "current" : ""}
-                  title={t("Customize and resize panels")}
+                  title={t("Add or remove panels and customize layout")}
                   onClick={() => setDialog("workspace-layout")}
                 >
                   <Columns3 size={13} /> {t("Panels")}
@@ -6901,15 +7133,6 @@ function App() {
             </div>
             <div className="project-actions">
               <IconButton label={`${t("Command palette")} (${shortcuts.commands})`} onClick={() => setDialog("commands")}><Command /></IconButton>
-              <IconButton label={t("Plugins")} onClick={() => setDialog("plugins")}><Puzzle /></IconButton>
-              <button
-                type="button"
-                className="shortcut-pill"
-                title={t("Keyboard shortcuts")}
-                onClick={() => setDialog("shortcuts")}
-              >
-                <Keyboard size={14} /> <span>{t("Shortcut")}</span>
-              </button>
               <IconButton label={t("Open project")} shortcut={shortcuts.open} onClick={() => open()}>
                 <FolderOpen />
               </IconButton>
@@ -6917,10 +7140,13 @@ function App() {
                 <Save />
               </IconButton>
               <button
-                className="jobs-button"
-                onClick={() => setDialog("jobs")}
+                type="button"
+                className="shortcut-pill"
+                title={t("Settings, Shortcuts, Jobs & Plugins")}
+                onClick={() => openSettingsModal("general")}
               >
-                <Layers size={14} /> {t("Jobs")} {activeJob && (
+                <Settings2 size={14} /> <span>{t("Settings")}</span>
+                {activeJob && (
                   <span className="job-progress-badge">{Math.floor((jobs.find((job) => job.state === "running")?.progress ?? 0) * 100)}%</span>
                 )}
               </button>
@@ -6932,6 +7158,7 @@ function App() {
               >
                 <Download size={14} /> {t("Export")}
               </button>
+              <WindowCaptionControls onClose={returnHome} />
             </div>
           </header>
           {(() => {
@@ -6951,74 +7178,56 @@ function App() {
                       title={t("Drag header to move panel")}
                       {...paneDragHandleProps("library")}
                     >
-                      <GripVertical size={12} /> {t("Media")}
+                      <GripVertical size={12} /> {t(activePanelTitles.library)}
                     </span>
                     {renderPaneControls("library")}
                   </div>
               {pluginPanel?.panel.slot === "library" ? renderPlugin("library") : mode === "Color" ? (
-                <div className="color-sidebar">
-                  <h2>Color</h2>
-                  {!project.clips.some((item) =>
-                    project.tracks.some(
-                      (track) =>
-                        track.id === item.trackId && track.kind === "video",
-                    ),
-                  ) && (
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setMode("Edit");
-                        setPanel("Video");
-                      }}
-                    >
-                      <Film size={14} /> Add footage in Edit
-                    </button>
-                  )}
-                  <div className="color-clip-list" aria-label="Color targets">
-                    {project.clips
-                      .filter((item) =>
-                        project.tracks.some(
-                          (track) =>
-                            track.id === item.trackId &&
-                            track.kind === "video",
-                        ),
-                      )
-                      .map((item) => {
-                        const asset = project.assets.find(
-                          (media) => media.id === item.assetId,
-                        );
-                        return (
-                          <button
-                            key={item.id}
-                            aria-pressed={item.id === selected}
-                            onClick={() => {
-                              setClipSelection(item.id);
-                              seek(item.start);
-                            }}
-                          >
-                            {asset?.poster ? (
-                              <img src={io.mediaUrl(asset.poster)} alt="" />
-                            ) : (
-                              <Layers size={15} />
-                            )}
-                            <span>{item.label}</span>
-                          </button>
-                        );
-                      })}
-                  </div>
-                  {activeAddress.path.length > 0 && (
-                    <button
-                      onClick={() =>
-                        switchTimeline({
-                          ...activeAddress,
-                          path: activeAddress.path.slice(0, -1),
-                        })
-                      }
-                    >
-                      <ChevronLeft size={14} /> Parent timeline
-                    </button>
-                  )}
-                </div>
+                <ColorScopesPanel
+                  project={project}
+                  selectedClip={clip}
+                  selectClip={(item) => {
+                    setClipSelection(item.id);
+                    seek(item.start);
+                  }}
+                  applyLook={(lookId) => {
+                    if (clip && !isLocked) {
+                      patchClip(clip.id, { look: lookId }, false);
+                      setPanel("Color");
+                    }
+                  }}
+                  switchToEdit={() => {
+                    setMode("Edit");
+                    setPanel("Video");
+                  }}
+                />
+              ) : mode === "Audio" ? (
+                <AudioStudioPanel
+                  project={project}
+                  selectedClip={clip}
+                  meterDb={[meterDb[0] ?? -60, meterDb[1] ?? -60]}
+                  disabled={!!busy}
+                  duration={duration}
+                  ignoreClick={drag.preventDragClick}
+                  changeTrack={(id, patch) => commit((p) => ({
+                    ...p,
+                    tracks: p.tracks.map((lane) => lane.id === id ? { ...lane, ...patch } : lane),
+                  }))}
+                  changeMix={(audioMix) => commitRoot((p) => ({ ...p, audioMix }))}
+                  openMixer={() => setDialog("audio-mixer")}
+                  openVoiceOver={() => {
+                    voiceStart.current = time;
+                    captureKind.current = "microphone";
+                    setDialog("voice-over");
+                  }}
+                  addSound={(sound, seconds) => addStockAudio(sound, seconds ? 0 : time, "", seconds)}
+                  dragSound={(event, sound) => drag.begin(event, { kind: "sound", id: sound.id, label: sound.name })}
+                  onSelectClip={(item) => {
+                    setClipSelection(item.id);
+                    setPanel("Audio");
+                    seek(item.start);
+                  }}
+                />
               ) : (
                 <>
                   <div className="asset-tabs-bar">
@@ -7562,7 +7771,7 @@ function App() {
                       title={t("Drag header to move panel")}
                       {...paneDragHandleProps("viewer")}
                     >
-                      <GripVertical size={12} /> {t("Player")}
+                      <GripVertical size={12} /> {t(activePanelTitles.viewer)}
                     </span>
                     {sourceAsset && (
                       <div className="viewer-source-switch" role="tablist" aria-label="Player mode">
@@ -7777,6 +7986,7 @@ function App() {
                   max={duration || 1}
                   step={1 / project.fps}
                   value={time}
+                  style={{ "--scrub-pct": `${duration > 0 ? clamp((time / duration) * 100, 0, 100) : 0}%` } as React.CSSProperties}
                   onChange={(event) => scrubPreview(+event.currentTarget.value)}
                 />
                 <div className="transport">
@@ -7839,12 +8049,43 @@ function App() {
                     </IconButton>
                   </div>
                   <div className="timecode">
-                    <div className="program-peaks" role="group" aria-label="Program peaks">
-                      {meterDb.map((db, channel) => <meter key={channel} className="program-peak-meter"
-                        min={-60} max={0} low={-18} high={-3} optimum={-12} value={db}
-                        aria-label={channel ? "Right peak" : "Left peak"}
-                        title={`${peaks ? "Program" : "Estimated"} ${channel ? "right" : "left"} peak ${Math.round(db)} dBFS`} />)}
-                    </div>
+                    <AudioBalanceMeter
+                      meterDb={[meterDb[0] ?? -60, meterDb[1] ?? -60]}
+                      pan={clip ? (clip.audioStrip?.pan ?? 0) : (rootProject.audioMix?.master?.pan ?? 0)}
+                      masterGain={clip ? clip.volume : (rootProject.audioMix?.master?.gain ?? 100)}
+                      monitorChannel={clip ? clip.audioStrip?.channel : rootProject.audioMix?.master?.channel}
+                      hasActiveTarget={Boolean(clip)}
+                      onChangePan={(nextPan) => {
+                        if (clip && !isLocked) {
+                          patchClip(clip.id, { audioStrip: { ...clip.audioStrip, pan: nextPan } }, false);
+                        } else {
+                          commitRoot((p) => ({
+                            ...p,
+                            audioMix: { ...p.audioMix, master: { ...p.audioMix?.master, pan: nextPan } },
+                          }));
+                        }
+                      }}
+                      onChangeMasterGain={(nextGain) => {
+                        if (clip && !isLocked) {
+                          patchClip(clip.id, { volume: clamp(Math.round(nextGain), 0, 200) }, false);
+                        } else {
+                          commitRoot((p) => ({
+                            ...p,
+                            audioMix: { ...p.audioMix, master: { ...p.audioMix?.master, gain: clamp(Math.round(nextGain), 0, 200) } },
+                          }));
+                        }
+                      }}
+                      onChangeChannel={(channel) => {
+                        if (clip && !isLocked) {
+                          patchClip(clip.id, { audioStrip: { ...clip.audioStrip, channel } }, false);
+                        } else {
+                          commitRoot((p) => ({
+                            ...p,
+                            audioMix: { ...p.audioMix, master: { ...p.audioMix?.master, channel } },
+                          }));
+                        }
+                      }}
+                    />
                     <button type="button" title={`Go to timecode (${shortcuts.goToTimecode})`}
                       aria-label="Go to timecode" onClick={() => setDialog("timecode")}>{timecode(time, project.fps)}</button>
                     <span>/ {timecode(duration, project.fps)}</span>
@@ -7874,7 +8115,7 @@ function App() {
                       title={t("Drag header to move panel")}
                       {...paneDragHandleProps("inspector")}
                     >
-                      <GripVertical size={12} /> {t("Properties")}
+                      <GripVertical size={12} /> {t(activePanelTitles.inspector)}
                     </span>
                     {renderPaneControls("inspector")}
                   </div>
@@ -8118,11 +8359,11 @@ function App() {
                       key={`collapsed-${panelId}`}
                       type="button"
                       className="pane pane-collapsed-tab"
-                      title={`${t("Expand")} ${t(panelTitles[panelId])}`}
+                      title={`${t("Add")} ${t(activePanelTitles[panelId])}`}
                       onClick={() => setWorkspaceLayout((layout) => toggleWorkspacePanelHidden(layout, panelId))}
                     >
-                      <Maximize2 size={12} />
-                      <span>{t(panelTitles[panelId])}</span>
+                      <Plus size={12} />
+                      <span>{t(activePanelTitles[panelId])}</span>
                     </button>,
                   );
                   continue;
@@ -8136,13 +8377,13 @@ function App() {
                       key={`resize-${leftPanel}-${rightPanel}`}
                       role="separator"
                       aria-orientation="vertical"
-                      aria-label={`Resize ${panelTitles[leftPanel]} and ${panelTitles[rightPanel]}`}
+                      aria-label={`Resize ${activePanelTitles[leftPanel]} and ${activePanelTitles[rightPanel]}`}
                       className="workspace-resize"
                       title={t("Drag to resize panels · Double-click to reset")}
                       onDoubleClick={() =>
                         setWorkspaceLayout((layout) => ({
                           ...layout,
-                          sizes: { ...defaultLayout.sizes },
+                          sizes: { ...defaultModeLayouts[activeWorkspaceMode].sizes },
                         }))
                       }
                       onPointerDown={(event) => {
@@ -8206,7 +8447,7 @@ function App() {
             aria-valuenow={Math.round(timelineHeight)}
             tabIndex={0}
             onDoubleClick={() =>
-              setWorkspaceLayout((layout) => ({ ...layout, timeline: defaultLayout.timeline, timelineCollapsed: false }))
+              setWorkspaceLayout((layout) => ({ ...layout, timeline: defaultModeLayouts[activeWorkspaceMode].timeline, timelineCollapsed: false }))
             }
             onKeyDown={(event) => {
               const step = event.shiftKey ? 5 : 1;
@@ -8274,21 +8515,49 @@ function App() {
                 </div>
               )}
               <div className="sequence-tab-actions">
-                <button
-                  type="button"
-                  className="pane-chrome-btn"
-                  title={timelineCollapsed ? t("Expand timeline") : t("Collapse timeline")}
-                  aria-label={timelineCollapsed ? "Expand timeline" : "Collapse timeline"}
-                  onClick={() =>
-                    setWorkspaceLayout((layout) => ({
-                      ...layout,
-                      maximized: layout.maximized === "timeline" ? null : layout.maximized,
-                      timelineCollapsed: !layout.timelineCollapsed,
-                    }))
-                  }
-                >
-                  {timelineCollapsed ? <Maximize2 size={12} /> : <Minus size={12} />}
-                </button>
+                {(workspaceLayout.hidden ?? []).map((panelId) => (
+                  <button
+                    key={`restore-${panelId}`}
+                    type="button"
+                    className="pane-add-chip"
+                    onClick={() => setWorkspaceLayout((layout) => toggleWorkspacePanelHidden(layout, panelId))}
+                  >
+                    <Plus size={12} /> Add {t(activePanelTitles[panelId])}
+                  </button>
+                ))}
+                {timelineCollapsed ? (
+                  <button
+                    type="button"
+                    className="pane-add-chip is-timeline"
+                    title={t("Add timeline to workspace")}
+                    aria-label="Add timeline to workspace"
+                    onClick={() =>
+                      setWorkspaceLayout((layout) => ({
+                        ...layout,
+                        maximized: layout.maximized === "timeline" ? null : layout.maximized,
+                        timelineCollapsed: false,
+                      }))
+                    }
+                  >
+                    <Plus size={12} /> {t("Add timeline")}
+                  </button>
+                ) : (
+                  <button
+                    type="button"
+                    className="pane-chrome-btn"
+                    title={t("Remove timeline from workspace")}
+                    aria-label="Remove timeline"
+                    onClick={() =>
+                      setWorkspaceLayout((layout) => ({
+                        ...layout,
+                        maximized: layout.maximized === "timeline" ? null : layout.maximized,
+                        timelineCollapsed: true,
+                      }))
+                    }
+                  >
+                    <Minus size={12} />
+                  </button>
+                )}
                 <button
                   type="button"
                   className="pane-chrome-btn"
@@ -8509,12 +8778,6 @@ function App() {
                 <Plus />
               </IconButton>
             </div>
-            {io.desktop && duration > 0 && <div className="render-cache-bar" data-state={cacheState}>
-              <button type="button" disabled={!!busy || cacheState === "queued"} onClick={() => void renderPreviewRange()}>Render preview</button>
-              <span role="status">{cacheState === "ready" && activeCache ? `Cached ${timecode(activeCache.range.start, project.fps)} – ${timecode(activeCache.range.end, project.fps)}`
-                : cacheState === "queued" ? cacheJob ? `Rendering preview ${Math.round(cacheJob.progress * 100)}%` : "Preview queued"
-                : activeCache?.error ?? (renderCache ? "Preview cache out of date" : "Live preview")}</span>
-            </div>}
             <Timeline
               key={timelineKey(activeAddress)}
               project={project}
@@ -8767,20 +9030,323 @@ function App() {
             }}
           >
             <header>
-              <h2>{t(dialogNames[dialog])}</h2>
+              <h2>
+                {dialog === "preferences" || dialog === "shortcuts" || dialog === "jobs" || dialog === "plugins"
+                  ? t("Settings")
+                  : t(dialogNames[dialog])}
+              </h2>
               <IconButton
                 label={t("Close dialog")}
-                onClick={() => setDialog(null)}
+                onClick={() => {
+                  if (dialog === "missing-media-open") setPendingOpenProject(null);
+                  setDialog(null);
+                }}
               >
                 <X />
               </IconButton>
             </header>
             <div className="modal-body">
-              {dialog === "plugins" ? (
-                <PluginManager installed={plugins} change={changePlugins} open={(opened) => {
-                  setPluginPanel(opened);
-                  setDialog(null);
-                }} />
+              {dialog === "missing-media-open" && pendingOpenProject ? (
+                <MissingMediaOpenDialog
+                  pending={pendingOpenProject}
+                  busy={!!busy}
+                  desktop={io.desktop}
+                  onReplaceAsset={async (asset, pickedFile) => {
+                    const oldPath = asset.path;
+                    let replacement: Asset | null | undefined;
+                    if (io.desktop) {
+                      replacement = await io.relinkAsset(
+                        asset,
+                        Math.max(
+                          requiredSourceDuration(pendingOpenProject.project.clips, asset.id),
+                          ...(pendingOpenProject.project.sequences ?? []).map((timeline) =>
+                            requiredSourceDuration(timeline.clips, asset.id),
+                          ),
+                        ),
+                      );
+                    } else if (pickedFile) {
+                      const url = URL.createObjectURL(pickedFile);
+                      replacement = {
+                        ...asset,
+                        name: pickedFile.name,
+                        path: url,
+                        bytes: pickedFile.size,
+                      };
+                    }
+                    if (!replacement) return;
+                    const updatedProject: Project = {
+                      ...pendingOpenProject.project,
+                      assets: pendingOpenProject.project.assets.map((item) =>
+                        item.id === asset.id ? replacement! : item,
+                      ),
+                    };
+                    const stillMissing = pendingOpenProject.missingPaths.filter((p) => p !== oldPath);
+                    if (stillMissing.length === 0) {
+                      setPendingOpenProject(null);
+                      load(
+                        updatedProject,
+                        pendingOpenProject.path,
+                        pendingOpenProject.didSave,
+                        pendingOpenProject.history as SavedHistory | null,
+                        pendingOpenProject.revision,
+                        pendingOpenProject.draftSlotId,
+                      );
+                      setNotice(`Relinked ${replacement.name}.`);
+                    } else {
+                      setPendingOpenProject({
+                        ...pendingOpenProject,
+                        project: updatedProject,
+                        missingPaths: stillMissing,
+                      });
+                    }
+                  }}
+                  onRelinkFolder={async () => {
+                    if (!io.desktop) return;
+                    const missingSet = new Set(pendingOpenProject.missingPaths);
+                    const targets = pendingOpenProject.project.assets.filter((item) => missingSet.has(item.path));
+                    if (!targets.length) return;
+                    const linked = await io.relinkFolder(
+                      targets.map((asset) => ({
+                        asset,
+                        minimum: Math.max(
+                          requiredSourceDuration(pendingOpenProject.project.clips, asset.id),
+                          ...(pendingOpenProject.project.sequences ?? []).map((timeline) =>
+                            requiredSourceDuration(timeline.clips, asset.id),
+                          ),
+                        ),
+                      })),
+                    );
+                    if (!linked.length) return;
+                    const byId = new Map(linked.map((asset) => [asset.id, asset]));
+                    const linkedPaths = new Set(targets.filter((t) => byId.has(t.id)).map((t) => t.path));
+                    const updatedProject: Project = {
+                      ...pendingOpenProject.project,
+                      assets: pendingOpenProject.project.assets.map((item) => byId.get(item.id) ?? item),
+                    };
+                    const stillMissing = pendingOpenProject.missingPaths.filter((p) => !linkedPaths.has(p));
+                    if (stillMissing.length === 0) {
+                      setPendingOpenProject(null);
+                      load(
+                        updatedProject,
+                        pendingOpenProject.path,
+                        pendingOpenProject.didSave,
+                        pendingOpenProject.history as SavedHistory | null,
+                        pendingOpenProject.revision,
+                        pendingOpenProject.draftSlotId,
+                      );
+                      setNotice(`Relinked all ${linked.length} missing files.`);
+                    } else {
+                      setPendingOpenProject({
+                        ...pendingOpenProject,
+                        project: updatedProject,
+                        missingPaths: stillMissing,
+                      });
+                    }
+                  }}
+                  onOpenAnyway={() => {
+                    const next = pendingOpenProject;
+                    setPendingOpenProject(null);
+                    load(
+                      next.project,
+                      next.path,
+                      next.didSave,
+                      next.history as SavedHistory | null,
+                      next.revision,
+                      next.draftSlotId,
+                    );
+                  }}
+                  onCancel={() => {
+                    setPendingOpenProject(null);
+                    setDialog(null);
+                  }}
+                />
+              ) : dialog === "preferences" || dialog === "shortcuts" || dialog === "jobs" || dialog === "plugins" ? (
+                <SettingsModal
+                  key={dialog === "preferences" ? `settings-${settingsTab}` : `settings-${dialog}`}
+                  initialTab={
+                    dialog === "shortcuts"
+                      ? "shortcuts"
+                      : dialog === "jobs"
+                        ? "jobs"
+                        : dialog === "plugins"
+                          ? "plugins"
+                          : settingsTab
+                  }
+                  t={t}
+                  language={language}
+                  chooseLanguage={chooseLanguage}
+                  languagePack={languagePack}
+                  setLanguagePack={setLanguagePack}
+                  onDownloadTemplate={() => void withBusy("Building language template", async () => {
+                    const { default: interfaceMessages } = await import("virtual:cutlane-interface-messages");
+                    const allMessages = new Set([...interfaceMessages, ...Object.values(dialogNames)]);
+                    const template = {
+                      version: 1, locale: "en", name: "Custom", direction: "ltr",
+                      messages: Object.fromEntries([...allMessages].sort().map((message) => [message, ""])),
+                    };
+                    const file = URL.createObjectURL(new Blob([JSON.stringify(template, null, 2)], { type: "application/json" }));
+                    const link = document.createElement("a");
+                    link.href = file;
+                    link.download = "Cutlane-language-template.json";
+                    link.click();
+                    window.setTimeout(() => URL.revokeObjectURL(file), 1000);
+                  })}
+                  editorName={editorName}
+                  onChangeEditorName={(value) => {
+                    setEditorName(value);
+                    localStorage.setItem("cutlane.editor-name", value);
+                  }}
+                  localOnly={localOnly}
+                  changingLocalOnly={changingLocalOnly}
+                  onToggleLocalOnly={async (enabled) => {
+                    setChangingLocalOnly(true);
+                    if (enabled) setLocalOnlyPreference(true);
+                    try {
+                      if (io.desktop) await io.persistLocalOnly(enabled);
+                      if (enabled) setReviewLinks(undefined);
+                      setLocalOnlyPreference(enabled);
+                      setLocalOnly(enabled);
+                    } catch (error) {
+                      setLocalOnlyPreference(localOnly);
+                      setNotice(errorMessage(error));
+                    } finally {
+                      setChangingLocalOnly(false);
+                    }
+                  }}
+                  interfaceScale={interfaceScale}
+                  setInterfaceScale={setInterfaceScale}
+                  highContrast={highContrast}
+                  setHighContrast={setHighContrast}
+                  autoProxy={autoProxy}
+                  onToggleAutoProxy={(enabled) => {
+                    setAutoProxy(enabled);
+                    localStorage.setItem("cutlane.auto-proxy", String(enabled));
+                  }}
+                  stillLength={stillLength}
+                  onChangeStillLength={(value) => {
+                    setStillLength(value);
+                    localStorage.setItem("cutlane.still-length", String(value));
+                  }}
+                  titleLength={titleLength}
+                  onChangeTitleLength={(value) => {
+                    setTitleLength(value);
+                    localStorage.setItem("cutlane.title-length", String(value));
+                  }}
+                  backupDelay={backupDelay}
+                  onChangeBackupDelay={(value) => {
+                    setBackupDelay(value);
+                    localStorage.setItem("cutlane.backup-delay", String(value));
+                  }}
+                  autoTracks={autoTracks}
+                  onToggleAutoTracks={(enabled) => {
+                    setAutoTracks(enabled);
+                    localStorage.setItem("cutlane.autoTracks", String(enabled));
+                  }}
+                  desktop={io.desktop}
+                  mediaCacheFolder={mediaCacheFolder}
+                  busy={!!busy}
+                  onChooseCacheFolder={() => void withBusy("Choosing media cache", async () =>
+                    setMediaCacheFolder(await io.mediaCacheLocation("choose")))}
+                  onResetCacheFolder={() => void withBusy("Resetting media cache", async () =>
+                    setMediaCacheFolder(await io.mediaCacheLocation("reset")))}
+                  renderCacheStatus={
+                    cacheState === "ready" && activeCache
+                      ? `Cached ${timecode(activeCache.range.start, project.fps)} - ${timecode(activeCache.range.end, project.fps)}`
+                      : cacheState === "queued"
+                        ? cacheJob ? `Rendering preview ${Math.round(cacheJob.progress * 100)}%` : "Preview queued"
+                        : activeCache?.error ?? (renderCache ? "Preview cache out of date" : "Live preview")
+                  }
+                  cacheQueued={cacheState === "queued"}
+                  canRenderPreview={io.desktop && duration > 0}
+                  onRenderPreview={() => void renderPreviewRange()}
+                  project={project}
+                  commitProject={commit}
+                  formats={formats}
+                  shortcuts={shortcuts}
+                  onChangeShortcuts={(value) => {
+                    setShortcuts(value);
+                    localStorage.setItem("cutlane.shortcuts", JSON.stringify(value));
+                  }}
+                  jobsContent={(
+                    <>
+                      {io.desktop && <SocialJobs />}
+                      {!jobs.length && !exportQueue.length && !queuedRunning && (
+                        <p className="quiet">{t("No background jobs.")}</p>
+                      )}
+                      {io.desktop && <div className="job-actions">
+                        <button type="button" aria-pressed={queuePaused} onClick={() => setQueuePaused((value) => !value)}>
+                          {t(queuePaused ? "Resume queue" : "Pause queue")}
+                        </button>
+                      </div>}
+                      {exportQueue.map((item, index) => (
+                        <article className="job" key={item.id}>
+                          <div><strong>{item.name}</strong><small>{item.readyAt && item.readyAt > Date.now()
+                            ? `Scheduled for ${new Date(item.readyAt).toLocaleTimeString()}` : "Queued"}</small></div>
+                          <div className="job-actions">
+                            <button disabled={index === 0} onClick={() => setExportQueue((items) => {
+                              const next = [...items];
+                              [next[index - 1], next[index]] = [next[index], next[index - 1]];
+                              return next;
+                            })}>Move up</button>
+                            <button disabled={index === exportQueue.length - 1} onClick={() => setExportQueue((items) => {
+                              const next = [...items];
+                              [next[index + 1], next[index]] = [next[index], next[index + 1]];
+                              return next;
+                            })}>Move down</button>
+                            <button onClick={() => setExportQueue((items) => items.map((entry) => entry.id === item.id
+                              ? { ...entry, readyAt: item.readyAt ? undefined : Date.now() + 300_000 } : entry))}>
+                              {item.readyAt ? "Run when ready" : "Delay 5 minutes"}
+                            </button>
+                            <button onClick={() => stopJob(item.id)}>Remove</button>
+                          </div>
+                        </article>
+                      ))}
+                      {jobs.map((job) => (
+                        <article className="job" key={job.id}>
+                          <div>
+                            <strong>{job.name}</strong>
+                            <small>
+                              {job.state === "running"
+                                ? job.canCancel === false ? "Running" : `${Math.round(job.progress * 100)}%`
+                                : job.state}
+                            </small>
+                          </div>
+                          <progress value={job.state === "running" && job.canCancel === false ? undefined : job.progress} max={1} />
+                          {job.state === "running" && job.eta !== undefined && job.eta > 0 &&
+                            <small>{`About ${job.eta >= 60 ? `${Math.ceil(job.eta / 60)} min` : `${job.eta} s`} remaining`}</small>}
+                          {job.deliverable && <div className="job-actions">
+                            <button onClick={() => void io.openExportOutput(job.id, true).catch((error) => setNotice(errorMessage(error)))}>{t("Open folder")}</button>
+                            {job.deliverable === "file" && <button onClick={() => void io.openExportOutput(job.id, false)
+                              .catch((error) => setNotice(errorMessage(error)))}>{t("Open file")}</button>}
+                            {job.deliverable === "file" && <button type="button" disabled={!!busy} onClick={() => openCompletedExport(job.id)}>{t("Preview file")}</button>}
+                            {job.deliverable === "file" && <button type="button" onClick={() => reviewCompletedExport(job.id)}>{t("Review links")}</button>}
+                            {io.desktop && job.deliverable === "file" && /\.mp4$/i.test(job.name) &&
+                              <button type="button" onClick={() => publishCompletedExport(job.id)}>{t("Publish video")}</button>}
+                            {job.deliverable === "file" && <button onClick={() => void io.copyExportForSharing(job.id)
+                              .then(() => setNotice("Export copied. Paste the file into a chat or email."))
+                              .catch((error) => setNotice(errorMessage(error)))}>{t("Copy file to share")}</button>}
+                          </div>}
+                          {job.detail && <p className={job.state === "failed" ? "error" : ""}>{job.detail}</p>}
+                          {job.state === "running" && job.canCancel !== false && (
+                            <button onClick={() => stopJob(job.id)}>Cancel</button>
+                          )}
+                        </article>
+                      ))}
+                    </>
+                  )}
+                  pluginsContent={(
+                    <PluginManager
+                      installed={plugins}
+                      change={changePlugins}
+                      open={(opened) => {
+                        setPluginPanel(opened);
+                        setDialog(null);
+                      }}
+                    />
+                  )}
+                  onNotice={setNotice}
+                  onDone={() => setDialog(null)}
+                />
               ) : dialog === "social-publish" ? (
                 <SocialPublish key={socialExport} id={socialExport} projectTitle={project.name} offline={localOnly} />
               ) : dialog === "new-project" ? (
@@ -9146,147 +9712,6 @@ function App() {
                   <small className="minor-copy">Caption files use the active timeline. Imports start at the playhead.</small>
                   {notice && <p role="status">{notice}</p>}
                 </div>
-              ) : dialog === "preferences" ? (
-                <div className="preferences">
-                  <label className="field"><span>{t("Interface language")}</span>
-                    <Select id="editor-language" aria-label={t("Interface language")} value={language}
-                      onChange={(value) => chooseLanguage(value as InterfaceLanguage)}>
-                      <option value="en">English</option><option value="hi" lang="hi">हिंदी</option>
-                      <option value="ar" lang="ar" dir="rtl">العربية</option>
-                      {languagePack && <option value="custom" lang={languagePack.locale} dir={languagePack.direction}>{languagePack.name}</option>}
-                    </Select>
-                  </label>
-                  <div className="property-tools">
-                    <button type="button" onClick={() => void withBusy("Building language template", async () => {
-                      const { default: interfaceMessages } = await import("virtual:cutlane-interface-messages");
-                      const allMessages = new Set([...interfaceMessages, ...Object.values(dialogNames)]);
-                      const template = { version: 1, locale: "en", name: "Custom", direction: "ltr",
-                        messages: Object.fromEntries([...allMessages].sort().map((message) => [message, ""])) };
-                      const file = URL.createObjectURL(new Blob([JSON.stringify(template, null, 2)], { type: "application/json" }));
-                      const link = document.createElement("a");
-                      link.href = file;
-                      link.download = "Cutlane-language-template.json";
-                      link.click();
-                      window.setTimeout(() => URL.revokeObjectURL(file), 1000);
-                    })}>Download language template</button>
-                    <label className="field">Import language pack
-                      <input type="file" accept=".json,application/json" onChange={async (event) => {
-                        const file = event.currentTarget.files?.[0];
-                        event.currentTarget.value = "";
-                        if (!file) return;
-                        try {
-                          if (file.size > 2_000_000) throw new Error("Choose a language pack under 2 MB.");
-                          const pack = parseLanguagePack(JSON.parse(await file.text()));
-                          installLanguagePack(pack);
-                          setLanguagePack(pack);
-                          chooseLanguage("custom");
-                        } catch (error) { setNotice(errorMessage(error)); }
-                      }} />
-                    </label>
-                  </div>
-                  <label className="field"><span>{t("Activity log name")}</span>
-                    <input id="editor-activity-name" maxLength={80} placeholder="Local editor" value={editorName}
-                      onChange={(event) => { setEditorName(event.currentTarget.value); localStorage.setItem("cutlane.editor-name", event.currentTarget.value); }} /></label>
-                  <label className="field-check"><input id="editor-local-only" type="checkbox" checked={localOnly} disabled={changingLocalOnly}
-                    onChange={async (event) => {
-                      const enabled = event.currentTarget.checked;
-                      setChangingLocalOnly(true);
-                      if (enabled) setLocalOnlyPreference(true);
-                      try {
-                        if (io.desktop) await io.persistLocalOnly(enabled);
-                        if (enabled) setReviewLinks(undefined);
-                        setLocalOnlyPreference(enabled);
-                        setLocalOnly(enabled);
-                      } catch (error) {
-                        setLocalOnlyPreference(localOnly);
-                        setNotice(errorMessage(error));
-                      } finally { setChangingLocalOnly(false); }
-                    }} /> {t("Local-only mode")}</label>
-                  <small className="minor-copy">{t("Block online downloads. Cached presets and installed local AI remain available.")}</small>
-
-                  <label className="field"><span>{t("Interface scale")}</span>
-                    <Select id="editor-scale" aria-label="Interface scale" value={String(interfaceScale)} onChange={(value) => setInterfaceScale(Number(value))}>
-                      {[80, 90, 100, 110, 120, 130].map((scale) => <option key={scale} value={scale}>{scale}%</option>)}
-                    </Select>
-                  </label>
-                  <label className="field-check"><input id="editor-contrast" type="checkbox" checked={highContrast}
-                    onChange={(event) => setHighContrast(event.currentTarget.checked)} /> {t("High contrast")}</label>
-                  <label className="field-check"><input id="editor-proxy" type="checkbox" checked={autoProxy} onChange={(event) => {
-                    setAutoProxy(event.target.checked);
-                    localStorage.setItem("cutlane.auto-proxy", String(event.target.checked));
-                  }} /> Create preview proxies for high-resolution or high-frame-rate footage</label>
-                  <label className="field"><span>{t("Default still duration (seconds)")}</span>
-                    <input id="editor-still-duration" key={stillLength} type="number" min={1} max={60} defaultValue={stillLength} onBlur={(event) => {
-                      const value = clamp(Number(event.target.value) || stillLength, 1, 60);
-                      setStillLength(value);
-                      localStorage.setItem("cutlane.still-length", String(value));
-                    }} />
-                  </label>
-                  <label className="field"><span>{t("Default title duration (seconds)")}</span>
-                    <input id="editor-title-duration" key={titleLength} type="number" min={1} max={60} defaultValue={titleLength} onBlur={(event) => {
-                      const value = clamp(Number(event.target.value) || titleLength, 1, 60);
-                      setTitleLength(value);
-                      localStorage.setItem("cutlane.title-length", String(value));
-                    }} />
-                  </label>
-                  <label className="field"><span>{t("Autosave after idle")}</span>
-                    <Select id="editor-autosave" aria-label="Autosave delay" value={backupDelay} onChange={(value) => {
-                      setBackupDelay(Number(value));
-                      localStorage.setItem("cutlane.backup-delay", value);
-                    }}>
-                      <option value={0.35}>Immediately</option>
-                      <option value={2}>2 seconds</option>
-                      <option value={5}>5 seconds</option>
-                      <option value={10}>10 seconds</option>
-                      <option value={30}>30 seconds</option>
-                    </Select>
-                  </label>
-                  {io.desktop && <div className="field">
-                    <span>{t("Media cache location")}</span>
-                    {mediaCacheFolder && <small className="minor-copy" title={mediaCacheFolder}>{mediaCacheFolder}</small>}
-                    <div className="property-tools">
-                      <button id="editor-cache" type="button" disabled={!!busy} onClick={() => void withBusy("Choosing media cache", async () =>
-                        setMediaCacheFolder(await io.mediaCacheLocation("choose")))}>{t("Choose folder")}</button>
-                      <button id="editor-cache-reset" type="button" disabled={!!busy} onClick={() => void withBusy("Resetting media cache", async () =>
-                        setMediaCacheFolder(await io.mediaCacheLocation("reset")))}>{t("Use default")}</button>
-                    </div>
-                  </div>}
-                  <label>
-                    <input
-                      type="checkbox"
-                      id="editor-auto-tracks"
-                      checked={autoTracks}
-                      onChange={(e) => {
-                        setAutoTracks(e.target.checked);
-                        localStorage.setItem(
-                          "cutlane.autoTracks",
-                          String(e.target.checked),
-                        );
-                      }}
-                    />{" "}
-                    {t("Remove vacant tracks after moving clips")}
-                  </label>
-                  <button
-                    className="wide"
-                    onClick={() => setDialog("shortcuts")}
-                  >
-                    <Keyboard size={15} /> {t("Keyboard shortcuts")}
-                  </button>
-                  <label className="field">
-                    <span>{t("Reduce clip animation motion")}</span>
-                    <input id="editor-reduce-motion" type="checkbox" checked={!!project.reduceClipMotion}
-                      onChange={(event) => {
-                        const reduceClipMotion = event.currentTarget.checked;
-                        commit((p) => ({ ...p, reduceClipMotion }));
-                      }} />
-                  </label>
-                  <button
-                    className="primary wide"
-                    onClick={() => setDialog(null)}
-                  >
-                    {t("Done")}
-                  </button>
-                </div>
               ) : dialog === "delete-track" && editingTrack ? (
                 <div className="dialog-actions">
                   <p>
@@ -9539,17 +9964,6 @@ function App() {
                     Apply canvas
                   </button>
                 </form>
-              ) : dialog === "shortcuts" ? (
-                <ShortcutEditor
-                  keys={shortcuts}
-                  change={(value) => {
-                    setShortcuts(value);
-                    localStorage.setItem(
-                      "cutlane.shortcuts",
-                      JSON.stringify(value),
-                    );
-                  }}
-                />
               ) : dialog === "settings" ? (
                 <>
                   <label className="field">
@@ -9687,7 +10101,7 @@ function App() {
                   {notice && <p className="error" role="status">{notice}</p>}
                 </div>
               ) : dialog === "workspace-layout" ? (
-                <WorkspaceLayouts layout={workspaceLayout} change={setWorkspaceLayout} />
+                <WorkspaceLayouts layout={workspaceLayout} change={setWorkspaceLayout} mode={activeWorkspaceMode} />
               ) : dialog === "waveform-sync" ? (
                 <WaveformSync project={project} selected={selectedIds} missing={missingMedia} save={(take, start) => {
                   commit((p) => ({ ...p, clips: p.clips.map((item) => item === take ? { ...item, start } : item) }));
@@ -9701,7 +10115,18 @@ function App() {
                   initial={captureKind.current} save={saveCapture} place={placeRecording}
                   rename={(id, name) => commitRoot((root) => ({
                     ...root, assets: root.assets.map((asset) => asset.id === id && asset.name !== name ? { ...asset, name } : asset),
-                  }))} program={playPunch} />
+                  }))}
+                  removeTake={(id) => commitRoot((root) => ({
+                    ...root,
+                    assets: root.assets.filter((asset) => asset.id !== id),
+                    clips: root.clips.filter((clipItem) => clipItem.assetId !== id),
+                    sequences: root.sequences?.map((seq) => ({
+                      ...seq,
+                      clips: seq.clips.filter((clipItem) => clipItem.assetId !== id),
+                    })),
+                  }))}
+                  pauseProgram={() => setPlaying(false)}
+                  program={playPunch} />
               ) : dialog === "speech-search" ? (
                 <SpeechSearch assets={rootProject.assets.filter((asset) => asset.audio && !missingMedia.has(asset.path))}
                   busy={!!speechIndexId} running={!!speechIndexId} fps={project.fps} notice={indexNotice}
@@ -10134,81 +10559,7 @@ function App() {
                   </div>
                   </div>
                 </div>
-              ) : (
-                <>
-                  {io.desktop && <SocialJobs />}
-                  {!jobs.length && !exportQueue.length && !queuedRunning && (
-                    <p className="quiet">{t("No background jobs.")}</p>
-                  )}
-                  {io.desktop && <div className="job-actions">
-                    <button type="button" aria-pressed={queuePaused} onClick={() => setQueuePaused((value) => !value)}>
-                      {t(queuePaused ? "Resume queue" : "Pause queue")}
-                    </button>
-                  </div>}
-                  {exportQueue.map((item, index) => (
-                    <article className="job" key={item.id}>
-                      <div><strong>{item.name}</strong><small>{item.readyAt && item.readyAt > Date.now()
-                        ? `Scheduled for ${new Date(item.readyAt).toLocaleTimeString()}` : "Queued"}</small></div>
-                      <div className="job-actions">
-                        <button disabled={index === 0} onClick={() => setExportQueue((items) => {
-                          const next = [...items];
-                          [next[index - 1], next[index]] = [next[index], next[index - 1]];
-                          return next;
-                        })}>Move up</button>
-                        <button disabled={index === exportQueue.length - 1} onClick={() => setExportQueue((items) => {
-                          const next = [...items];
-                          [next[index + 1], next[index]] = [next[index], next[index + 1]];
-                          return next;
-                        })}>Move down</button>
-                        <button onClick={() => setExportQueue((items) => items.map((entry) => entry.id === item.id
-                          ? { ...entry, readyAt: entry.readyAt ? undefined : Date.now() + 300_000 } : entry))}>
-                          {item.readyAt ? "Run when ready" : "Delay 5 minutes"}
-                        </button>
-                        <button onClick={() => stopJob(item.id)}>Remove</button>
-                      </div>
-                    </article>
-                  ))}
-                  {jobs.map((job) => (
-                    <article className="job" key={job.id}>
-                      <div>
-                        <strong>{job.name}</strong>
-                        <small>
-                          {job.state === "running"
-                            ? job.canCancel === false ? "Running" : `${Math.round(job.progress * 100)}%`
-                            : job.state}
-                        </small>
-                      </div>
-                      <progress value={job.state === "running" && job.canCancel === false ? undefined : job.progress} max={1} />
-                      {job.state === "running" && job.eta !== undefined && job.eta > 0 &&
-                        <small>{`About ${job.eta >= 60 ? `${Math.ceil(job.eta / 60)} min` : `${job.eta} s`} remaining`}</small>}
-                      {job.deliverable && <div className="job-actions">
-                        <button onClick={() => void io.openExportOutput(job.id, true).catch((error) => setNotice(errorMessage(error)))}>{t("Open folder")}</button>
-                        {job.deliverable === "file" && <button onClick={() => void io.openExportOutput(job.id, false)
-                          .catch((error) => setNotice(errorMessage(error)))}>{t("Open file")}</button>}
-                        {job.deliverable === "file" && <button type="button" disabled={!!busy} onClick={() => openCompletedExport(job.id)}>{t("Preview file")}</button>}
-                        {job.deliverable === "file" && <button type="button" onClick={() => reviewCompletedExport(job.id)}>{t("Review links")}</button>}
-                        {io.desktop && job.deliverable === "file" && /\.mp4$/i.test(job.name) &&
-                          <button type="button" onClick={() => publishCompletedExport(job.id)}>{t("Publish video")}</button>}
-                        {job.deliverable === "file" && <button onClick={() => void io.copyExportForSharing(job.id)
-                          .then(() => setNotice("Export copied. Paste the file into a chat or email."))
-                          .catch((error) => setNotice(errorMessage(error)))}>{t("Copy file to share")}</button>}
-                      </div>}
-                      {job.detail && (
-                        <p className={job.state === "failed" ? "error" : ""}>
-                          {job.detail}
-                        </p>
-                      )}
-                      {job.state === "running" && job.canCancel !== false && (
-                        <button
-                          onClick={() => stopJob(job.id)}
-                        >
-                          Cancel
-                        </button>
-                      )}
-                    </article>
-                  ))}
-                </>
-              )}
+              ) : null}
             </div>
           </section>
         </div>

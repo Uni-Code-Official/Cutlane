@@ -3,6 +3,7 @@ import { useState } from "react";
 
 export type Panel = "library" | "viewer" | "inspector";
 export type ExpandablePanel = Panel | "timeline";
+export type WorkspaceMode = "Edit" | "Color" | "Audio";
 export type WorkspaceLayout = {
   order: Panel[];
   sizes: Record<Panel, number>;
@@ -23,6 +24,34 @@ export const defaultLayout: WorkspaceLayout = {
   maximized: null,
   sourceSplit: 42,
   timelineCollapsed: false,
+};
+
+export const defaultModeLayouts: Record<WorkspaceMode, WorkspaceLayout> = {
+  Edit: defaultLayout,
+  Color: {
+    order: ["library", "viewer", "inspector"],
+    sizes: { library: 24, viewer: 48, inspector: 28 },
+    timeline: 24,
+    hidden: [],
+    maximized: null,
+    sourceSplit: 42,
+    timelineCollapsed: true,
+  },
+  Audio: {
+    order: ["library", "viewer", "inspector"],
+    sizes: { library: 28, viewer: 40, inspector: 32 },
+    timeline: 42,
+    hidden: [],
+    maximized: null,
+    sourceSplit: 42,
+    timelineCollapsed: false,
+  },
+};
+
+export const modePanelTitles: Record<WorkspaceMode, Record<Panel, string>> = {
+  Edit: { library: "Media", viewer: "Player", inspector: "Properties" },
+  Color: { library: "Scopes & Looks", viewer: "Color Monitor", inspector: "Color Grading" },
+  Audio: { library: "Audio Studio", viewer: "Stereo Monitor", inspector: "Audio Inspector" },
 };
 
 export const panelWidths: Record<Panel, number> = {
@@ -211,16 +240,41 @@ function readSaved(): SavedLayout[] {
   }
 }
 
+export function readWorkspaceModeLayouts(): Record<WorkspaceMode, WorkspaceLayout> {
+  try {
+    const raw = JSON.parse(localStorage.getItem(`${currentKey}.modes.v2`) ?? "null") as Partial<Record<WorkspaceMode, unknown>> | null;
+    return {
+      Edit: raw?.Edit ? layoutFrom(raw.Edit) : readWorkspaceLayout(),
+      Color: raw?.Color ? layoutFrom(raw.Color) : defaultModeLayouts.Color,
+      Audio: raw?.Audio ? layoutFrom(raw.Audio) : defaultModeLayouts.Audio,
+    };
+  } catch {
+    return { ...defaultModeLayouts };
+  }
+}
+
+export function persistWorkspaceModeLayouts(layouts: Record<WorkspaceMode, WorkspaceLayout>) {
+  try {
+    localStorage.setItem(`${currentKey}.modes.v2`, JSON.stringify(layouts));
+    localStorage.setItem(currentKey, JSON.stringify(layouts.Edit));
+  } catch {
+    /* Keep the active session layouts. */
+  }
+}
+
 export function WorkspaceLayouts({
   layout,
   change,
+  mode = "Edit",
 }: {
   layout: WorkspaceLayout;
   change: (value: WorkspaceLayout) => void;
+  mode?: WorkspaceMode;
 }) {
   const [saved, setSaved] = useState(readSaved);
   const [name, setName] = useState("");
   const hiddenSet = new Set(layout.hidden ?? []);
+  const titles = modePanelTitles[mode];
   const persistSaved = (next: SavedLayout[]) => {
     setSaved(next);
     try {
@@ -236,7 +290,7 @@ export function WorkspaceLayouts({
   return (
     <div className="workspace-layouts">
       <p className="minor-copy">
-        Drag any panel divider to resize width or height, drag panel headers to swap positions, or choose a workspace preset below.
+        Customize {mode} panels: add or remove any section including the timeline, drag dividers to resize, or pick a preset.
       </p>
       <div className="section-label">Workspace presets</div>
       <div className="property-tools">
@@ -245,24 +299,24 @@ export function WorkspaceLayouts({
             {preset.name}
           </button>
         ))}
-        <button type="button" onClick={() => change(defaultLayout)}>
-          <RotateCcw size={13} /> Reset default
+        <button type="button" onClick={() => change(defaultModeLayouts[mode])}>
+          <RotateCcw size={13} /> Reset {mode} default
         </button>
       </div>
-      <div className="section-label">Panels &amp; dimensions</div>
+      <div className="section-label">Add or remove panels</div>
       {layout.order.map((panel, index) => {
         const isHidden = hiddenSet.has(panel);
         const isMax = layout.maximized === panel;
         return (
           <div className="workspace-panel-row" key={panel}>
             <div className="workspace-panel-controls">
-              <strong>{panelTitles[panel]}</strong>
-              <button type="button" aria-label={`Move ${panelTitles[panel]} left`} disabled={index === 0} onClick={() => move(panel, -1)}>
+              <strong>{titles[panel]}</strong>
+              <button type="button" aria-label={`Move ${titles[panel]} left`} disabled={index === 0} onClick={() => move(panel, -1)}>
                 <ArrowLeft size={13} />
               </button>
               <button
                 type="button"
-                aria-label={`Move ${panelTitles[panel]} right`}
+                aria-label={`Move ${titles[panel]} right`}
                 disabled={index === layout.order.length - 1}
                 onClick={() => move(panel, 1)}
               >
@@ -271,15 +325,15 @@ export function WorkspaceLayouts({
               <button
                 type="button"
                 aria-pressed={!isHidden}
-                aria-label={isHidden ? `Show ${panelTitles[panel]}` : `Collapse ${panelTitles[panel]}`}
+                aria-label={isHidden ? `Add ${titles[panel]}` : `Remove ${titles[panel]}`}
                 onClick={() => change(toggleWorkspacePanelHidden(layout, panel))}
               >
-                {isHidden ? <Eye size={13} /> : <EyeOff size={13} />}
+                {isHidden ? <><Eye size={13} /> Add</> : <><EyeOff size={13} /> Remove</>}
               </button>
               <button
                 type="button"
                 aria-pressed={isMax}
-                aria-label={isMax ? `Restore ${panelTitles[panel]}` : `Maximize ${panelTitles[panel]}`}
+                aria-label={isMax ? `Restore ${titles[panel]}` : `Maximize ${titles[panel]}`}
                 onClick={() => change(toggleWorkspacePanelMaximized(layout, panel))}
               >
                 {isMax ? <Minimize2 size={13} /> : <Maximize2 size={13} />}
@@ -292,7 +346,7 @@ export function WorkspaceLayouts({
                 min={8}
                 max={84}
                 value={Math.round(layout.sizes[panel])}
-                aria-label={`${panelTitles[panel]} width`}
+                aria-label={`${titles[panel]} width`}
                 onChange={(event) => resize(panel, event.currentTarget.valueAsNumber || layout.sizes[panel])}
               />
             </label>
@@ -307,8 +361,7 @@ export function WorkspaceLayouts({
             aria-pressed={!layout.timelineCollapsed}
             onClick={() => change({ ...layout, maximized: null, timelineCollapsed: !layout.timelineCollapsed })}
           >
-            {layout.timelineCollapsed ? <Eye size={13} /> : <EyeOff size={13} />}
-            {layout.timelineCollapsed ? "Expand" : "Collapse"}
+            {layout.timelineCollapsed ? <><Eye size={13} /> Add timeline</> : <><EyeOff size={13} /> Remove timeline</>}
           </button>
           <button
             type="button"

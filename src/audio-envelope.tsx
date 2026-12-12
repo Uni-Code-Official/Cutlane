@@ -2,9 +2,10 @@ import { useRef, useState, type PointerEvent } from "react";
 import { envelopeBounds, readEnvelope, type AudioEnvelope, type AudioPoint } from "./audio-mix";
 import { clamp, roundTime } from "./model";
 
-export function AudioEnvelopeCurve({ channel, points = [], current, length, fps, onChange }: {
+export function AudioEnvelopeCurve({ channel, points = [], baseValue, current, length, fps, onChange }: {
   channel: AudioEnvelope;
   points?: AudioPoint[];
+  baseValue?: number;
   current: number;
   length: number;
   fps: number;
@@ -13,9 +14,10 @@ export function AudioEnvelopeCurve({ channel, points = [], current, length, fps,
   const [draft, setDraft] = useState<AudioPoint[]>();
   const drag = useRef<{ pointer: number; points: AudioPoint[] }>(null);
   const { min, max, fallback, label } = envelopeBounds[channel];
+  const nominal = baseValue ?? fallback;
   const selectedTime = clamp(roundTime(current, fps), 0, length);
   const timeStep = Math.max(1 / fps, length / 60);
-  const valueAt = (at: number) => readEnvelope(draft ?? points, at, fallback);
+  const valueAt = (at: number) => readEnvelope(draft ?? points, at, nominal);
   const curve = [
     { at: 0, value: valueAt(0) },
     ...(draft ?? points).filter(({ at }) => at > 0 && at < length),

@@ -127,17 +127,26 @@ export function Timeline({
 }: Props) {
   const range = useMemo(() => editRange(project), [project]);
   const scroller = useRef<HTMLDivElement>(null);
-  const marqueeDrag = useRef<{ pointer: number; x: number; y: number; extend: boolean }>(null);
+  const marqueeDrag = useRef<{ pointer: number; x: number; y: number; extend: boolean; moved: boolean }>(null);
   const [marquee, setMarquee] = useState<{ left: number; top: number; width: number; height: number }>();
 
-  function drawMarquee(event: ReactPointerEvent, finish = false) {
+  function drawMarquee(event: ReactPointerEvent<HTMLElement>, finish = false) {
     const initial = marqueeDrag.current;
     if (!initial || initial.pointer !== event.pointerId) return;
-    const box = { left: Math.min(initial.x, event.clientX), top: Math.min(initial.y, event.clientY),
-      width: Math.abs(initial.x - event.clientX), height: Math.abs(initial.y - event.clientY) };
-    if (!finish) { setMarquee(box); return; }
-    const ids = initial.extend ? new Set(selected) : new Set<string>();
-    if (box.width >= 3 || box.height >= 3) {
+    const dist = Math.hypot(event.clientX - initial.x, event.clientY - initial.y);
+    if (!initial.moved && dist >= 4) initial.moved = true;
+    const box = {
+      left: Math.min(initial.x, event.clientX),
+      top: Math.min(initial.y, event.clientY),
+      width: Math.abs(initial.x - event.clientX),
+      height: Math.abs(initial.y - event.clientY),
+    };
+    if (!finish) {
+      if (initial.moved) setMarquee(box);
+      return;
+    }
+    if (initial.moved && (box.width >= 3 || box.height >= 3)) {
+      const ids = initial.extend ? new Set(selected) : new Set<string>();
       const nodes = scroller.current?.querySelectorAll<HTMLElement>("[data-box-clip]");
       for (const node of nodes ?? []) {
         const rect = node.getBoundingClientRect();
@@ -146,11 +155,16 @@ export function Timeline({
       }
       selectMany([...ids]);
     } else {
-      select(null);
+      if (!initial.extend) select(null);
+      seekOn(event);
     }
     marqueeDrag.current = null;
     setMarquee(undefined);
   }
+  const ppsRef = useRef(pps);
+  ppsRef.current = pps;
+  const setPpsRef = useRef(setPps);
+  setPpsRef.current = setPps;
   const nextScroll = useRef<number | null>(null);
   useEffect(() => {
     const element = scroller.current;
@@ -159,23 +173,51 @@ export function Timeline({
       element.scrollLeft = nextScroll.current;
       nextScroll.current = null;
     }
-    function wheel(event: WheelEvent) {
-      if (!element || (!event.ctrlKey && !event.metaKey)) return;
-      event.preventDefault();
-      const anchor = Math.max(
-        0,
-        event.clientX - element.getBoundingClientRect().left - 168,
-      );
+  }, [pps]);
+  useEffect(() => {
+    const element = scroller.current;
+    if (!element) return;
+    function zoomAt(clientX: number, scaleFactor: number) {
+      if (!element) return;
+      const curPps = ppsRef.current;
+      const next = clamp(curPps * scaleFactor, 0.15, 260);
+      if (Math.abs(next - curPps) < 0.0001) return;
+      const anchor = Math.max(0, clientX - element.getBoundingClientRect().left - 168);
       const baseScroll = nextScroll.current ?? element.scrollLeft;
-      const delta = event.deltaY * (event.deltaMode === 1 ? 16 : 1);
-      const next = clamp(pps * Math.exp(-delta * 0.012), 0.15, 260);
-      if (next === pps) return;
-      nextScroll.current = ((anchor + baseScroll) / pps) * next - anchor;
-      setPps(next);
+      nextScroll.current = ((anchor + baseScroll) / curPps) * next - anchor;
+      ppsRef.current = next;
+      setPpsRef.current(next);
     }
-    element.addEventListener("wheel", wheel, { passive: false });
-    return () => element.removeEventListener("wheel", wheel);
-  }, [pps, setPps]);
+    function wheel(event: WheelEvent) {
+      if (!event.ctrlKey && !event.metaKey) return;
+      event.preventDefault();
+      event.stopPropagation();
+      const delta = event.deltaY * (event.deltaMode === 1 ? 16 : 1);
+      const sensitivity = Math.abs(delta) < 12 ? 0.018 : 0.012;
+      zoomAt(event.clientX, Math.exp(-delta * sensitivity));
+    }
+    let lastGestureScale = 1;
+    function gestureStart(event: Event) {
+      event.preventDefault();
+      lastGestureScale = 1;
+    }
+    function gestureChange(event: Event) {
+      const ge = event as Event & { scale?: number; clientX?: number };
+      if (!ge.scale) return;
+      event.preventDefault();
+      const ratio = ge.scale / lastGestureScale;
+      lastGestureScale = ge.scale;
+      zoomAt(ge.clientX ?? element!.getBoundingClientRect().left + element!.clientWidth / 2, ratio);
+    }
+    element.addEventListener("wheel", wheel, { passive: false, capture: true });
+    element.addEventListener("gesturestart", gestureStart, { passive: false });
+    element.addEventListener("gesturechange", gestureChange, { passive: false });
+    return () => {
+      element.removeEventListener("wheel", wheel, true);
+      element.removeEventListener("gesturestart", gestureStart);
+      element.removeEventListener("gesturechange", gestureChange);
+    };
+  }, []);
   const gesture = useRef<Gesture | null>(null);
   const [scroll, setScroll] = useState({ left: 0, width: 1500 });
   const [ghost, setGhost] = useState<{
@@ -505,11 +547,44 @@ export function Timeline({
           <ICON size={12} />
           {clip.label}
         </div>
+        {(asset?.audio || track.kind === "audio") && (clip.fadeIn > 0 || clip.fadeOut > 0) && tileWidth >= 8 && (() => {
+          const fadeInPct = clamp((clip.fadeIn / Math.max(0.001, clip.length)) * 1000, 0, 1000);
+          const fadeOutPct = clamp((clip.fadeOut / Math.max(0.001, clip.length)) * 1000, 0, 1000);
+          return (
+            <svg className="clip-fade-overlay" viewBox="0 0 1000 100" preserveAspectRatio="none" aria-hidden="true">
+              {fadeInPct > 0 && (
+                <>
+                  <polygon points={`0,0 ${fadeInPct},0 0,100`} className="clip-fade-shade" />
+                  <line x1="0" y1="100" x2={fadeInPct} y2="0" className="clip-fade-line" />
+                </>
+              )}
+              {fadeOutPct > 0 && (
+                <>
+                  <polygon points={`${1000 - fadeOutPct},0 1000,0 1000,100`} className="clip-fade-shade" />
+                  <line x1={1000 - fadeOutPct} y1="0" x2="1000" y2="100" className="clip-fade-line" />
+                </>
+              )}
+            </svg>
+          );
+        })()}
         {track.kind === "audio" && <Wave peaks={asset?.peaks} />}
-        {audioEnvelope && asset?.audio && !floating && !track.locked && selected.has(clip.id) && tileWidth >= 22 &&
-          <AudioEnvelopeCurve key={audioEnvelope} channel={audioEnvelope} points={clip.audioAutomation?.[audioEnvelope]}
-            current={current - clip.start} length={clip.length} fps={project.fps}
-            onChange={(points) => change(clip, { ...clip, audioAutomation: { ...clip.audioAutomation, [audioEnvelope]: points } })} />}
+        {audioEnvelope && (asset?.audio || track.kind === "audio") && !floating && !track.locked && (selected.has(clip.id) || clip.audioAutomation?.[audioEnvelope]?.length) && tileWidth >= 22 &&
+          <AudioEnvelopeCurve
+            key={audioEnvelope}
+            channel={audioEnvelope}
+            points={clip.audioAutomation?.[audioEnvelope]}
+            baseValue={audioEnvelope === "gain" ? clip.volume : 0}
+            current={current - clip.start}
+            length={clip.length}
+            fps={project.fps}
+            onChange={(points) =>
+              change(clip, {
+                ...clip,
+                ...(audioEnvelope === "gain" ? { volume: 100 } : {}),
+                audioAutomation: { ...clip.audioAutomation, [audioEnvelope]: points },
+              })
+            }
+          />}
         {!floating &&
           clip.keys
             .filter((key) => key.at < clip.length)
@@ -703,15 +778,14 @@ export function Timeline({
                     event.button === 0 &&
                     event.target === event.currentTarget
                   ) {
-                    if (event.altKey) {
-                      marqueeDrag.current = { pointer: event.pointerId, x: event.clientX, y: event.clientY,
-                        extend: event.shiftKey || event.ctrlKey || event.metaKey };
-                      event.currentTarget.setPointerCapture(event.pointerId);
-                      drawMarquee(event);
-                    } else {
-                      select(null);
-                      seekOn(event);
-                    }
+                    marqueeDrag.current = {
+                      pointer: event.pointerId,
+                      x: event.clientX,
+                      y: event.clientY,
+                      extend: event.shiftKey || event.ctrlKey || event.metaKey,
+                      moved: false,
+                    };
+                    event.currentTarget.setPointerCapture(event.pointerId);
                   }
                 }}
                 onPointerMove={(event) => drawMarquee(event)}

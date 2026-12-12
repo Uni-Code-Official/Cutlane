@@ -240,7 +240,37 @@ try {
     "Explicit Source range passes through unchanged",
   );
 
-  console.log("Workspace, folder navigation, offline presets, keyframe drag safety, saved shots, and multi-draft checks passed.");
+  // Bug 6: Distinct Color / Audio / Edit workspace mode defaults and panel add/remove metadata
+  const {
+    defaultModeLayouts,
+    modePanelTitles,
+    persistWorkspaceModeLayouts,
+    readWorkspaceModeLayouts,
+  } = await vite.ssrLoadModule("/src/workspace-layout.tsx");
+  assert.equal(defaultModeLayouts.Color.timelineCollapsed, true, "Color mode collapses timeline by default");
+  assert.equal(defaultModeLayouts.Edit.timelineCollapsed, false, "Edit mode keeps timeline visible");
+  assert.ok(defaultModeLayouts.Audio.timeline > defaultModeLayouts.Edit.timeline, "Audio mode gives extra room to audio timeline");
+  assert.notEqual(modePanelTitles.Color.library, modePanelTitles.Edit.library);
+  assert.notEqual(modePanelTitles.Audio.library, modePanelTitles.Edit.library);
+  const customModeLayouts = {
+    ...defaultModeLayouts,
+    Color: { ...defaultModeLayouts.Color, hidden: ["inspector"] },
+  };
+  persistWorkspaceModeLayouts(customModeLayouts);
+  const reloadedModeLayouts = readWorkspaceModeLayouts();
+  assert.deepEqual(reloadedModeLayouts.Color.hidden, ["inspector"]);
+
+  // Bug 4, 7, 11: Bidirectional Volume % <-> Gain dB conversion and L/R dB balance math
+  const { channelDbReadout, dbToGainPercent, gainPercentToDb } = await vite.ssrLoadModule("/src/audio-mix.ts");
+  assert.equal(gainPercentToDb(100), 0);
+  assert.equal(gainPercentToDb(0), -60);
+  assert.ok(Math.abs(gainPercentToDb(200) - 6) < 0.2);
+  assert.ok(Math.abs(dbToGainPercent(gainPercentToDb(75)) - 75) <= 1);
+  assert.equal(dbToGainPercent(-60), 0);
+  const imbalanced = channelDbReadout(0.8, 0.2);
+  assert.ok(imbalanced.leftDb > imbalanced.rightDb && imbalanced.deltaDb < -10);
+
+  console.log("Workspace, folder navigation, offline presets, keyframe drag safety, saved shots, multi-draft, audio dB, and mode layout checks passed.");
 } finally {
   await vite.close();
 }
