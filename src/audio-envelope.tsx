@@ -21,7 +21,6 @@ export function AudioEnvelopeCurve({ channel, points = [], baseValue, displayMax
   const frameStep = 1 / safeFps;
   const frameEps = frameStep * 0.5;
   const selectedTime = clamp(roundTime(current, fps), 0, length);
-  const timeStep = Math.max(frameStep, length / 60);
   const valueAt = (at: number) => readEnvelope(draft ?? points, at, nominal);
   const curve = [
     { at: 0, value: valueAt(0) },
@@ -32,11 +31,11 @@ export function AudioEnvelopeCurve({ channel, points = [], baseValue, displayMax
   const line = curve.map(({ at, value }) => `${1000 * at / length},${y(value)}`).join(" ");
 
   function insertDrawn(rows: AudioPoint[], at: number, value: number) {
-    const exact = rows.find((point) => Math.abs(point.at - at) <= frameEps);
-    const replaced = rows.filter((point) => Math.abs(point.at - at) > timeStep * .7);
-    return [...replaced, { ...(exact?.curve ? { curve: exact.curve } : {}), at: exact ? exact.at : at, value }]
-      .sort((a, b) => a.at - b.at)
-      .slice(0, 64);
+    const existingIdx = rows.findIndex((point) => Math.abs(point.at - at) <= frameEps);
+    if (existingIdx >= 0) {
+      return rows.map((point, index) => (index === existingIdx ? { ...point, value } : point));
+    }
+    return [...rows, { at, value }].sort((a, b) => a.at - b.at).slice(0, 64);
   }
 
   function draw(event: PointerEvent<HTMLDivElement>) {
@@ -44,7 +43,7 @@ export function AudioEnvelopeCurve({ channel, points = [], baseValue, displayMax
     if (!gesture || gesture.pointer !== event.pointerId) return;
     const bounds = event.currentTarget.getBoundingClientRect();
     const x = clamp((event.clientX - bounds.left) / bounds.width, 0, 1);
-    const at = Math.min(length, Math.round(x * length / timeStep) * timeStep);
+    const at = clamp(roundTime(x * length, fps), 0, length);
     const vertical = (event.clientY - bounds.top) / bounds.height;
     const fraction = clamp((32 * vertical - 4) / 24, 0, 1);
     gesture.points = insertDrawn(gesture.points, at, Math.round(max - fraction * (max - min)));
@@ -59,8 +58,21 @@ export function AudioEnvelopeCurve({ channel, points = [], baseValue, displayMax
       event.stopPropagation();
       if (event.altKey) {
         const bounds = event.currentTarget.getBoundingClientRect();
-        const at = length * (event.clientX - bounds.left) / bounds.width;
-        onChange(points.filter((point) => Math.abs(point.at - at) > timeStep));
+        const clickX = event.clientX - bounds.left;
+        const clickTime = length * clamp(clickX / Math.max(1, bounds.width), 0, 1);
+        const maxTimeDist = Math.max(frameStep, (12 / Math.max(1, bounds.width)) * length);
+        let closestIdx = -1;
+        let closestDist = Infinity;
+        points.forEach((point, idx) => {
+          const dist = Math.abs(point.at - clickTime);
+          if (dist <= maxTimeDist && dist < closestDist) {
+            closestDist = dist;
+            closestIdx = idx;
+          }
+        });
+        if (closestIdx >= 0) {
+          onChange(points.filter((_, idx) => idx !== closestIdx));
+        }
         return;
       }
       event.currentTarget.setPointerCapture(event.pointerId);

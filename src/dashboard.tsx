@@ -23,6 +23,7 @@ import {
   X,
 } from "lucide-react";
 import { useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import { desktop } from "./desktop";
 import { formatRelativeTime } from "./drafts";
 import { WindowTitlebar } from "./window-chrome";
 
@@ -353,7 +354,7 @@ export function Dashboard({
   ];
 
   return (
-    <div className="home-window-backdrop">
+    <div className={`home-window-backdrop${desktop ? " is-desktop" : ""}`}>
     <div className="home-window-shell">
       <WindowTitlebar
         title="Cutlane"

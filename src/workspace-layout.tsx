@@ -58,7 +58,7 @@ export const defaultModeLayouts: Record<WorkspaceMode, WorkspaceLayout> = {
 
 export const modePanelTitles: Record<WorkspaceMode, Record<Panel, string>> = {
   Edit: { library: "Media", viewer: "Player", inspector: "Properties" },
-  Color: { library: "Scopes & Looks", viewer: "Color Monitor", inspector: "Color Grading" },
+  Color: { library: "Clips & Media", viewer: "Color Monitor", inspector: "Scopes & Looks" },
   Audio: { library: "Audio Studio", viewer: "Stereo Monitor", inspector: "Audio Inspector" },
 };
 

@@ -130,6 +130,17 @@ export function Timeline({
   const marqueeDrag = useRef<{ pointer: number; x: number; y: number; extend: boolean; moved: boolean }>(null);
   const [marquee, setMarquee] = useState<{ left: number; top: number; width: number; height: number }>();
 
+  function marqueeHits(box: { left: number; top: number; width: number; height: number }, extend: boolean) {
+    const ids = extend ? new Set(selected) : new Set<string>();
+    const nodes = scroller.current?.querySelectorAll<HTMLElement>("[data-box-clip]");
+    for (const node of nodes ?? []) {
+      const rect = node.getBoundingClientRect();
+      if (rect.left < box.left + box.width && rect.right > box.left && rect.top < box.top + box.height && rect.bottom > box.top)
+        ids.add(node.dataset.boxClip!);
+    }
+    return [...ids];
+  }
+
   function drawMarquee(event: ReactPointerEvent<HTMLElement>, finish = false) {
     const initial = marqueeDrag.current;
     if (!initial || initial.pointer !== event.pointerId) return;
@@ -142,18 +153,16 @@ export function Timeline({
       height: Math.abs(initial.y - event.clientY),
     };
     if (!finish) {
-      if (initial.moved) setMarquee(box);
+      if (initial.moved) {
+        setMarquee(box);
+        const nextIds = marqueeHits(box, initial.extend);
+        const sameSelection = nextIds.length === selected.size && nextIds.every((id) => selected.has(id));
+        if (!sameSelection) selectMany(nextIds);
+      }
       return;
     }
     if (initial.moved && (box.width >= 3 || box.height >= 3)) {
-      const ids = initial.extend ? new Set(selected) : new Set<string>();
-      const nodes = scroller.current?.querySelectorAll<HTMLElement>("[data-box-clip]");
-      for (const node of nodes ?? []) {
-        const rect = node.getBoundingClientRect();
-        if (rect.left < box.left + box.width && rect.right > box.left && rect.top < box.top + box.height && rect.bottom > box.top)
-          ids.add(node.dataset.boxClip!);
-      }
-      selectMany([...ids]);
+      selectMany(marqueeHits(box, initial.extend));
     } else {
       if (!initial.extend) select(null);
       seekOn(event);

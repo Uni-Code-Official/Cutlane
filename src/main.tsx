@@ -175,7 +175,9 @@ import {
   AlignCenter,
   ArrowDown,
   ArrowLeft,
+  ArrowLeftFromLine,
   ArrowRight,
+  ArrowRightToLine,
   ArrowUp,
   AudioLines,
   AudioWaveform,
@@ -226,6 +228,7 @@ import {
   Minus,
   MonitorPlay,
   Move,
+  MoveHorizontal,
   Music2,
   Palette,
   Pause,
@@ -326,7 +329,7 @@ import type { Caption, PluginAction } from "./plugin-schema";
 import { usePresetDownloads, type Preset, type PresetKind, type PresetLibrary } from "./preset-downloads";
 import { callToAction, callToActionTitles, emphasizeCaptions, readTitleCsv, tutorialProject } from "./title-workflows";
 import { WindowCaptionControls } from "./window-chrome";
-import { ColorScopesPanel } from "./color-scopes";
+import { ColorClipsPanel, ColorScopesPanel } from "./color-scopes";
 import { AudioBalanceMeter, AudioStudioPanel, TimelineAudioMeterDock } from "./audio-studio";
 import { SettingsModal, type SettingsTab } from "./settings-panel";
 import { MissingMediaOpenDialog, type PendingProjectOpen } from "./missing-media-dialog";
@@ -561,6 +564,7 @@ function dragPreview(item: Payload, project: Project, library: PresetLibrary) {
 type SpeechDraft = {
   clip: Clip;
   address: string;
+  initialTab?: SpeechScan;
   id?: string;
   running?: SpeechScan;
   pauses?: EditRange[];
@@ -570,7 +574,7 @@ type SpeechDraft = {
 
 type PluginJob = {
   id: string;
-  plugin: OpenPluginPanel["plugin"];
+  plugin?: OpenPluginPanel["plugin"];
   address: TimelineAddress;
   epoch: number;
   anchor: number;
@@ -2801,6 +2805,21 @@ function App() {
       }
     }
   }
+
+  useEffect(() => {
+    if (home || mode !== "Color") return;
+    const isGradable = clip && project.tracks.some(
+      (t) => t.id === clip.trackId && (t.kind === "video" || (t.kind === "effect" && !!clip.grades)),
+    );
+    if (isGradable) return;
+    const visualTrackIds = new Set(project.tracks.filter((t) => t.kind === "video").map((t) => t.id));
+    const now = position.current;
+    const atPlayhead = project.clips.find(
+      (c) => visualTrackIds.has(c.trackId) && c.start <= now && endOf(c) >= now,
+    );
+    const fallback = atPlayhead ?? project.clips.find((c) => visualTrackIds.has(c.trackId));
+    if (fallback) setClipSelection(fallback.id);
+  }, [mode, home]);
 
   function commitText(id: string, value: string) {
     setTextDraft((draft) => (draft?.id === id ? undefined : draft));
@@ -5508,21 +5527,17 @@ function App() {
     selectedIds.has(item.id),
   );
   const canCompound =
-    selectedItems.length >= 2 &&
+    selectedItems.length >= 1 &&
     selectedItems.every((item) => {
       const lane = project.tracks.find((track) => track.id === item.trackId);
-      return (
-        lane &&
-        !lane.locked &&
-        (lane.kind === "video" || lane.kind === "audio")
-      );
+      return Boolean(lane && !lane.locked);
     });
 
   function makeCompound() {
     if (!canCompound) return;
     const included = new Set(selectedItems.map((item) => item.trackId));
     const layers = project.tracks.filter((lane) => included.has(lane.id));
-    const visual = layers.find((lane) => lane.kind === "video");
+    const visual = layers.find((lane) => lane.kind === "video" || lane.kind === "text" || lane.kind === "effect");
     const at = Math.min(...selectedItems.map((item) => item.start));
     const length = Math.max(...selectedItems.map(endOf)) - at;
     const { layer, tracks } = newLayer(
@@ -6223,15 +6238,84 @@ function App() {
     addAssembledTimeline(buildTranscriptSequence(rootProject, edits, name), "Assembled a transcript rough cut");
   }
 
-  function openSpeech() {
-    if (!clip || !canTranscribe) {
+  function findSpeechTarget(): { targetClip: Clip; targetAsset: Asset } | undefined {
+    const ordered = [
+      ...(clip ? [clip] : []),
+      ...project.clips.filter((item) => item.id !== clip?.id && time >= item.start && time < endOf(item)),
+      ...project.clips.filter((item) => item.id !== clip?.id),
+    ];
+    for (const candidate of ordered) {
+      const lane = project.tracks.find((track) => track.id === candidate.trackId);
+      const asset = candidate.assetId ? project.assets.find((entry) => entry.id === candidate.assetId) : undefined;
+      if (
+        lane && !lane.locked && asset?.audio && !missingMedia.has(asset.path) &&
+        candidate.length * candidate.rate >= 0.05 && candidate.length * candidate.rate <= 1800
+      ) {
+        return { targetClip: candidate, targetAsset: asset };
+      }
+    }
+    return undefined;
+  }
+
+  function openSpeech(initialTab: SpeechScan = "pauses") {
+    const found = findSpeechTarget();
+    if (!found || !io.desktop) {
       setNotice("Select an unlocked local clip with audio, up to 30 minutes long.");
       return;
     }
+    const { targetClip } = found;
+    if (clip !== targetClip) setClipSelection(targetClip.id);
     const key = timelineKey(activeAddress);
-    setSpeech((draft) => draft?.clip === clip && draft.address === key ? draft : { clip, address: key });
+    setSpeech((draft) =>
+      draft?.clip === targetClip && draft.address === key
+        ? { ...draft, initialTab }
+        : { clip: targetClip, address: key, initialTab },
+    );
     setPlaying(false);
     setDialog("speech");
+  }
+
+  function generateAutoCaptions() {
+    if (!io.desktop) {
+      setNotice("Auto captions require the Windows desktop app (Speech Recognition). Import an SRT/VTT file or use Cutlane desktop.");
+      return;
+    }
+    const found = findSpeechTarget();
+    if (!found) {
+      setNotice("Select an unlocked local audio or video clip (up to 30 minutes) to generate auto captions.");
+      return;
+    }
+    if (activeJob || pluginJobs.current.size) {
+      setNotice("Finish or cancel the running background job first.");
+      return;
+    }
+    const { targetClip, targetAsset } = found;
+    if (clip !== targetClip) setClipSelection(targetClip.id);
+    const id = uid();
+    const length = Math.min(targetClip.length * targetClip.rate, targetAsset.duration - targetClip.source);
+    const job: PluginJob = {
+      id,
+      address: activeAddress,
+      epoch: projectEpoch.current,
+      anchor: targetClip.start,
+      clip: targetClip,
+    };
+    transcriptJobs.current.set(id, {
+      epoch: projectEpoch.current,
+      asset: targetAsset,
+      start: targetClip.source,
+      length,
+    });
+    pluginJobs.current.set(id, job);
+    const uiJob: Job = { id, name: `Auto captions · ${targetClip.label}`, state: "running", progress: 0 };
+    setJobs((items) => [uiJob, ...items].slice(0, 15));
+    setNotice(`Generating auto captions for ${targetClip.label}…`);
+    void io.startCaptions(id, targetAsset, targetClip.source, length).catch((error) => {
+      transcriptJobs.current.delete(id);
+      pluginJobs.current.delete(id);
+      setPluginJob(id, { state: "failed", detail: errorMessage(error) });
+      setNotice(errorMessage(error));
+    });
   }
 
   function tightenSelectedTalkingHead() {
@@ -6340,6 +6424,10 @@ function App() {
       });
     });
     if (job.worker) setPluginJob(id, { state: "done", progress: 1, detail: `${captions.length} captions parsed` });
+    else {
+      setPluginJob(id, { state: "done", progress: 1, detail: `${captions.length} captions added` });
+      setNotice(`Added ${captions.length} timed captions to the timeline.`);
+    }
   }
 
   function stopJob(id: string) {
@@ -6367,7 +6455,7 @@ function App() {
       if (pluginPanel && !next.some(({ plugin, enabled }) => enabled && plugin === pluginPanel.plugin))
         setPluginPanel(undefined);
       for (const [id, job] of pluginJobs.current)
-        if (!next.some(({ plugin, enabled }) => enabled && plugin === job.plugin)) stopJob(id);
+        if (job.plugin && !next.some(({ plugin, enabled }) => enabled && plugin === job.plugin)) stopJob(id);
     } catch (error) { setNotice(errorMessage(error)); }
   }
 
@@ -6705,7 +6793,7 @@ function App() {
     compound: () =>
       canCompound
         ? makeCompound()
-        : setNotice("Select at least two unlocked video or audio clips."),
+        : setNotice("Select at least one unlocked clip on the timeline."),
     split: () => split(),
     splitAll: () => split(true),
     commands: () => setDialog("commands"),
@@ -7296,19 +7384,19 @@ function App() {
                     {renderPaneControls("library")}
                   </div>
               {pluginPanel?.panel.slot === "library" ? renderPlugin("library") : mode === "Color" ? (
-                <ColorScopesPanel
+                <ColorClipsPanel
                   project={project}
                   selectedClip={clip}
                   selectClip={(item) => {
                     setClipSelection(item.id);
                     seek(item.start);
                   }}
-                  applyLook={(lookId) => {
-                    if (clip && !isLocked) {
-                      patchClip(clip.id, { look: lookId }, false);
-                      setPanel("Color");
-                    }
+                  openCompound={(address) => switchTimeline(address)}
+                  addMediaToGrade={(asset) => {
+                    addAsset(asset.id);
                   }}
+                  canMakeCompound={canCompound}
+                  onMakeCompound={makeCompound}
                   switchToEdit={() => {
                     setMode("Edit");
                     setPanel("Video");
@@ -7733,9 +7821,12 @@ function App() {
                           </div>
                         </div>
                         <div className="capcut-card-actions">
+                          <button type="button" className="primary wide" onClick={generateAutoCaptions}>
+                            <Sparkles size={14} /> Auto captions
+                          </button>
                           {canTranscribe && (
-                            <button type="button" className="primary wide" onClick={() => { setNotice(""); setDialog("speech"); }}>
-                              <Sparkles size={14} /> Auto captions
+                            <button type="button" className="subtle wide" onClick={() => { setNotice(""); openSpeech("transcript"); }}>
+                              <AudioLines size={14} /> Speech &amp; pause editing
                             </button>
                           )}
                           <button type="button" className="subtle wide" onClick={() => { setNotice(""); setDialog("subtitle-editor"); }}>
@@ -7842,10 +7933,19 @@ function App() {
                       </div>}
                       <Presets key={tab} kind={libraryKind} query={query} library={presets}
                         sidebarTop={libraryKind === "text" ? (
-                          <button type="button" className="panel-nav-pill is-primary-tool" onClick={() => {
-                            setNotice("");
-                            setDialog("title-workflows");
-                          }}>Title &amp; caption tools</button>
+                          <button
+                            type="button"
+                            className="panel-nav-pill is-primary-tool"
+                            title="Title and caption tools"
+                            aria-label="Title and caption tools"
+                            onClick={() => {
+                              setNotice("");
+                              setDialog("title-workflows");
+                            }}
+                          >
+                            <Type size={13} />
+                            <span>Title tools</span>
+                          </button>
                         ) : undefined}
                         favorites={favorites} usage={presetUsage} toggleFavorite={changeFavorite}
                         selected={chosenEffect} targeted={!!transitionSelected}
@@ -8217,25 +8317,24 @@ function App() {
                   </div>
               {pluginPanel?.panel.slot === "inspector" ? renderPlugin("inspector") : mode === "Color" ? (
                 <>
-                  <ColorWorkspace
-                  key={selected ?? "empty"}
-                  clip={
-                    project.tracks.some(
-                      (t) => t.id === clip?.trackId && (t.kind === "video" || t.kind === "effect" && !!clip.grades),
-                    )
-                      ? clip
-                      : undefined
-                  }
-                  time={time}
-                  locked={isLocked}
-                  edit={(grades) => patchSelected({ grades })}
-                  bypass={bypassGrade}
-                  compare={() => setBypassGrade(!bypassGrade)}
-                  gallery={openGradeGallery}
-                  addTimelineGrade={duration ? addTimelineGrade : undefined}
-                  toggleFilmEffect={clip?.assetId ? (id) => patchClip(clip.id, {
-                    effects: clip.effects.includes(id) ? clip.effects.filter((effect) => effect !== id) : [...clip.effects, id],
-                  }, false) : undefined}
+                  <ColorScopesPanel
+                    project={project}
+                    selectedClip={clip}
+                    showClipList={false}
+                    selectClip={(item) => {
+                      setClipSelection(item.id);
+                      seek(item.start);
+                    }}
+                    applyLook={(lookId) => {
+                      if (clip && !isLocked) {
+                        patchClip(clip.id, { look: lookId }, false);
+                        setPanel("Color");
+                      }
+                    }}
+                    switchToEdit={() => {
+                      setMode("Edit");
+                      setPanel("Video");
+                    }}
                   />
                   {clip && pluginAsset && pluginAsset.kind !== "audio" && <ColorLuts clip={clip} asset={pluginAsset} time={time} fps={project.fps} locked={isLocked}
                     preview={(change) => setHoveredLook(change ? { id: clip.id, change, baseline: project } : undefined)}
@@ -8773,36 +8872,48 @@ function App() {
                   </div>
                 )}
               </div>
-              <button
-                onClick={() => split()}
-                className="tool-text"
+              <IconButton
+                label="Split"
+                shortcut={shortcuts.split}
                 disabled={!selectedIds.size}
-                title={`Split selection (${shortcuts.split})`}
+                onClick={() => split()}
               >
-                <Scissors size={15} /> Split
-              </button>
-              <button
+                <Scissors />
+              </IconButton>
+              <IconButton
+                label="Snap"
+                shortcut={shortcuts.snap}
+                active={snap}
                 onClick={() => setSnap((s) => !s)}
-                className={`tool-text ${snap ? "on" : ""}`}
-                title={`Toggle snapping (${shortcuts.snap})`}
               >
-                <Magnet size={15} /> Snap
-              </button>
-              <button
+                <Magnet />
+              </IconButton>
+              <IconButton
+                label="Ripple"
+                shortcut={shortcuts.toggleRipple}
+                active={ripple}
                 onClick={() => setRipple((r) => !r)}
-                className={`tool-text ${ripple ? "on" : ""}`}
-                title={`Toggle ripple edits (${shortcuts.toggleRipple})`}
               >
-                <AudioLines size={15} /> Ripple
-              </button>
-              <Select aria-label="Nudge mode" value={nudgeMode}
-                onChange={(value) => setNudgeMode(value as NudgeMode)}>
+                <AudioLines />
+              </IconButton>
+              <Select
+                aria-label="Nudge mode"
+                title={`Nudge mode: ${nudgeMode}`}
+                compactLabel={<MoveHorizontal size={14} />}
+                value={nudgeMode}
+                onChange={(value) => setNudgeMode(value as NudgeMode)}
+              >
                 <option value="move">Nudge clip</option>
                 <option value="head">Nudge start</option>
                 <option value="tail">Nudge end</option>
               </Select>
-              <Select aria-label="Audio automation" value={audioEnvelope ?? ""}
-                onChange={(value) => setAudioEnvelope(value ? value as AudioEnvelope : undefined)}>
+              <Select
+                aria-label="Audio automation"
+                title={audioEnvelope === "gain" ? "Volume envelope" : audioEnvelope === "pan" ? "Pan envelope" : "Audio automation"}
+                compactLabel={<SlidersHorizontal size={14} />}
+                value={audioEnvelope ?? ""}
+                onChange={(value) => setAudioEnvelope(value ? value as AudioEnvelope : undefined)}
+              >
                 <option value="">Audio automation off</option>
                 <option value="gain">Draw volume envelope</option>
                 <option value="pan">Draw pan envelope</option>
@@ -8822,6 +8933,14 @@ function App() {
                 onClick={redo}
               >
                 <Redo2 />
+              </IconButton>
+              <IconButton
+                label="Create compound clip"
+                shortcut={shortcuts.compound}
+                disabled={!canCompound}
+                onClick={makeCompound}
+              >
+                <Layers />
               </IconButton>
               <IconButton
                 label="Duplicate clip" shortcut={shortcuts.duplicate}
@@ -8866,26 +8985,24 @@ function App() {
                 >
                   <Flag />
                 </IconButton>
-                <button
-                  type="button"
-                  className={`tool-text ${project.rangeIn != null ? "on" : ""}`}
-                  title={`Set In (${shortcuts.in})`}
-                  aria-label="Set In"
+                <IconButton
+                  label="Set In"
+                  shortcut={shortcuts.in}
+                  active={project.rangeIn != null}
                   disabled={!duration}
                   onClick={() => setRangePoint("rangeIn")}
                 >
-                  In
-                </button>
-                <button
-                  type="button"
-                  className={`tool-text ${project.rangeOut != null ? "on" : ""}`}
-                  title={`Set Out (${shortcuts.out})`}
-                  aria-label="Set Out"
+                  <ArrowRightToLine />
+                </IconButton>
+                <IconButton
+                  label="Set Out"
+                  shortcut={shortcuts.out}
+                  active={project.rangeOut != null}
                   disabled={!duration}
                   onClick={() => setRangePoint("rangeOut")}
                 >
-                  Out
-                </button>
+                  <ArrowLeftFromLine />
+                </IconButton>
                 <IconButton
                   label={range ? "Loop marked range" : "Loop selected clips"} shortcut={shortcuts.loopRange}
                   active={loopRange && !!playbackRange}
@@ -9011,6 +9128,59 @@ function App() {
             </div>
           </section>
             );
+            if (mode === "Color" && timelineCollapsed) {
+              const gradedClip = project.tracks.some(
+                (t) => t.id === clip?.trackId && (t.kind === "video" || (t.kind === "effect" && !!clip.grades)),
+              ) ? clip : undefined;
+              return (
+                <section id="color-grading-dock" className="color-bottom-dock pane" aria-label={t("Color grading")} data-editor-pane>
+                  <div className="color-dock-header">
+                    <span className="section-label"><Palette size={13} /> Color Grading</span>
+                    <div className="sequence-tab-actions">
+                      {(workspaceLayout.hidden ?? []).map((panelId) => (
+                        <button
+                          key={`restore-color-${panelId}`}
+                          type="button"
+                          className="pane-add-chip"
+                          onClick={() => setWorkspaceLayout((layout) => toggleWorkspacePanelHidden(layout, panelId))}
+                        >
+                          <Plus size={12} /> Add {t(activePanelTitles[panelId])}
+                        </button>
+                      ))}
+                      <button
+                        type="button"
+                        className="pane-add-chip"
+                        onClick={() =>
+                          setWorkspaceLayout((layout) => ({
+                            ...layout,
+                            maximized: layout.maximized === "timeline" ? null : layout.maximized,
+                            timelineCollapsed: false,
+                          }))
+                        }
+                      >
+                        <Plus size={12} /> {t("Add timeline")}
+                      </button>
+                    </div>
+                  </div>
+                  <div className="color-dock-body">
+                    <ColorWorkspace
+                      key={selected ?? "empty"}
+                      clip={gradedClip}
+                      time={time}
+                      locked={isLocked}
+                      edit={(grades) => patchSelected({ grades })}
+                      bypass={bypassGrade}
+                      compare={() => setBypassGrade(!bypassGrade)}
+                      gallery={openGradeGallery}
+                      addTimelineGrade={duration ? addTimelineGrade : undefined}
+                      toggleFilmEffect={clip?.assetId ? (id) => patchClip(clip.id, {
+                        effects: clip.effects.includes(id) ? clip.effects.filter((effect) => effect !== id) : [...clip.effects, id],
+                      }, false) : undefined}
+                    />
+                  </div>
+                </section>
+              );
+            }
             if (timelineFloated && workspaceLayout.floating?.timeline) {
               const floatIdx = Math.max(0, floatingOrder.indexOf("timeline"));
               return (
@@ -10368,17 +10538,30 @@ function App() {
               ) : dialog === "beat-assembly" ? (
                 <BeatAssembly assets={rootProject.assets.filter((asset) => !missingMedia.has(asset.path))} fps={project.fps}
                   create={(sequence) => addAssembledTimeline(sequence, "Assembled B-roll to music beats")} />
-              ) : dialog === "speech" ? (
-                speech && speech.clip === clip ? <SpeechPanel key={speech.clip.id} label={speech.clip.label}
-                  start={speech.clip.start} length={speech.clip.length} rate={speech.clip.rate} fps={project.fps}
-                  busy={!!speech.running} result={speech} scan={scanSpeech} preview={previewSpeech}
-                  cancel={() => { if (speech.id) stopJob(speech.id); }}
+              ) : dialog === "speech" ? (() => {
+                const fallbackTarget = findSpeechTarget();
+                const speechClip = speech?.clip && project.clips.some((c) => c === speech.clip)
+                  ? speech.clip
+                  : fallbackTarget?.targetClip;
+                const activeSpeech = speechClip
+                  ? (speech && speech.clip === speechClip ? speech : { clip: speechClip, address: timelineKey(activeAddress), initialTab: speech?.initialTab ?? "transcript" as const })
+                  : undefined;
+                return activeSpeech ? <SpeechPanel key={`${activeSpeech.clip.id}-${activeSpeech.initialTab ?? "pauses"}`} label={activeSpeech.clip.label}
+                  start={activeSpeech.clip.start} length={activeSpeech.clip.length} rate={activeSpeech.clip.rate} fps={project.fps}
+                  busy={!!activeSpeech.running} result={activeSpeech} scan={scanSpeech} preview={previewSpeech}
+                  initialTab={activeSpeech.initialTab ?? "pauses"}
+                  cancel={() => { if (activeSpeech.id) stopJob(activeSpeech.id); }}
                   applyCuts={(ranges, mode) => applySpeech(mode === "pauses" ? "Removed selected pauses" : "Cut marked words",
                     (timeline, item) => trimSpeech(timeline, item, ranges))}
+                  onAddCaptions={(items) => {
+                    commit((p) => addCaptionClips(p, items, activeSpeech.clip.start, activeSpeech.clip));
+                    setNotice(`Added ${items.length} captions to the timeline.`);
+                    setDialog(null);
+                  }}
                   reorder={(blocks, order) => applySpeech("Reordered speech sentences",
                     (timeline, item) => reorderSpeech(timeline, item, blocks, order))} /> :
-                  <p className="quiet">Select the speech clip again to continue editing.</p>
-              ) : dialog === "edit-log" ? (
+                  <p className="quiet">Select an unlocked audio or video clip on the timeline to run Speech &amp; Auto captions.</p>;
+              })() : dialog === "edit-log" ? (
                 <div className="editor-form">
                   {[...(rootProject.automationEdits ?? [])].reverse().map((entry) =>
                     <article className="job" key={entry.id}>

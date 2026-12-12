@@ -32,6 +32,10 @@ function fallbackFilterCss(entry: Preset, recipe?: Recipe) {
   return "contrast(1.14) saturate(1.22)";
 }
 
+function formatCategoryLabel(label: string) {
+  return label.replace(/^Library\s*·\s*/i, "");
+}
+
 function transitionVariantClass(entry: Preset) {
   const n = entry.name.toLowerCase();
   if (n.includes("left") || n.includes("push") || n.includes("slide")) return "wipe-left";
@@ -234,17 +238,20 @@ export function Presets({
             >
               Recently used
             </button>
-            {categories.map((label) => (
+            {categories.map((label) => {
+              const display = formatCategoryLabel(label);
+              return (
               <button
                 key={label}
                 type="button"
                 className={`panel-nav-item${categoryFilter === label && sort === "catalog" ? " is-active" : ""}`}
                 onClick={() => { setCategory(label); setSort("catalog"); }}
-                title={label}
+                title={display}
               >
-                {label}
+                {display}
               </button>
-            ))}
+              );
+            })}
           </div>
         )}
         {!!tagOptions.length && (
@@ -259,7 +266,7 @@ export function Presets({
       <div className="panel-section-main">
         <div className="catalog-main-head">
           <span className="catalog-active-heading">
-            {sort === "favorites" ? "Favorites" : sort === "frequent" ? "Most used" : sort === "recent" ? "Recently used" : categoryFilter || "All"}
+            {sort === "favorites" ? "Favorites" : sort === "frequent" ? "Most used" : sort === "recent" ? "Recently used" : categoryFilter ? formatCategoryLabel(categoryFilter) : "All"}
           </span>
           {library.catalog && (
             <span className="catalog-count" role="status">
