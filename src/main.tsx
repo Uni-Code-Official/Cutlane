@@ -1889,6 +1889,7 @@ function App() {
   const [plugins, setPlugins] = useState(loadPlugins);
   const [pluginPanel, setPluginPanel] = useState<OpenPluginPanel>();
   const pluginJobs = useRef(new Map<string, PluginJob>());
+  const captionJobOutcomes = useRef(new Map<string, Pick<Job, "state" | "progress" | "detail">>());
   const [speech, setSpeech] = useState<SpeechDraft>();
   const [visualDraft, setVisualDraft] = useState<VisualDraft>();
   const speechJobs = useRef(new Set<string>());
@@ -3028,10 +3029,12 @@ function App() {
       }
       setJobs((items) => {
         const previous = items.find((item) => item.id === job.id);
+        const captionOutcome = job.state === "done" ? captionJobOutcomes.current.get(job.id) : undefined;
+        const merged = captionOutcome ? { ...job, ...captionOutcome, canCancel: false } : job;
         const startedAt = previous?.startedAt ?? Date.now();
-        const eta = job.state === "running" && job.progress > 0.01
-          ? Math.ceil((Date.now() - startedAt) * (1 - job.progress) / (1000 * job.progress)) : undefined;
-        return [{ ...job, startedAt, eta }, ...items.filter((item) => item.id !== job.id)].slice(0, 15);
+        const eta = merged.state === "running" && merged.progress > 0.01
+          ? Math.ceil((Date.now() - startedAt) * (1 - merged.progress) / (1000 * merged.progress)) : undefined;
+        return [{ ...merged, startedAt, eta }, ...items.filter((item) => item.id !== job.id)].slice(0, 15);
       });
     });
     const frames = io.watchBatchFrames(({ batch, frames, width, height }) => {
@@ -6445,12 +6448,21 @@ function App() {
     setJobs((items) => items.map((job) => job.id === id ? { ...job, ...delta } : job));
   }
 
+  function finishCaptionJob(id: string, outcome: Pick<Job, "state" | "progress" | "detail">) {
+    if (captionJobOutcomes.current.size >= 40) {
+      const oldest = captionJobOutcomes.current.keys().next().value;
+      if (oldest !== undefined) captionJobOutcomes.current.delete(oldest);
+    }
+    captionJobOutcomes.current.set(id, outcome);
+    setPluginJob(id, outcome);
+  }
+
   function applyPluginCaptions(id: string, captions: Caption[]) {
     const job = pluginJobs.current.get(id);
     pluginJobs.current.delete(id);
     job?.worker?.terminate();
     if (!job || job.epoch !== projectEpoch.current) {
-      if (job?.worker) setPluginJob(id, { state: "canceled", progress: 0, detail: "Project changed" });
+      if (job) finishCaptionJob(id, { state: "canceled", progress: 0, detail: "Project changed" });
       return;
     }
     const plan = insertPluginCaptions(latestProject.current, job, captions);
@@ -6461,15 +6473,15 @@ function App() {
       });
       const unit = plan.added === 1 ? "caption" : "captions";
       if (job.worker) {
-        setPluginJob(id, { state: "done", progress: 1, detail: `${plan.added} ${unit} parsed` });
+        finishCaptionJob(id, { state: "done", progress: 1, detail: `${plan.added} ${unit} parsed` });
       } else {
-        setPluginJob(id, { state: "done", progress: 1, detail: `${plan.added} ${unit} added` });
+        finishCaptionJob(id, { state: "done", progress: 1, detail: `${plan.added} ${unit} added` });
         setNotice(`Added ${plan.added} timed ${unit} to the timeline.`);
       }
       return;
     }
     if (plan.status === "invalidated") {
-      setPluginJob(id, {
+      finishCaptionJob(id, {
         state: "canceled",
         progress: 0,
         detail: job.worker ? "0 captions parsed · clip/timeline edited" : "0 captions added · rerun Auto captions",
@@ -6481,7 +6493,7 @@ function App() {
       );
       return;
     }
-    setPluginJob(id, {
+    finishCaptionJob(id, {
       state: "done",
       progress: 1,
       detail: job.worker ? "0 captions parsed" : "0 captions added",
