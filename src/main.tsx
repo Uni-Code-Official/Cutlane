@@ -614,6 +614,47 @@ function addCaptionClips(project: Project, captions: Caption[], anchor: number, 
   return { ...project, tracks: [...lanes.map(({ track }) => track), ...project.tracks], clips: [...project.clips, ...clips] };
 }
 
+type PluginCaptionInsert =
+  | { status: "added"; root: Project; added: number }
+  | { status: "empty"; root: Project; added: 0 }
+  | { status: "invalidated"; root: Project; added: 0; reason: string };
+
+function insertPluginCaptions(
+  root: Project,
+  job: Pick<PluginJob, "address" | "anchor" | "clip">,
+  captions: Caption[],
+): PluginCaptionInsert {
+  if ((job.address.sequence && !root.sequences?.some(({ id }) => id === job.address.sequence)) ||
+      (job.address.path.length && !compoundAt(root, job.address))) {
+    return {
+      status: "invalidated",
+      root,
+      added: 0,
+      reason: "The target timeline changed while captions ran. Added 0 captions — rerun Auto captions.",
+    };
+  }
+  const view = timelineView(root, job.address);
+  const requested = job.clip && view.clips.find(({ id }) => id === job.clip?.id);
+  const locked = requested ? view.tracks.find((track) => track.id === requested.trackId)?.locked : false;
+  if (job.clip && (!requested || requested.assetId !== job.clip.assetId ||
+      requested.rate !== job.clip.rate || requested.source !== job.clip.source ||
+      requested.length !== job.clip.length || locked)) {
+    return {
+      status: "invalidated",
+      root,
+      added: 0,
+      reason: locked
+        ? "Track was locked while captions ran. Added 0 captions — unlock the track and rerun Auto captions."
+        : "The clip was edited while auto captions ran. Added 0 captions — rerun Auto captions on the updated clip.",
+    };
+  }
+  const nextView = addCaptionClips(view, captions, job.anchor, requested);
+  const added = nextView.clips.length - view.clips.length;
+  if (added <= 0) return { status: "empty", root, added: 0 };
+  const nextRoot = changeTimeline(root, job.address, () => nextView);
+  return { status: "added", root: nextRoot, added };
+}
+
 function homeCover(p: Project) {
   return io.mediaUrl(
     p.assets.find((asset) => asset.kind !== "audio" && asset.poster)?.poster,
@@ -6412,22 +6453,44 @@ function App() {
       if (job?.worker) setPluginJob(id, { state: "canceled", progress: 0, detail: "Project changed" });
       return;
     }
-    commitRoot((root) => {
-      if ((job.address.sequence && !root.sequences?.some(({ id }) => id === job.address.sequence)) ||
-          (job.address.path.length && !compoundAt(root, job.address))) return root;
-      return changeTimeline(root, job.address, (p) => {
-        const requested = job.clip && p.clips.find(({ id }) => id === job.clip?.id);
-        if (job.clip && (!requested || requested.assetId !== job.clip.assetId ||
-            requested.rate !== job.clip.rate || requested.source !== job.clip.source ||
-            requested.length !== job.clip.length || p.tracks.find((track) => track.id === requested.trackId)?.locked)) return p;
-        return addCaptionClips(p, captions, job.anchor, requested);
+    const plan = insertPluginCaptions(latestProject.current, job, captions);
+    if (plan.status === "added") {
+      commitRoot((root) => {
+        const committed = insertPluginCaptions(root, job, captions);
+        return committed.status === "added" ? committed.root : root;
       });
-    });
-    if (job.worker) setPluginJob(id, { state: "done", progress: 1, detail: `${captions.length} captions parsed` });
-    else {
-      setPluginJob(id, { state: "done", progress: 1, detail: `${captions.length} captions added` });
-      setNotice(`Added ${captions.length} timed captions to the timeline.`);
+      const unit = plan.added === 1 ? "caption" : "captions";
+      if (job.worker) {
+        setPluginJob(id, { state: "done", progress: 1, detail: `${plan.added} ${unit} parsed` });
+      } else {
+        setPluginJob(id, { state: "done", progress: 1, detail: `${plan.added} ${unit} added` });
+        setNotice(`Added ${plan.added} timed ${unit} to the timeline.`);
+      }
+      return;
     }
+    if (plan.status === "invalidated") {
+      setPluginJob(id, {
+        state: "canceled",
+        progress: 0,
+        detail: job.worker ? "0 captions parsed · clip/timeline edited" : "0 captions added · rerun Auto captions",
+      });
+      setNotice(
+        job.worker
+          ? "Added 0 captions because the clip or timeline changed. Rerun the caption import."
+          : plan.reason,
+      );
+      return;
+    }
+    setPluginJob(id, {
+      state: "done",
+      progress: 1,
+      detail: job.worker ? "0 captions parsed" : "0 captions added",
+    });
+    setNotice(
+      job.worker
+        ? "Added 0 captions to the timeline."
+        : "Added 0 timed captions to the timeline (no speech cues fell within the clip). Rerun Auto captions if needed.",
+    );
   }
 
   function stopJob(id: string) {
