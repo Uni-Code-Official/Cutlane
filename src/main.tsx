@@ -7120,6 +7120,25 @@ function App() {
   const timelineFloated = Boolean(workspaceLayout.floating?.timeline);
   const timelineMaximized = workspaceLayout.maximized === "timeline" && !timelineFloated;
   const timelineCollapsed = Boolean(workspaceLayout.timelineCollapsed) && !timelineMaximized && !timelineFloated;
+  const gradedClip = project.tracks.some(
+    (t) => t.id === clip?.trackId && (t.kind === "video" || (t.kind === "effect" && !!clip.grades)),
+  ) ? clip : undefined;
+  const colorWorkspaceNode = (
+    <ColorWorkspace
+      key={selected ?? "empty"}
+      clip={gradedClip}
+      time={time}
+      locked={isLocked}
+      edit={(grades) => patchSelected({ grades })}
+      bypass={bypassGrade}
+      compare={() => setBypassGrade(!bypassGrade)}
+      gallery={openGradeGallery}
+      addTimelineGrade={duration ? addTimelineGrade : undefined}
+      toggleFilmEffect={clip?.assetId ? (id) => patchClip(clip.id, {
+        effects: clip.effects.includes(id) ? clip.effects.filter((effect) => effect !== id) : [...clip.effects, id],
+      }, false) : undefined}
+    />
+  );
 
   return (
     <main
@@ -8336,6 +8355,7 @@ function App() {
                       setPanel("Video");
                     }}
                   />
+                  {!timelineCollapsed && colorWorkspaceNode}
                   {clip && pluginAsset && pluginAsset.kind !== "audio" && <ColorLuts clip={clip} asset={pluginAsset} time={time} fps={project.fps} locked={isLocked}
                     preview={(change) => setHoveredLook(change ? { id: clip.id, change, baseline: project } : undefined)}
                     apply={(change, isPreset) => isPreset
@@ -9129,9 +9149,6 @@ function App() {
           </section>
             );
             if (mode === "Color" && timelineCollapsed) {
-              const gradedClip = project.tracks.some(
-                (t) => t.id === clip?.trackId && (t.kind === "video" || (t.kind === "effect" && !!clip.grades)),
-              ) ? clip : undefined;
               return (
                 <section id="color-grading-dock" className="color-bottom-dock pane" aria-label={t("Color grading")} data-editor-pane>
                   <div className="color-dock-header">
@@ -9163,20 +9180,7 @@ function App() {
                     </div>
                   </div>
                   <div className="color-dock-body">
-                    <ColorWorkspace
-                      key={selected ?? "empty"}
-                      clip={gradedClip}
-                      time={time}
-                      locked={isLocked}
-                      edit={(grades) => patchSelected({ grades })}
-                      bypass={bypassGrade}
-                      compare={() => setBypassGrade(!bypassGrade)}
-                      gallery={openGradeGallery}
-                      addTimelineGrade={duration ? addTimelineGrade : undefined}
-                      toggleFilmEffect={clip?.assetId ? (id) => patchClip(clip.id, {
-                        effects: clip.effects.includes(id) ? clip.effects.filter((effect) => effect !== id) : [...clip.effects, id],
-                      }, false) : undefined}
-                    />
+                    {colorWorkspaceNode}
                   </div>
                 </section>
               );

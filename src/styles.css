@@ -7177,3 +7177,31 @@ input[type="checkbox"].capcut-switch:checked::after {
   background: #1d2028;
   border: 1px solid #2b303c;
 }
+.inspector .color-workspace {
+  padding: 8px 10px;
+  gap: 8px;
+  overflow: visible;
+}
+.inspector .color-workspace .color-primaries-layout {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 8px;
+}
+.inspector .color-workspace .primary-wheel-card {
+  padding: 6px 4px;
+  display: grid;
+  gap: 4px;
+  justify-items: center;
+}
+.inspector .color-workspace .primaries .color-wheel,
+.inspector .color-workspace .primaries .color-wheel:hover:not(:disabled),
+.inspector .color-workspace .primaries .color-wheel:active:not(:disabled),
+.inspector .color-workspace .primaries .color-wheel:focus-visible {
+  width: min(100%, 72px);
+  margin: 2px auto;
+}
+.inspector .color-workspace .primary-rgb-row {
+  width: 100%;
+  display: grid;
+  gap: 3px;
+}

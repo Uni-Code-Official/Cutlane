@@ -127,11 +127,22 @@ export function Timeline({
 }: Props) {
   const range = useMemo(() => editRange(project), [project]);
   const scroller = useRef<HTMLDivElement>(null);
-  const marqueeDrag = useRef<{ pointer: number; x: number; y: number; extend: boolean; moved: boolean }>(null);
+  const marqueeDrag = useRef<{
+    pointer: number;
+    x: number;
+    y: number;
+    extend: boolean;
+    moved: boolean;
+    baseSelection: string[];
+  }>(null);
   const [marquee, setMarquee] = useState<{ left: number; top: number; width: number; height: number }>();
 
-  function marqueeHits(box: { left: number; top: number; width: number; height: number }, extend: boolean) {
-    const ids = extend ? new Set(selected) : new Set<string>();
+  function marqueeHits(
+    box: { left: number; top: number; width: number; height: number },
+    extend: boolean,
+    baseSelection: string[],
+  ) {
+    const ids = new Set(extend ? baseSelection : []);
     const nodes = scroller.current?.querySelectorAll<HTMLElement>("[data-box-clip]");
     for (const node of nodes ?? []) {
       const rect = node.getBoundingClientRect();
@@ -155,14 +166,14 @@ export function Timeline({
     if (!finish) {
       if (initial.moved) {
         setMarquee(box);
-        const nextIds = marqueeHits(box, initial.extend);
+        const nextIds = marqueeHits(box, initial.extend, initial.baseSelection);
         const sameSelection = nextIds.length === selected.size && nextIds.every((id) => selected.has(id));
         if (!sameSelection) selectMany(nextIds);
       }
       return;
     }
-    if (initial.moved && (box.width >= 3 || box.height >= 3)) {
-      selectMany(marqueeHits(box, initial.extend));
+    if (initial.moved) {
+      selectMany(marqueeHits(box, initial.extend, initial.baseSelection));
     } else {
       if (!initial.extend) select(null);
       seekOn(event);
@@ -842,12 +853,14 @@ export function Timeline({
                     event.button === 0 &&
                     event.target === event.currentTarget
                   ) {
+                    const extend = event.shiftKey || event.ctrlKey || event.metaKey;
                     marqueeDrag.current = {
                       pointer: event.pointerId,
                       x: event.clientX,
                       y: event.clientY,
-                      extend: event.shiftKey || event.ctrlKey || event.metaKey,
+                      extend,
                       moved: false,
+                      baseSelection: extend ? [...selected] : [],
                     };
                     event.currentTarget.setPointerCapture(event.pointerId);
                   }
